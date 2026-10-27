@@ -1,0 +1,694 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/tool"
+)
+
+type fakeProvider struct {
+	steps  []fakeStep
+	index  int
+	reqs   []core.Request
+	cancel context.CancelFunc
+}
+
+type fakeStep struct {
+	chunks    []core.Chunk
+	streamErr error
+	failAt    int
+	recvErr   error
+}
+
+func (p *fakeProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	p.reqs = append(p.reqs, req)
+	if p.index >= len(p.steps) {
+		return nil, errors.New("fake: no more steps")
+	}
+	step := p.steps[p.index]
+	p.index++
+	if step.streamErr != nil {
+		return nil, step.streamErr
+	}
+
+	return &fakeStream{step: step, ctx: ctx, cancel: p.cancel}, nil
+}
+
+type fakeStream struct {
+	step   fakeStep
+	ctx    context.Context
+	cancel context.CancelFunc
+	index  int
+	closed bool
+}
+
+func (s *fakeStream) Recv() (core.Chunk, error) {
+	if s.step.failAt > 0 && s.index == s.step.failAt {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return core.Chunk{}, s.step.recvErr
+	}
+	if s.index >= len(s.step.chunks) {
+		return core.Chunk{}, io.EOF
+	}
+	chunk := s.step.chunks[s.index]
+	s.index++
+
+	return chunk, nil
+}
+
+func (s *fakeStream) Close() error {
+	s.closed = true
+
+	return nil
+}
+
+type fakeTool struct {
+	name string
+	run  func(context.Context, json.RawMessage) (string, error)
+}
+
+func (f *fakeTool) Name() string { return f.name }
+
+func (f *fakeTool) Schema() core.Schema {
+	return core.Schema{Name: f.name, Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (string, error) {
+	return f.run(ctx, args)
+}
+
+func call(id, name, args string) *core.CallPart {
+	return &core.CallPart{ID: id, Name: name, Args: json.RawMessage(args)}
+}
+
+func echoTool() *fakeTool {
+	return &fakeTool{name: "echo", run: func(_ context.Context, args json.RawMessage) (string, error) {
+		var a struct {
+			X string `json:"x"`
+		}
+		if err := json.Unmarshal(args, &a); err != nil {
+			return "", fmt.Errorf("echo: invalid arguments: %w", err)
+		}
+
+		return a.X, nil
+	}}
+}
+
+func failTool() *fakeTool {
+	return &fakeTool{name: "fail", run: func(context.Context, json.RawMessage) (string, error) {
+		return "", errors.New("boom")
+	}}
+}
+
+func newTestAgent(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int) (*Agent, *[]Event) {
+	t.Helper()
+
+	return newTestAgentTimeout(t, p, tools, maxSteps, time.Second)
+}
+
+func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int, timeout time.Duration) (*Agent, *[]Event) {
+	t.Helper()
+
+	var events []Event
+	a := New(Config{
+		Provider:    p,
+		Tools:       tool.Tools(tools),
+		Model:       "test",
+		System:      "system",
+		MaxSteps:    maxSteps,
+		ToolBudget:  4096,
+		ToolTimeout: timeout,
+		Events: func(e Event) {
+			events = append(events, e)
+		},
+	})
+
+	return a, &events
+}
+
+func TestReasoningEffortReachesTheProvider(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	a := New(Config{
+		Provider:        p,
+		Model:           "test",
+		System:          "system",
+		ReasoningEffort: "max",
+	})
+
+	if err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(p.reqs) != 1 || p.reqs[0].ReasoningEffort != "max" {
+		t.Fatalf("requests = %+v, want reasoning effort max", p.reqs)
+	}
+}
+
+func TestRunOutcomes(t *testing.T) {
+	tests := []struct {
+		name       string
+		steps      []fakeStep
+		tools      []tool.Tool
+		maxSteps   int
+		wantErr    error
+		wantCalls  int
+		wantResult string
+	}{
+		{
+			name: "text only",
+			steps: []fakeStep{{chunks: []core.Chunk{
+				{Text: "hel"},
+				{Text: "lo"},
+				{Usage: &core.Usage{In: 3, Out: 4}},
+			}}},
+			maxSteps: 5,
+		},
+		{
+			name: "single call",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{
+					{Text: "thinking"},
+					{Call: call("c1", "echo", `{"x":"hi"}`)},
+					{},
+				}},
+				{chunks: []core.Chunk{{Text: "done"}, {}}},
+			},
+			tools:      []tool.Tool{echoTool()},
+			maxSteps:   5,
+			wantCalls:  1,
+			wantResult: "hi",
+		},
+		{
+			name: "parallel calls keep order",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{
+					{Call: call("c1", "echo", `{"x":"one"}`)},
+					{Call: call("c2", "echo", `{"x":"two"}`)},
+				}},
+				{chunks: []core.Chunk{{Text: "done"}}},
+			},
+			tools:     []tool.Tool{echoTool()},
+			maxSteps:  5,
+			wantCalls: 2,
+		},
+		{
+			name: "tool error becomes a result",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{{Call: call("c1", "fail", `{}`)}}},
+				{chunks: []core.Chunk{{Text: "recovered"}}},
+			},
+			tools:      []tool.Tool{failTool()},
+			maxSteps:   5,
+			wantCalls:  1,
+			wantResult: "boom",
+		},
+		{
+			name: "unknown tool",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{{Call: call("c1", "nope", `{}`)}}},
+				{chunks: []core.Chunk{{Text: "ok"}}},
+			},
+			maxSteps:   5,
+			wantCalls:  1,
+			wantResult: `unknown tool "nope"`,
+		},
+		{
+			name: "malformed args",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":`)}}},
+				{chunks: []core.Chunk{{Text: "ok"}}},
+			},
+			tools:      []tool.Tool{echoTool()},
+			maxSteps:   5,
+			wantCalls:  1,
+			wantResult: "invalid arguments",
+		},
+		{
+			name: "step limit",
+			steps: []fakeStep{
+				{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":"1"}`)}}},
+				{chunks: []core.Chunk{{Call: call("c2", "echo", `{"x":"2"}`)}}},
+				{chunks: []core.Chunk{{Call: call("c3", "echo", `{"x":"3"}`)}}},
+			},
+			tools:     []tool.Tool{echoTool()},
+			maxSteps:  2,
+			wantErr:   ErrStepLimit,
+			wantCalls: 2,
+		},
+		{
+			name:     "context overflow",
+			steps:    []fakeStep{{streamErr: &fakeHTTPError{status: 400, body: "maximum context length is 8192 tokens"}}},
+			maxSteps: 5,
+			wantErr:  core.ErrContext,
+		},
+		{
+			name: "context overflow after assembled call still closes the call",
+			steps: []fakeStep{{
+				chunks:  []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
+				failAt:  1,
+				recvErr: &fakeHTTPError{status: 400, body: "context_length_exceeded"},
+			}},
+			tools:     []tool.Tool{echoTool()},
+			maxSteps:  5,
+			wantErr:   core.ErrContext,
+			wantCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &fakeProvider{steps: tt.steps}
+			a, _ := newTestAgent(t, p, tt.tools, tt.maxSteps)
+
+			err := a.Run(context.Background(), "hello")
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Run error = %v, want %v", err, tt.wantErr)
+			}
+			checkInvariants(t, a.messages)
+			if got := countResults(a.messages); got != tt.wantCalls {
+				t.Fatalf("results = %d, want %d", got, tt.wantCalls)
+			}
+			if tt.wantResult != "" {
+				got := lastResult(a.messages)
+				if !strings.Contains(got.Content, tt.wantResult) {
+					t.Fatalf("result = %q, want it to contain %q", got.Content, tt.wantResult)
+				}
+			}
+		})
+	}
+}
+
+// Usage is reported per step and reaches the sink before the run returns, so a
+// downstream footer is never left with a stale count for a finished step.
+func TestUsageIsEmittedPerStep(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}, {Usage: &core.Usage{In: 10, Out: 2}}}},
+		{chunks: []core.Chunk{{Text: "done"}, {Usage: &core.Usage{In: 20, Out: 3}}}},
+	}}
+	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run error = %v", err)
+	}
+
+	var got []core.Usage
+	for _, e := range *events {
+		if e.Kind == EventUsage {
+			got = append(got, *e.Usage)
+		}
+	}
+
+	want := []core.Usage{{In: 10, Out: 2}, {In: 20, Out: 3}}
+	if len(got) != len(want) {
+		t.Fatalf("usage events = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("usage[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestCancelMidStreamClosesCalls(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &fakeProvider{
+		cancel: cancel,
+		steps: []fakeStep{{
+			chunks:  []core.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
+			failAt:  2,
+			recvErr: context.Canceled,
+		}},
+	}
+	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+	err := a.Run(ctx, "hello")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+	checkInvariants(t, a.messages)
+
+	last := lastResult(a.messages)
+	if last.CallID != "c1" || !last.IsError || last.Content != "interrupted" {
+		t.Fatalf("last result = %+v, want c1 interrupted", last)
+	}
+	if !strings.Contains(assistantText(a.messages), "par") {
+		t.Fatal("partial assistant text was not kept")
+	}
+}
+
+func TestCancelMidToolClosesEveryCall(t *testing.T) {
+	started := make(chan struct{})
+	var once sync.Once
+
+	blocking := &fakeTool{name: "block", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{
+		{Call: call("c1", "block", `{}`)},
+		{Call: call("c2", "echo", `{"x":"never"}`)},
+	}}}}
+	a, _ := newTestAgent(t, p, []tool.Tool{blocking, echoTool()}, 5)
+
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx, "hello") }()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancel")
+	}
+
+	checkInvariants(t, a.messages)
+	if got := countResults(a.messages); got != 2 {
+		t.Fatalf("results = %d, want 2", got)
+	}
+	for _, m := range a.messages {
+		for _, r := range m.Results {
+			if !r.IsError || r.Content != "interrupted" {
+				t.Fatalf("result = %+v, want interrupted", r)
+			}
+		}
+	}
+}
+
+type fakeHTTPError struct {
+	status int
+	body   string
+}
+
+func (e *fakeHTTPError) Error() string { return e.body }
+
+// Unwrap mirrors the provider: a 400 naming the context length is ErrContext.
+func (e *fakeHTTPError) Unwrap() error {
+	if e.status == 400 {
+		return core.ErrContext
+	}
+
+	return nil
+}
+
+func countResults(msgs []core.Message) int {
+	n := 0
+	for _, m := range msgs {
+		n += len(m.Results)
+	}
+
+	return n
+}
+
+func lastResult(msgs []core.Message) core.ResultPart {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if n := len(msgs[i].Results); n > 0 {
+			return msgs[i].Results[n-1]
+		}
+	}
+
+	return core.ResultPart{}
+}
+
+func assistantText(msgs []core.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		if m.Role == core.RoleAssistant {
+			b.WriteString(m.Text)
+		}
+	}
+
+	return b.String()
+}
+
+// checkInvariants verifies message invariants 1-5 on a transcript.
+func checkInvariants(t *testing.T, msgs []core.Message) {
+	t.Helper()
+
+	seenIDs := map[string]bool{}
+	var open []string
+
+	for i, m := range msgs {
+		switch m.Role {
+		case core.RoleAssistant:
+			if m.Text == "" && len(m.Calls) == 0 {
+				t.Fatalf("message %d: empty assistant message", i)
+			}
+			if len(open) > 0 {
+				t.Fatalf("message %d: previous call set still open: %v", i, open)
+			}
+			for _, call := range m.Calls {
+				if call.ID == "" {
+					t.Fatalf("message %d: call with empty ID", i)
+				}
+				if seenIDs[call.ID] {
+					t.Fatalf("message %d: duplicate call ID %q", i, call.ID)
+				}
+				seenIDs[call.ID] = true
+				open = append(open, call.ID)
+			}
+
+		case core.RoleTool:
+			if len(open) == 0 {
+				t.Fatalf("message %d: tool message with no open call", i)
+			}
+			if len(m.Results) != 1 {
+				t.Fatalf("message %d: tool message has %d results, want 1", i, len(m.Results))
+			}
+			if m.Results[0].CallID != open[0] {
+				t.Fatalf("message %d: result for %q, want %q", i, m.Results[0].CallID, open[0])
+			}
+			open = open[1:]
+
+		case core.RoleUser:
+			if m.Text == "" {
+				t.Fatalf("message %d: empty user message", i)
+			}
+			if len(open) > 0 {
+				t.Fatalf("message %d: user message while call set open: %v", i, open)
+			}
+		}
+	}
+
+	if len(open) > 0 {
+		t.Fatalf("transcript ends with open call set: %v", open)
+	}
+}
+
+func TestRunEmptyInputKeepsInvariants(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	a, _ := newTestAgent(t, p, nil, 5)
+
+	if err := a.Run(context.Background(), ""); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	checkInvariants(t, a.messages)
+	for _, m := range a.messages {
+		if m.Role == core.RoleUser {
+			t.Fatal("empty input appended a user message")
+		}
+	}
+}
+
+func TestDuplicateCallIDsAreNormalizedAcrossSteps(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("call_0", "echo", `{"x":"one"}`)}}},
+		{chunks: []core.Chunk{{Call: call("call_0", "echo", `{"x":"two"}`)}}},
+		{chunks: []core.Chunk{{Text: "done"}}},
+	}}
+	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	checkInvariants(t, a.messages)
+
+	var ids []string
+	for _, m := range a.messages {
+		for _, r := range m.Results {
+			ids = append(ids, r.CallID)
+		}
+	}
+	if len(ids) != 2 || ids[0] != "call_0" || ids[1] != "call_0_2" {
+		t.Fatalf("result ids = %v, want [call_0 call_0_2]", ids)
+	}
+}
+
+func TestToolTimeoutForUncooperativeTool(t *testing.T) {
+	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+		<-ctx.Done()
+
+		return "", ctx.Err()
+	}}
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("c1", "stubborn", `{}`)}}},
+		{chunks: []core.Chunk{{Text: "done"}}},
+	}}
+	a, _ := newTestAgentTimeout(t, p, []tool.Tool{stubborn}, 5, 50*time.Millisecond)
+
+	started := time.Now()
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Run took %s, want the tool timeout to unblock it", elapsed)
+	}
+
+	last := lastResult(a.messages)
+	if !last.IsError || !strings.Contains(last.Content, "timed out") {
+		t.Fatalf("result = %+v, want timed out", last)
+	}
+	checkInvariants(t, a.messages)
+}
+
+func TestSyntheticCallEndIsAnError(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{
+		chunks:  []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
+		failAt:  1,
+		recvErr: errors.New("connection reset"),
+	}}}
+	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err == nil {
+		t.Fatal("Run succeeded, want a provider error")
+	}
+
+	var end *Event
+	for i := range *events {
+		if (*events)[i].Kind == EventCallEnd {
+			end = &(*events)[i]
+		}
+	}
+	if end == nil {
+		t.Fatal("no call_end event")
+	}
+	if !end.IsError {
+		t.Fatalf("call_end for a synthetic result is marked success: %+v", *end)
+	}
+
+	last := lastResult(a.messages)
+	if !last.IsError || last.Content != end.Text {
+		t.Fatalf("event %q and transcript result %q disagree", end.Text, last.Content)
+	}
+}
+
+func TestStreamFailureDropsPartialText(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "par"}}, failAt: 1, recvErr: errors.New("connection reset")},
+		{chunks: []core.Chunk{{Text: "whole"}}},
+	}}
+	a, _ := newTestAgent(t, p, nil, 5)
+
+	if err := a.Run(context.Background(), "hello"); err == nil {
+		t.Fatal("Run succeeded, want a provider error")
+	}
+	checkInvariants(t, a.messages)
+	for _, m := range a.messages {
+		if m.Role == core.RoleAssistant {
+			t.Fatalf("partial assistant message kept after a failed step: %+v", m)
+		}
+	}
+
+	if err := a.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	for _, m := range p.reqs[1].Messages {
+		if m.Role == core.RoleAssistant {
+			t.Fatalf("next turn sent the partial generation as history: %+v", m)
+		}
+	}
+}
+
+func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{
+		chunks:  []core.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
+		failAt:  2,
+		recvErr: errors.New("connection reset"),
+	}}}
+	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err == nil {
+		t.Fatal("Run succeeded, want a provider error")
+	}
+	checkInvariants(t, a.messages)
+	if !strings.Contains(assistantText(a.messages), "par") {
+		t.Fatal("assistant message carrying the assembled call was dropped")
+	}
+
+	last := lastResult(a.messages)
+	if last.CallID != "c1" || !last.IsError || !strings.Contains(last.Content, "provider error") {
+		t.Fatalf("last result = %+v, want c1 closed with the provider error", last)
+	}
+}
+
+func TestNewAppliesNumericDefaults(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "zero", cfg: Config{}},
+		{name: "negative", cfg: Config{MaxSteps: -1, ToolBudget: -1, ToolTimeout: -1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := New(tt.cfg)
+			if a.cfg.MaxSteps != DefaultMaxSteps {
+				t.Errorf("MaxSteps = %d, want %d", a.cfg.MaxSteps, DefaultMaxSteps)
+			}
+			if a.cfg.ToolBudget != DefaultToolBudget {
+				t.Errorf("ToolBudget = %d, want %d", a.cfg.ToolBudget, DefaultToolBudget)
+			}
+			if a.cfg.ToolTimeout != DefaultToolTimeout {
+				t.Errorf("ToolTimeout = %s, want %s", a.cfg.ToolTimeout, DefaultToolTimeout)
+			}
+		})
+	}
+}
+
+func TestNewKeepsExplicitKnobs(t *testing.T) {
+	a := New(Config{MaxSteps: 3, ToolBudget: 512, ToolTimeout: time.Second})
+	if a.cfg.MaxSteps != 3 || a.cfg.ToolBudget != 512 || a.cfg.ToolTimeout != time.Second {
+		t.Fatalf("New rewrote explicit knobs: %+v", a.cfg)
+	}
+}
+
+func TestResetDropsHistory(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "hi"}}},
+		{chunks: []core.Chunk{{Text: "again"}}},
+	}}
+	a, _ := newTestAgent(t, p, nil, 5)
+
+	if err := a.Run(context.Background(), "first"); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	a.Reset()
+	if err := a.Run(context.Background(), "second"); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+
+	msgs := p.reqs[1].Messages
+	if len(msgs) != 1 || msgs[0].Role != core.RoleUser || msgs[0].Text != "second" {
+		t.Fatalf("messages = %+v, want only the new user message", msgs)
+	}
+}

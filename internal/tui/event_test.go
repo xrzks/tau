@@ -1,0 +1,111 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/core"
+)
+
+func TestToolErrorStaysUnderTheCall(t *testing.T) {
+	var m model
+	m.handleEvent(agent.Event{
+		Kind: agent.EventCallStart,
+		Call: &core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)},
+	})
+	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1\n", IsError: true})
+
+	if len(m.blocks) != 1 || m.blocks[0].kind != blockToolCall {
+		t.Fatalf("blocks = %+v, want one tool call block", m.blocks)
+	}
+	if got, want := m.blocks[0].text, "exit 1\nboom"; got != want {
+		t.Fatalf("block text = %q, want %q", got, want)
+	}
+	if !m.blocks[0].failed {
+		t.Fatal("failed = false, want the call marked as failed")
+	}
+
+	lines := m.blocks[0].lines(80)
+	got := ansi.Strip(strings.Join(lines, "|"))
+	want := "✗ bash exit 1|  boom"
+	if got != want {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+
+	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
+	if len(m.blocks) != 1 {
+		t.Fatalf("blocks = %+v, want no output for a successful call", m.blocks)
+	}
+}
+
+// A failure with no output of its own still gets the marker, but no extra row
+// carrying the exit-code note.
+func TestBareExitCodeAddsNoLine(t *testing.T) {
+	var m model
+	m.handleEvent(agent.Event{
+		Kind: agent.EventCallStart,
+		Call: &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)},
+	})
+	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "exit code 1", IsError: true})
+
+	lines := m.blocks[0].lines(80)
+	if got, want := len(lines), 1; got != want {
+		t.Fatalf("lines = %d, want %d", got, want)
+	}
+	if got, want := ansi.Strip(lines[0]), "✗ bash false"; got != want {
+		t.Fatalf("line = %q, want %q", got, want)
+	}
+}
+
+// Usage is a readout, not a block: it lands in the footer and never touches the
+// transcript.
+func TestUsageLandsInTheStatusLine(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
+
+	m.handleEvent(agent.Event{Kind: agent.EventUsage, Usage: &core.Usage{In: 12_000, Out: 400, CacheRead: 9_000}})
+	if len(m.blocks) != 0 {
+		t.Fatalf("blocks = %+v, want the usage event to add no block", m.blocks)
+	}
+
+	got := ansi.Strip(m.statusLine())
+	if !strings.HasPrefix(got, "tui  12.4k ctx") || !strings.HasSuffix(got, "test") {
+		t.Fatalf("status line = %q, want the context size left of the gap and the model on the right", got)
+	}
+}
+
+func TestThinkingLevelFollowsTheModel(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.thinking = "max"
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
+
+	got := ansi.Strip(m.statusLine())
+	if !strings.HasSuffix(got, "test  max") {
+		t.Fatalf("status line = %q, want the thinking level right of the model", got)
+	}
+}
+
+func TestFormatTokens(t *testing.T) {
+	tests := []struct {
+		in   int
+		want string
+	}{
+		{0, "0"},
+		{987, "987"},
+		{1_200, "1.2k"},
+		{12_400, "12.4k"},
+		{99_900, "99.9k"},
+		{123_000, "123k"},
+		{1_240_000, "1.2M"},
+	}
+
+	for _, tt := range tests {
+		if got := formatTokens(tt.in); got != tt.want {
+			t.Errorf("formatTokens(%d) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

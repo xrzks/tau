@@ -1,0 +1,95 @@
+package tool
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+// maxFileBytes bounds the bytes one tool call may touch, so a huge file cannot
+// exhaust memory and a huge write cannot fill the disk.
+const maxFileBytes = 8 << 20
+
+// sniffBytes bounds the prefix inspected when deciding whether a file is
+// binary.
+const sniffBytes = 8000
+
+// readFileBounded reads a regular file, refusing anything over maxFileBytes,
+// and returns its FileInfo. The check runs before the open because opening a
+// FIFO blocks until a writer appears. The LimitReader also covers files whose
+// stat size is misleading, such as device-backed regular files that report
+// zero.
+func readFileBounded(path string) ([]byte, os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.IsDir() {
+		return nil, nil, fmt.Errorf("%s is a directory", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if info.Size() > maxFileBytes {
+		return nil, nil, fmt.Errorf("%s is %d bytes; the limit is %d bytes", path, info.Size(), maxFileBytes)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(data) > maxFileBytes {
+		return nil, nil, fmt.Errorf("%s exceeds the %d byte limit", path, maxFileBytes)
+	}
+
+	return data, info, nil
+}
+
+// writeAtomic writes data via a temp file in the destination directory so a
+// crash cannot leave a half-written file. Symlinks are resolved first, so a
+// link keeps pointing at its target instead of being replaced by a regular
+// file.
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	if len(data) > maxFileBytes {
+		return fmt.Errorf("content is %d bytes; the limit is %d bytes", len(data), maxFileBytes)
+	}
+
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tau-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+
+	return nil
+}

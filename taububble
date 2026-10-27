@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# taububble - run tau in a rootless Podman container (macOS + Linux).
+#
+# Limits the agent to:
+#   - the current directory (read-write)
+#   - tau's state dir (debug logs, session transcripts) and git config
+#   - outbound network only (no ports published): the model endpoint plus
+#     whatever your build tooling fetches
+#   - user-level agent skills (~/.agents/skills, read-only)
+# Not visible: the rest of $HOME, host binaries, secrets in env (except a short
+# allowlist below). Workdir .env files read as empty; .git hooks and config are
+# read-only. Root fs is read-only, all capabilities dropped, no SSH agent.
+# The tau inside is built from this repo at image build time, so edits to the
+# sources, go.mod or the Containerfile show up only after --build.
+#
+# Knobs:
+#   --build               rebuild the image (localhost/taububble:latest), then
+#                         launch; needed after editing the sources, go.mod or
+#                         the Containerfile
+#   --tmp [DIR]           run tau from a scratch dir (default
+#                         $TMPDIR/taububble-scratch) instead of the host
+#                         launch dir; the host launch dir is not mounted.
+#                         Override the path with --tmp=DIR or
+#                         TAUBUBBLE_TMP_DIR=DIR.
+#   TAUBUBBLE_ARGS="..."  raw podman run args, e.g. "--network=none"
+#   TAUBUBBLE_ENV="..."   extra env vars to forward
+#   TAUBUBBLE_GO_VERSION  Go toolchain for the image (default: go.mod)
+#   TAUBUBBLE_DRYRUN=1    print the podman command instead of running it
+set -euo pipefail
+
+# Resolve symlinks first: the repo is found from this file's path, so reaching
+# it through a $PATH link would otherwise point SRC_DIR at the link's directory.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+	DIR="$(cd -P "$(dirname "$SELF")" && pwd -P)"
+	SELF="$(readlink "$SELF")"
+	case "$SELF" in /*) ;; *) SELF="$DIR/$SELF" ;; esac
+done
+HERE="$(cd -P "$(dirname "$SELF")" && pwd -P)"
+SRC_DIR="$HERE"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tau"
+# --tmp [DIR]: launch from a scratch dir instead of the host launch dir.
+# The agent works out of the scratch dir; the host launch dir is not
+# mounted, so this is useful for clean experiments without exposing the
+# real project. Default path: ${TMPDIR:-/tmp}/taububble-scratch.
+SCRATCH_DIR=""
+# --build: rebuild the image before launching.
+BUILD=""
+# Consume taububble's own flags up front so the rest of $@ is passed to tau.
+# Loop so flags can stack in any order.
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--tmp)
+			if [ $# -ge 2 ] && [ "${2:0:1}" != "-" ]; then
+				SCRATCH_DIR="$2"; shift 2
+			else
+				SCRATCH_DIR="${TMPDIR:-/tmp}/taububble-scratch"; shift
+			fi ;;
+		--tmp=*)
+			SCRATCH_DIR="${1#--tmp=}"; shift ;;
+		--build)
+			BUILD=1; shift ;;
+		*) break ;;
+	esac
+done
+[ -n "${TAUBUBBLE_TMP_DIR:-}" ] && SCRATCH_DIR="$TAUBUBBLE_TMP_DIR"
+if [ -n "$SCRATCH_DIR" ]; then
+	mkdir -p "$SCRATCH_DIR"
+	cd "$SCRATCH_DIR"
+fi
+
+WORK_DIR="$(pwd -P)"
+HOME_DIR="$(cd "$HOME" && pwd -P)"
+
+case "$HOME_DIR/" in "$WORK_DIR"/*) echo "taububble: workdir contains \$HOME, cd into a project" >&2; exit 1 ;; esac
+
+# If launched from a tmux window, rename it so the running session is easy to
+# spot. Runs on the host (this script exec's podman right after) and is a
+# no-op when tmux isn't installed or $TMUX isn't set.
+if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
+	tmux rename-window "τ" || true
+fi
+
+# The image is built only by --build. Podman caches the layers, so a source
+# change is a recompile, not a reinstall. The Go version comes from go.mod so
+# the image and the tree agree; TAUBUBBLE_GO_VERSION overrides it.
+GO_VERSION="${TAUBUBBLE_GO_VERSION:-$(awk '$1 == "go" { print $2; exit }' "$SRC_DIR/go.mod")}"
+GO_VERSION="${GO_VERSION:-1.27.2}"
+IMAGE="localhost/taububble:latest"
+
+if [ -z "${TAUBUBBLE_DRYRUN:-}" ]; then
+	mkdir -p "$STATE_DIR"
+	if [ -n "$BUILD" ]; then
+		podman build --build-arg "GO_VERSION=$GO_VERSION" \
+			-t "$IMAGE" -f "$SRC_DIR/Containerfile" "$SRC_DIR" >&2
+	elif ! podman image exists "$IMAGE" 2>/dev/null; then
+		echo "taububble: image $IMAGE not built, run: taububble --build" >&2
+		exit 1
+	fi
+fi
+STATE_DIR="$(cd "$STATE_DIR" 2>/dev/null && pwd -P || echo "$STATE_DIR")"
+
+# Container paths == host paths. Later mounts for the same path are skipped.
+M=()
+M_SEEN=$'\n'
+bind() {
+	local src="$1" dst="$2" opts="${3:-}"
+	case "$M_SEEN" in *$'\n'"$dst"$'\n'*) return ;; esac
+	M_SEEN="$M_SEEN$dst"$'\n'
+	M+=(--mount "type=bind,src=$src,dst=$dst$opts")
+}
+
+# Masks first: empty .env files, read-only git hooks/config. A writable hook is
+# code execution on the next commit; core.pager/core.fsmonitor in .git/config
+# are the same trick.
+for f in "$WORK_DIR"/.env "$WORK_DIR"/.env.*; do
+	[ -f "$f" ] && case "$f" in *.example | *.sample | *.template) ;; *) bind /dev/null "$f" ,ro ;; esac
+done
+for g in "$WORK_DIR/.git/hooks" "$WORK_DIR/.git/config"; do
+	[ -e "$g" ] && bind "$g" "$g" ,ro
+done
+
+# Linked-worktree support: a worktree's git data lives in the main repo's
+# common .git (objects/, refs/, per-worktree index under worktrees/<name>/),
+# not under $WORK_DIR. Resolve the common dir on the host and bind-mount it
+# so git inside the container can reach everything it needs. Plain checkouts
+# resolve to $WORK_DIR/.git and skip this — the existing $WORK_DIR mount
+# already covers them.
+GIT_COMMON_DIR=""
+if command -v git >/dev/null 2>&1; then
+	GIT_COMMON_DIR="$(git -C "$WORK_DIR" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [ -n "$GIT_COMMON_DIR" ]; then
+		case "$GIT_COMMON_DIR" in
+			/*) ;;
+			*) GIT_COMMON_DIR="$WORK_DIR/$GIT_COMMON_DIR" ;;
+		esac
+		GIT_COMMON_DIR="$(cd "$GIT_COMMON_DIR" 2>/dev/null && pwd -P || true)"
+	fi
+fi
+if [ -n "$GIT_COMMON_DIR" ] && [ "$GIT_COMMON_DIR" != "$WORK_DIR/.git" ]; then
+	bind "$GIT_COMMON_DIR" "$GIT_COMMON_DIR"
+fi
+
+bind "$WORK_DIR" "$WORK_DIR"
+bind "$STATE_DIR" "$STATE_DIR"
+[ -e "$HOME_DIR/.gitconfig" ] && bind "$(cd "$(dirname "$HOME_DIR/.gitconfig")" && pwd -P)/.gitconfig" "$HOME_DIR/.gitconfig" ,ro
+# Skills are user-level instructions, not secrets: mount them read-only so tau
+# inside the container sees the same ~/.agents/skills as on the host.
+[ -d "$HOME_DIR/.agents/skills" ] && bind "$(cd "$HOME_DIR/.agents/skills" && pwd -P)" "$HOME_DIR/.agents/skills" ,ro
+
+E=(-e "HOME=$HOME_DIR"
+	-e GOPATH=/tmp/go -e GOCACHE=/tmp/go-cache
+	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*')
+# The container is not the terminal: its pty belongs to podman, and the image
+# carries Debian's minimal terminfo, which has no entry for kitty, ghostty,
+# wezterm or alacritty. A host TERM of tmux-256color or one of those would leave
+# tau guessing at a screen it cannot query — detection ignores COLORTERM under
+# tmux and shells out to `tmux info`, which has no session to ask here — and the
+# theme would drop to ANSI256. Advertise a base the image knows and let
+# COLORTERM carry the truecolor bit.
+CONTAINER_TERM=xterm-256color
+case "${TERM:-}" in '' | dumb) CONTAINER_TERM="${TERM:-dumb}" ;; esac
+E+=(-e "TERM=$CONTAINER_TERM")
+# Model endpoint and key go through so the agent can actually talk; nothing
+# else in the environment is visible to it. TAU_SYSTEM_PROMPT_FILE is forwarded
+# only if the file is under a mounted path.
+for n in COLORTERM NO_COLOR LANG LC_ALL TZ XDG_STATE_HOME \
+	TAU_MODEL TAU_BASE_URL TAU_REASONING_EFFORT TAU_SYSTEM_PROMPT_FILE \
+	DEEPSEEK_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GH_TOKEN GITHUB_TOKEN ${TAUBUBBLE_ENV:-}; do
+	[ -n "${!n+x}" ] && E+=(-e "$n")
+done
+
+EXTRA=()
+[ -n "${TAUBUBBLE_ARGS:-}" ] && read -r -a EXTRA <<<"$TAUBUBBLE_ARGS"
+TTY=(-i); [ -t 0 ] && [ -t 1 ] && TTY=(-it)
+TMPFS_TMP="--tmpfs=/tmp:rw,exec,mode=1777"
+TMPFS_HOME="--tmpfs=$HOME_DIR:rw,exec,mode=0755"
+
+CMD=(podman run --rm --init --pull=never "${TTY[@]}"
+	--detach-keys=
+	--userns=keep-id --cap-drop=all --security-opt no-new-privileges --security-opt label=disable
+	--read-only "$TMPFS_TMP" "$TMPFS_HOME"
+	# Named volumes survive --rm; Podman sets ownership on their first mount.
+	--mount type=volume,src=taububble-go-mod,dst=/tmp/go/pkg/mod
+	--mount type=volume,src=taububble-go-build,dst=/tmp/go-cache
+	-w "$WORK_DIR" "${E[@]}" "${M[@]}" ${EXTRA[@]+"${EXTRA[@]}"} "$IMAGE" "$@")
+
+if [ -n "${TAUBUBBLE_DRYRUN:-}" ]; then printf '%q ' "${CMD[@]}"; echo; exit 0; fi
+exec "${CMD[@]}"
