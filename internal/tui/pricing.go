@@ -3,28 +3,26 @@ package tui
 import (
 	"strings"
 	"time"
-	_ "time/tzdata"
-
-	tea "charm.land/bubbletea/v2"
-	"github.com/xrzks/tau/internal/pricing"
 )
 
-// The indicator shows Swiss wall-clock time. tzdata is embedded in the binary
-// so the zone resolves even in a minimal container without /usr/share/zoneinfo.
-var swissTime = func() *time.Location {
-	loc, err := time.LoadLocation("Europe/Zurich")
-	if err != nil {
-		return time.UTC
+// lastSunday is the last Sunday of a month, at midnight UTC.
+func lastSunday(year int, month time.Month) time.Time {
+	last := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, -1)
+	return last.AddDate(0, 0, -int(last.Weekday()))
+}
+
+// swissOffset is Switzerland's UTC offset in hours: CEST (UTC+2) from 01:00 UTC
+// on the last Sunday of March to 01:00 UTC on the last Sunday of October, CET
+// (UTC+1) otherwise. Computed rather than looked up, so the indicator does not
+// depend on the image shipping a zoneinfo database.
+func swissOffset(t time.Time) int {
+	u := t.UTC()
+	start := lastSunday(u.Year(), time.March).Add(time.Hour)
+	end := lastSunday(u.Year(), time.October).Add(time.Hour)
+	if !u.Before(start) && u.Before(end) {
+		return 2
 	}
-	return loc
-}()
-
-type pricingTickMsg struct{}
-
-type pricingCalendarMsg struct {
-	day      string
-	calendar pricing.Calendar
-	err      error
+	return 1
 }
 
 // Model IDs may be provider-qualified, e.g. deepseek/deepseek-flash.
@@ -40,31 +38,20 @@ func (m *model) pricingLabel(now time.Time) string {
 	if !isDeepSeekModel(m.name) {
 		return ""
 	}
-	end, peak := m.pricingCalendar.PeakEnd(now)
-	if !peak {
+	u := now.UTC()
+	if u.Weekday() == time.Saturday || u.Weekday() == time.Sunday {
 		return ""
 	}
-	return "peak · off-peak at " + end.In(swissTime).Format("15:04")
-}
-
-// Every aligns with wall-clock minutes, including the exact pricing boundaries.
-// This clock is independent of the busy-only spinner.
-func pricingTick() tea.Cmd {
-	return tea.Every(time.Minute, func(time.Time) tea.Msg { return pricingTickMsg{} })
-}
-
-// Refresh in the background at startup and once per UTC date, before its first
-// peak window. A failed refresh leaves the last known calendar intact.
-func (m *model) refreshPricing(now time.Time) tea.Cmd {
-	day := now.UTC().Format(time.DateOnly)
-	if m.quitting || !isDeepSeekModel(m.name) || day == m.pricingRefreshDay {
-		return nil
+	end := 0
+	switch h := u.Hour(); {
+	case h >= 1 && h < 4:
+		end = 4
+	case h >= 6 && h < 10:
+		end = 10
+	default:
+		return ""
 	}
-	m.pricingRefreshDay = day
-	year := now.UTC().Year()
-	ctx := m.ctx
-	return func() tea.Msg {
-		calendar, err := pricing.LoadCalendar(ctx, year)
-		return pricingCalendarMsg{day: day, calendar: calendar, err: err}
-	}
+	endTime := time.Date(u.Year(), u.Month(), u.Day(), end, 0, 0, 0, time.UTC)
+	swiss := endTime.Add(time.Duration(swissOffset(endTime)) * time.Hour)
+	return "peak · off-peak at " + swiss.Format("15:04")
 }

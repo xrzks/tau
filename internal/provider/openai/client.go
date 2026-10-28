@@ -9,24 +9,21 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/httpx"
 )
 
 // Timeouts for the default client. A stalled endpoint must fail a headless run
 // rather than hang it: without these, only a signal or the TUI interrupt ends
 // the request.
 const (
-	// defaultDialTimeout bounds the TCP connect, including name resolution.
-	defaultDialTimeout = 10 * time.Second
-	// defaultTLSHandshakeTimeout bounds the handshake after the connect.
-	defaultTLSHandshakeTimeout = 10 * time.Second
 	// defaultResponseHeaderTimeout bounds the wait for response headers, which
-	// covers a server that accepts the request and then says nothing.
+	// covers a server that accepts the request and then says nothing. The dial
+	// and TLS handshake bounds come from httpx.
 	defaultResponseHeaderTimeout = 60 * time.Second
 	// defaultIdleTimeout bounds the gap between two reads of the response body.
 	// SSE keep-alive comments count as traffic, so a slow but healthy stream
@@ -85,20 +82,10 @@ func New(cfg Config) *Client {
 	}
 }
 
-// newHTTPClient is the default client, with every pre-stream wait bounded. The
-// pool and HTTP/2 settings it does not name are http.DefaultTransport's.
+// newHTTPClient is the default client: every pre-stream wait bounded, with the
+// shared transport.
 func newHTTPClient() *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   defaultDialTimeout,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
-			ResponseHeaderTimeout: defaultResponseHeaderTimeout,
-		},
-	}
+	return httpx.NewClient(defaultResponseHeaderTimeout)
 }
 
 // Stream implements core.Stream's producer side.

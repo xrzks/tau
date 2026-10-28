@@ -11,7 +11,7 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
-func TestToolErrorStaysUnderTheCall(t *testing.T) {
+func TestToolErrorMarksTheCall(t *testing.T) {
 	var m model
 	m.handleEvent(agent.Event{
 		Kind: agent.EventCallStart,
@@ -22,7 +22,7 @@ func TestToolErrorStaysUnderTheCall(t *testing.T) {
 	if len(m.blocks) != 1 || m.blocks[0].kind != blockToolCall {
 		t.Fatalf("blocks = %+v, want one tool call block", m.blocks)
 	}
-	if got, want := m.blocks[0].text, "exit 1\nboom"; got != want {
+	if got, want := m.blocks[0].text, "exit 1"; got != want {
 		t.Fatalf("block text = %q, want %q", got, want)
 	}
 	if !m.blocks[0].failed {
@@ -31,7 +31,7 @@ func TestToolErrorStaysUnderTheCall(t *testing.T) {
 
 	lines := m.blocks[0].lines(80)
 	got := ansi.Strip(strings.Join(lines, "|"))
-	want := "✗ bash exit 1|  boom"
+	want := "✗ bash exit 1"
 	if got != want {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}

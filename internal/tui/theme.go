@@ -12,20 +12,36 @@ import (
 // itself runs. Bubble Tea downsamples the truecolor values for a narrower
 // colour profile and drops them for a terminal without colour, where the
 // layout and the spinner glyphs still read (D11).
+const (
+	hexBase          = "#232136"
+	hexSurface       = "#2a273f"
+	hexOverlay       = "#393552"
+	hexMuted         = "#6e6a86"
+	hexSubtle        = "#908caa"
+	hexText          = "#e0def4"
+	hexLove          = "#eb6f92"
+	hexGold          = "#f6c177"
+	hexRose          = "#ea9a97"
+	hexPine          = "#3e8fb0"
+	hexFoam          = "#9ccfd8"
+	hexIris          = "#c4a7e7"
+	hexHighlightHigh = "#56526e"
+)
+
 var (
-	colBase          = lipgloss.Color("#232136")
-	colSurface       = lipgloss.Color("#2a273f")
-	colOverlay       = lipgloss.Color("#393552")
-	colMuted         = lipgloss.Color("#6e6a86")
-	colSubtle        = lipgloss.Color("#908caa")
-	colText          = lipgloss.Color("#e0def4")
-	colLove          = lipgloss.Color("#eb6f92")
-	colGold          = lipgloss.Color("#f6c177")
-	colRose          = lipgloss.Color("#ea9a97")
-	colPine          = lipgloss.Color("#3e8fb0")
-	colFoam          = lipgloss.Color("#9ccfd8")
-	colIris          = lipgloss.Color("#c4a7e7")
-	colHighlightHigh = lipgloss.Color("#56526e")
+	colBase          = lipgloss.Color(hexBase)
+	colSurface       = lipgloss.Color(hexSurface)
+	colOverlay       = lipgloss.Color(hexOverlay)
+	colMuted         = lipgloss.Color(hexMuted)
+	colSubtle        = lipgloss.Color(hexSubtle)
+	colText          = lipgloss.Color(hexText)
+	colLove          = lipgloss.Color(hexLove)
+	colGold          = lipgloss.Color(hexGold)
+	colRose          = lipgloss.Color(hexRose)
+	colPine          = lipgloss.Color(hexPine)
+	colFoam          = lipgloss.Color(hexFoam)
+	colIris          = lipgloss.Color(hexIris)
+	colHighlightHigh = lipgloss.Color(hexHighlightHigh)
 )
 
 // Every style carries the base background, so a row is a continuous band
@@ -36,7 +52,6 @@ var (
 
 	styleBody = lipgloss.NewStyle().Foreground(colText).Background(colBase)
 
-	styleUserMark = lipgloss.NewStyle().Foreground(colIris).Background(colSurface)
 	styleUserText = lipgloss.NewStyle().Foreground(colText).Background(colSurface)
 
 	styleCallMark     = lipgloss.NewStyle().Foreground(colMuted).Background(colBase)
@@ -47,22 +62,9 @@ var (
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove).Background(colBase)
 	styleNoticeText = lipgloss.NewStyle().Foreground(colRose).Background(colBase)
 
-	// Markdown styles for assistant text. Like every other style they carry
-	// the base background, because each span paints its own cells.
-	styleMdH1          = lipgloss.NewStyle().Foreground(colIris).Background(colBase).Bold(true)
-	styleMdH2          = lipgloss.NewStyle().Foreground(colPine).Background(colBase).Bold(true)
-	styleMdH3          = lipgloss.NewStyle().Foreground(colFoam).Background(colBase).Bold(true)
-	styleMdH4          = lipgloss.NewStyle().Foreground(colText).Background(colBase).Bold(true)
-	styleMdCode        = lipgloss.NewStyle().Foreground(colRose).Background(colOverlay)
-	styleMdCodeBlock   = lipgloss.NewStyle().Foreground(colFoam).Background(colBase)
-	styleMdCodeGutter  = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
-	styleMdQuoteGutter = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
-	styleMdQuoteText   = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
-	styleMdListMark    = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
-	styleMdLinkURL     = lipgloss.NewStyle().Foreground(colMuted).Background(colBase)
-	styleMdRule        = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
-	styleMdTableBorder = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
-	styleMdTableHead   = lipgloss.NewStyle().Foreground(colIris).Background(colBase).Bold(true)
+	// The Markdown rule is the one piece glamour cannot draw to the full
+	// transcript width, so renderMarkdown fills it in.
+	styleMdRule = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
 
 	styleCompletionMark = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleCompletionName = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
@@ -72,7 +74,7 @@ var (
 // Chrome styles: rules, status line and the busy indicator. All of them sit on
 // the base surface, so the indicator reads through its colours alone.
 var (
-	styleRule           = lipgloss.NewStyle().Foreground(colOverlay).Background(colBase)
+	styleRule           = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleStatusBar      = lipgloss.NewStyle().Background(colBase)
 	styleStatusName     = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleStatusModel    = lipgloss.NewStyle().Foreground(colFoam).Background(colBase)

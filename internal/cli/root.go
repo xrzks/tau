@@ -95,6 +95,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 	skills := agent.LoadSkills(agent.SkillsDir())
 
+	// Read-only mode is a session property that /ro flips, so one value is
+	// shared by the tool set and the TUI. Without bwrap there is no sandbox to
+	// enforce it: the mode stays nil and /ro refuses.
+	var mode *tool.Mode
+	if tool.SandboxAvailable() {
+		mode = &tool.Mode{}
+	}
+
 	headless := promptGiven(fs)
 
 	logger, logFile := openLog(debug)
@@ -104,7 +112,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	session, closeSession := openSession()
+	cwd, _ := os.Getwd()
+	session, closeSession := openSession(agent.Info{Cwd: cwd, Model: model}, agent.Meta{
+		Effort:   effort,
+		BaseURL:  baseURL,
+		Argv:     os.Args,
+		ReadOnly: mode.ReadOnly(),
+	})
 	defer closeSession()
 
 	newAgent := func(events agent.Events) *agent.Agent {
@@ -116,10 +130,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 		return agent.New(agent.Config{
 			Provider:        provider,
-			Tools:           tool.Default(tool.Config{APIKey: apiKey, BaseURL: baseURL}),
+			Tools:           tool.Default(tool.Config{APIKey: apiKey, BaseURL: baseURL, Mode: mode}),
 			Model:           model,
 			System:          system,
 			Skills:          skills,
+			Mode:            mode,
 			ReasoningEffort: effort,
 			Events:          events,
 			Log:             logger,
@@ -128,7 +143,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if !headless {
-		err := tui.Run(tui.Options{NewAgent: newAgent, Model: model, ReasoningEffort: effort, Skills: skills})
+		err := tui.Run(tui.Options{NewAgent: newAgent, Model: model, ReasoningEffort: effort, Skills: skills, Mode: mode})
 		if err != nil {
 			fmt.Fprintf(stderr, "tau: %v\n", err)
 			return 1
@@ -202,9 +217,7 @@ func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 			}
 		case agent.EventCallEnd:
 			if e.IsError {
-				// The trailing exit-code note is redundant with the error
-				// prefix, so it is left out of the display.
-				msg := strings.TrimSpace(tool.TrimExitNote(e.Text))
+				msg := strings.TrimSpace(e.Text)
 				if msg == "" {
 					fmt.Fprintln(stderr, "[tool] error")
 				} else {
@@ -247,16 +260,21 @@ func validReasoningEffort(s string) bool {
 	return false
 }
 
+// createStateFile makes dir and opens a new append-only state file in it. Both
+// callers treat the file as best effort, so a failure is returned, not fatal.
+func createStateFile(dir, name string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+
+	return os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+}
+
 func openLog(enabled bool) (*log.Logger, *os.File) {
 	if !enabled {
 		return nil, nil
 	}
-	dir := logDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil
-	}
-	path := filepath.Join(dir, time.Now().Format("20060102T150405.000")+".log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := createStateFile(logDir(), time.Now().Format("20060102T150405.000")+".log")
 	if err != nil {
 		return nil, nil
 	}
@@ -274,24 +292,27 @@ func sessionDir() string {
 	return filepath.Join(stateDir(), "sessions")
 }
 
-// openSession starts the JSONL transcript for this process. It mirrors openLog:
-// a failure to create the file is not fatal, and the run continues without a
-// transcript. The close function is always safe to call.
-func openSession() (*agent.Session, func()) {
+// openSession starts the JSONL transcript for this process, writing meta as its
+// first record. It mirrors openLog: a failure to create the file is not fatal,
+// and the run continues without a transcript. The close function is always safe
+// to call. info.Session is filled in from the file name.
+func openSession(info agent.Info, meta agent.Meta) (*agent.Session, func()) {
 	noop := func() {}
-	dir := sessionDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, noop
-	}
 	// The timestamp orders sessions; the pid keeps two processes started in
 	// the same instant out of one file.
-	name := fmt.Sprintf("%s-%d.jsonl", time.Now().Format("20060102T150405.000"), os.Getpid())
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	stem := fmt.Sprintf("%s-%d", time.Now().Format("20060102T150405.000"), os.Getpid())
+	f, err := createStateFile(sessionDir(), stem+".jsonl")
 	if err != nil {
 		return nil, noop
 	}
 
-	return agent.NewSession(f), func() { _ = f.Close() }
+	info.Session = stem
+	s := agent.NewSession(f, info)
+	// A missing meta line does not make the transcript useless, so a failure
+	// here is not fatal either.
+	_ = s.RecordMeta(meta)
+
+	return s, func() { _ = f.Close() }
 }
 
 // stateDir returns tau's state directory, honouring XDG_STATE_HOME.

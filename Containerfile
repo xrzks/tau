@@ -1,5 +1,6 @@
-# Image for taububble. Built by `taububble --build`; relaunching does not
-# rebuild, so rerun with --build after editing the sources or this file.
+# Image for taububble. Built by `taububble --build`. The image carries the
+# toolchain and tools the agent uses; tau itself is compiled on the host and
+# bind-mounted read-only by the launcher, so source edits never need a rebuild.
 #
 # Reproducibility: for fully reproducible builds, replace the FROM tag with a
 # digest, e.g.
@@ -11,21 +12,11 @@ FROM golang:${GO_VERSION}-bookworm
 LABEL org.opencontainers.image.title="taububble" \
       org.opencontainers.image.description="tau agent sandbox image"
 
-# Layer 1: OS packages. Kept separate so source bumps don't reinstall them.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        git ripgrep fd-find jq curl ca-certificates less \
+        bubblewrap git ripgrep fd-find jq curl ca-certificates less \
  && ln -s "$(command -v fdfind)" /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
-
-# Layer 2: modules, cached independently of the sources so edits only recompile.
-WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-
-# Layer 3: tau itself, built from the tree the wrapper passes as context.
-COPY . .
-RUN go build -trimpath -o /usr/local/bin/tau ./cmd/tau
 
 # The Go toolchain stays in the image so the agent can build and test the
 # project it is working in. Caches point at /tmp, where the wrapper mounts
@@ -36,4 +27,5 @@ ENV PATH=/usr/local/go/bin:$PATH \
     GOTOOLCHAIN=local \
     LANG=C.UTF-8
 
+# /usr/local/bin/tau is a bind mount, not an image layer.
 ENTRYPOINT ["tau"]

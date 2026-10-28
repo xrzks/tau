@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -78,8 +79,49 @@ func TestMainEmptyPromptRunsHeadless(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read session: %v", err)
 	}
-	if got := strings.TrimSpace(string(data)); got != `{"role":"assistant","text":"ok"}` {
-		t.Fatalf("session = %q, want the assistant turn", got)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("session has %d lines, want meta and the assistant turn:\n%s", len(lines), data)
+	}
+
+	var meta struct {
+		Type    string   `json:"type"`
+		Version int      `json:"v"`
+		Model   string   `json:"model"`
+		Cwd     string   `json:"cwd"`
+		Argv    []string `json:"argv"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+		t.Fatalf("meta line: %v (%q)", err, lines[0])
+	}
+	cwd, _ := os.Getwd()
+	if meta.Type != "meta" || meta.Version != agent.SessionVersion || meta.Model == "" || meta.Cwd != cwd || len(meta.Argv) == 0 {
+		t.Fatalf("meta = %+v", meta)
+	}
+
+	// The message line repeats the run's context, so it reads without the meta
+	// line: that is what makes a single line or a tail useful.
+	var msg struct {
+		Version int    `json:"v"`
+		Seq     int    `json:"seq"`
+		Ts      string `json:"ts"`
+		Sid     string `json:"sid"`
+		Model   string `json:"model"`
+		Cwd     string `json:"cwd"`
+		Role    string `json:"role"`
+		Text    string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &msg); err != nil {
+		t.Fatalf("message line: %v (%q)", err, lines[1])
+	}
+	stem := strings.TrimSuffix(filepath.Base(sessions[0]), ".jsonl")
+	if msg.Role != "assistant" || msg.Text != "ok" {
+		t.Fatalf("message = %+v, want the assistant turn", msg)
+	}
+	if msg.Version != agent.SessionVersion || msg.Seq != 2 || msg.Ts == "" || msg.Sid != stem ||
+		msg.Model != meta.Model || msg.Cwd != cwd {
+		t.Fatalf("message context = %+v, want version %d, seq 2, sid %q, model %q, cwd %q",
+			msg, agent.SessionVersion, stem, meta.Model, cwd)
 	}
 }
 
@@ -221,7 +263,7 @@ func TestHeadlessSinkReportsToolErrors(t *testing.T) {
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1", IsError: true})
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
 
-	if !strings.Contains(stderr.String(), "[tool] error: boom\n") {
+	if !strings.Contains(stderr.String(), "[tool] error: boom\nexit code 1\n") {
 		t.Fatalf("stderr = %q, want the tool error", stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "[tool] done (2 bytes)") {

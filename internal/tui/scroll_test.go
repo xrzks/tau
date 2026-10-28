@@ -163,7 +163,8 @@ func TestResizeKeepsOffsetInRange(t *testing.T) {
 		if len(rows) != m.height {
 			t.Fatalf("height %d: rows = %d", height, len(rows))
 		}
-		if off := m.vp.YOffset(); off < 0 || off > m.vp.Height()+len(m.renderLines()) {
+		lines, _ := m.renderLines()
+		if off := m.vp.YOffset(); off < 0 || off > m.vp.Height()+len(lines) {
 			t.Fatalf("height %d: offset = %d out of range", height, off)
 		}
 	}
@@ -181,18 +182,21 @@ func TestLayoutFitsMultiLineInput(t *testing.T) {
 
 func TestRenderFollowsGrowthAndWidth(t *testing.T) {
 	m := scrollModel(t, 3)
-	if got, want := len(m.renderLines()), 3; got != want {
+	lines, _ := m.renderLines()
+	if got, want := len(lines), 3; got != want {
 		t.Fatalf("lines = %d, want %d", got, want)
 	}
 
 	m.blocks[0].text += "\nmore"
-	if got, want := len(m.renderLines()), 4; got != want {
+	lines, _ = m.renderLines()
+	if got, want := len(lines), 4; got != want {
 		t.Fatalf("after growth: lines = %d, want %d", got, want)
 	}
 
 	m.blocks[0].text = strings.Repeat("x", 100)
 	m.width = 20
-	if got := len(m.renderLines()); got < 5 {
+	lines, _ = m.renderLines()
+	if got := len(lines); got < 5 {
 		t.Fatalf("after narrowing: lines = %d, want the long line wrapped", got)
 	}
 }

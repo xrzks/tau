@@ -14,45 +14,31 @@ import (
 
 func TestBashNonzeroExit(t *testing.T) {
 	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo out; exit 3"}`))
-	if err == nil {
-		t.Fatal("error = nil, want exit failure")
+
+	var exit *ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("error = %v, want an ExitError", err)
 	}
-	if !strings.Contains(out, "out") {
-		t.Fatalf("output = %q, want stdout", out)
+	if exit.Code != 3 {
+		t.Fatalf("code = %d, want 3", exit.Code)
 	}
-	if !strings.HasSuffix(out, "exit code 3") {
-		t.Fatalf("output = %q, want trailing exit code 3", out)
+	if got, want := out, "out\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
 
 func TestBashErrorOutput(t *testing.T) {
 	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo boom >&2; exit 2"}`))
-	if err == nil {
-		t.Fatal("error = nil, want exit failure")
-	}
-	if !strings.Contains(out, "boom") {
-		t.Fatalf("output = %q, want the stderr text", out)
-	}
-	if !strings.HasSuffix(out, "exit code 2") {
-		t.Fatalf("output = %q, want trailing exit code 2", out)
-	}
-}
 
-func TestTrimExitNote(t *testing.T) {
-	tests := []struct {
-		in, want string
-	}{
-		{"boom\nexit code 1", "boom"},
-		{"boom\nexit code -1", "boom"},
-		{"exit code 2", ""},
-		{"boom", "boom"},
-		{"boom\nexit code nope", "boom\nexit code nope"},
+	var exit *ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("error = %v, want an ExitError", err)
 	}
-
-	for _, tt := range tests {
-		if got := TrimExitNote(tt.in); got != tt.want {
-			t.Errorf("TrimExitNote(%q) = %q, want %q", tt.in, got, tt.want)
-		}
+	if exit.Code != 2 {
+		t.Fatalf("code = %d, want 2", exit.Code)
+	}
+	if got, want := out, "boom\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
 

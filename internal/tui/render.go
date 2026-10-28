@@ -27,8 +27,8 @@ type block struct {
 
 // lines is the uncached styled and wrapped form of b at width.
 func (b block) lines(width int) []string {
-	// Assistant replies are Markdown. Their renderer measures and wraps the
-	// styled spans itself, so they skip the plain-text wrap below.
+	// Assistant replies are Markdown. Glamour styles and wraps them at the
+	// viewport width, so they skip the plain-text wrap below.
 	if b.kind == blockAssistantText {
 		return renderMarkdown(b.text, width)
 	}
@@ -38,7 +38,7 @@ func (b block) lines(width int) []string {
 		wrap -= 2 * userPadX
 	}
 
-	lines := styleLines(b.kind, b.name, b.failed, wrapLines(b.rawLines(), wrap))
+	lines := renderLines(b.rawLines(), wrap)
 	if b.kind == blockUserText {
 		lines = padUser(lines, width)
 	}
@@ -78,7 +78,42 @@ func padUser(lines []string, width int) []string {
 	return out
 }
 
-func (b block) rawLines() []string {
+// span is a run of text with the style it is drawn in.
+type span struct {
+	text  string
+	style lipgloss.Style
+}
+
+// line is one row of a block, as the spans it is drawn from. The text is plain
+// until it is styled, so a style can never change how a row is measured.
+type line []span
+
+// String returns the row's text without its styling.
+func (l line) String() string {
+	var b strings.Builder
+	for _, s := range l {
+		b.WriteString(s.text)
+	}
+
+	return b.String()
+}
+
+// styled returns the row with each span in its style.
+func (l line) styled() string {
+	var b strings.Builder
+	for _, s := range l {
+		if s.text != "" {
+			b.WriteString(s.style.Render(s.text))
+		}
+	}
+
+	return b.String()
+}
+
+// rawLines is the block's rows, before wrapping, as plain text and the style
+// each run of it takes. Reaching for the palette here means no caller has to
+// recognise a marker in a styled string afterwards.
+func (b block) rawLines() []line {
 	switch b.kind {
 	case blockUserText:
 		lines := strings.Split(b.text, "\n")
@@ -89,62 +124,68 @@ func (b block) rawLines() []string {
 		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 			lines = lines[:len(lines)-1]
 		}
-		out := make([]string, 0, len(lines))
-		for _, line := range lines {
-			if strings.TrimSpace(line) == "" {
-				out = append(out, "")
+		out := make([]line, 0, len(lines))
+		for _, text := range lines {
+			if strings.TrimSpace(text) == "" {
+				out = append(out, nil)
 				continue
 			}
-			out = append(out, "> "+line)
+			out = append(out, line{{text: text, style: styleUserText}})
 		}
 		return out
 	case blockAssistantText:
-		return strings.Split(b.text, "\n")
-	case blockToolCall:
 		lines := strings.Split(b.text, "\n")
-		out := []string{"· " + b.name + " " + lines[0]}
+		out := make([]line, 0, len(lines))
+		for _, text := range lines {
+			out = append(out, line{{text: text, style: styleBody}})
+		}
+		return out
+	case blockToolCall:
+		// A failed call carries the failure in its marker alone; the glyph
+		// reads without colour.
+		mark, markStyle := callMark, styleCallMark
+		if b.failed {
+			mark, markStyle = failedMark, styleCallFailMark
+		}
+
+		lines := strings.Split(b.text, "\n")
+		head := line{{text: mark, style: markStyle}}
+		if b.name != "" {
+			head = append(head, span{text: b.name + " ", style: styleCallName})
+		}
+
+		out := []line{append(head, span{text: lines[0], style: styleCallArgs})}
 		// A failed call carries its output under the call line, so the
 		// continuation lines sit tight and take the muted call-arg style.
-		for _, line := range lines[1:] {
-			out = append(out, "  "+line)
+		for _, text := range lines[1:] {
+			out = append(out, line{{text: "  " + text, style: styleCallArgs}})
 		}
 		return out
 	case blockNotice:
-		return []string{"! " + b.text}
+		return []line{{
+			{text: "! ", style: styleNoticeMark},
+			{text: b.text, style: styleNoticeText},
+		}}
 	default:
 		return nil
 	}
 }
 
-// styleLines applies the palette to already-wrapped lines. Wrapping happens
-// before this so a style can never influence how a line is measured.
-func styleLines(kind blockKind, name string, failed bool, lines []string) []string {
-	out := make([]string, len(lines))
+// renderLines styles the block's rows and wraps them. The wrap runs on the
+// styled text: an escape sequence has no width, so a style cannot move a break.
+func renderLines(lines []line, width int) []string {
+	out := make([]string, 0, len(lines))
 
-	for i, line := range lines {
-		switch kind {
-		case blockUserText:
-			out[i] = markedLine(line, "> ", styleUserMark, styleUserText)
-		case blockToolCall:
-			out[i] = styledCall(line, name, failed)
-		case blockNotice:
-			out[i] = markedLine(line, "! ", styleNoticeMark, styleNoticeText)
-		default:
-			out[i] = styleBody.Render(line)
+	for _, l := range lines {
+		text := l.styled()
+		if text == "" || width < 1 {
+			out = append(out, text)
+			continue
 		}
+		out = append(out, strings.Split(ansi.Wrap(text, width, ""), "\n")...)
 	}
 
 	return out
-}
-
-// markedLine colours a line's marker (when it has one) separately from its
-// body. Wrapped continuation lines carry no marker and take the body style.
-func markedLine(line, mark string, markStyle, bodyStyle lipgloss.Style) string {
-	if !strings.HasPrefix(line, mark) {
-		return bodyStyle.Render(line)
-	}
-
-	return markStyle.Render(mark) + bodyStyle.Render(line[len(mark):])
 }
 
 // callMark is the glyph that opens a call line. A failed call swaps it for
@@ -154,25 +195,6 @@ const (
 	callMark   = "· "
 	failedMark = "✗ "
 )
-
-func styledCall(line, name string, failed bool) string {
-	mark, glyph := styleCallMark, callMark
-	if failed {
-		// The failure is carried by the marker alone. The output stays plain
-		// instead of ending in an exit-code line of its own.
-		mark, glyph = styleCallFailMark, failedMark
-	}
-
-	prefix := callMark + name
-	if name == "" || !strings.HasPrefix(line, prefix) {
-		if strings.HasPrefix(line, callMark) {
-			return mark.Render(glyph) + styleCallArgs.Render(line[len(callMark):])
-		}
-		return styleCallArgs.Render(line)
-	}
-
-	return mark.Render(glyph) + styleCallName.Render(name) + styleCallArgs.Render(line[len(prefix):])
-}
 
 func wrapLines(lines []string, width int) []string {
 	if width < 1 {

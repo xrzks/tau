@@ -24,13 +24,22 @@ func uncachedTranscript(m *model) []string {
 	return lines
 }
 
-func assertCachedTranscript(t *testing.T, m *model) []string {
+// renderTranscript checks the cached transcript against the reference and
+// reports whether the cache had to rebuild it.
+func renderTranscript(t *testing.T, m *model) ([]string, bool) {
 	t.Helper()
 	want := uncachedTranscript(m)
-	got := m.renderLines()
+	got, changed := m.renderLines()
 	if !slices.Equal(got, want) {
 		t.Fatalf("cached transcript = %q, want uncached %q", got, want)
 	}
+	return got, changed
+}
+
+// assertCachedTranscript renders without caring whether the cache rebuilt.
+func assertCachedTranscript(t *testing.T, m *model) []string {
+	t.Helper()
+	got, _ := renderTranscript(t, m)
 	return got
 }
 
@@ -49,11 +58,9 @@ func TestRenderCacheReusesUnchangedBlocks(t *testing.T) {
 			t.Fatalf("block %d has no rendered lines", i)
 		}
 	}
-	version := m.transcript.version
 	m.blocks[3].text += " more text"
-	assertCachedTranscript(t, &m)
-	if m.transcript.version != version+1 {
-		t.Fatalf("version = %d, want %d", m.transcript.version, version+1)
+	if _, changed := renderTranscript(t, &m); !changed {
+		t.Fatal("changed block did not invalidate the transcript")
 	}
 	for i := 0; i < 3; i++ {
 		if &before[i][0] != &m.blocks[i].rendered.lines[0] {
@@ -68,18 +75,13 @@ func TestRenderCacheReusesUnchangedBlocks(t *testing.T) {
 func TestRenderCacheNoOpPreservesTranscript(t *testing.T) {
 	m := model{width: 40, blocks: []block{{kind: blockNotice, text: "unchanged"}}}
 	before := assertCachedTranscript(t, &m)
-	version := m.transcript.version
-	keys := m.transcript.keys
 	for range 3 {
-		got := assertCachedTranscript(t, &m)
-		if m.transcript.version != version {
-			t.Fatalf("no-op render changed version from %d to %d", version, m.transcript.version)
+		got, changed := renderTranscript(t, &m)
+		if changed {
+			t.Fatal("no-op render rebuilt the transcript")
 		}
 		if &got[0] != &before[0] || len(got) != len(before) || cap(got) != cap(before) {
 			t.Fatal("no-op render did not preserve transcript slice")
-		}
-		if &m.transcript.keys[0] != &keys[0] {
-			t.Fatal("no-op render replaced transcript keys")
 		}
 	}
 }
@@ -100,17 +102,16 @@ func TestRenderCacheKeyInvalidation(t *testing.T) {
 			m := model{width: 40, blocks: []block{{kind: blockToolCall, name: "read", text: "alpha beta gamma"}}}
 			before := assertCachedTranscript(t, &m)
 			cached := m.blocks[0].rendered
-			version := m.transcript.version
 			tt.change(&m)
-			got := assertCachedTranscript(t, &m)
+			got, changed := renderTranscript(t, &m)
 			if m.blocks[0].rendered.key == cached.key {
 				t.Fatal("mutation did not invalidate block key")
 			}
 			if &m.blocks[0].rendered.lines[0] == &cached.lines[0] {
 				t.Fatal("mutation reused stale block slice")
 			}
-			if m.transcript.version != version+1 {
-				t.Fatalf("version = %d, want %d", m.transcript.version, version+1)
+			if !changed {
+				t.Fatal("mutation did not invalidate the transcript")
 			}
 			if slices.Equal(got, before) {
 				t.Fatal("mutation did not change rendered output")
@@ -126,13 +127,12 @@ func TestRenderCacheEmptyToolErrorInvalidatesMarker(t *testing.T) {
 	}})
 	before := assertCachedTranscript(t, &m)
 	text := m.blocks[0].text
-	version := m.transcript.version
 	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, IsError: true, Text: ""})
-	got := assertCachedTranscript(t, &m)
+	got, changed := renderTranscript(t, &m)
 	if len(m.blocks) != 1 || m.blocks[0].text != text || !m.blocks[0].failed {
 		t.Fatalf("empty error should change only the failure marker: blocks = %+v", m.blocks)
 	}
-	if m.transcript.version != version+1 || slices.Equal(before, got) {
+	if !changed || slices.Equal(before, got) {
 		t.Fatal("empty error did not invalidate the transcript")
 	}
 	want := failedMark + "bash false"
@@ -169,24 +169,23 @@ func TestRenderCacheResetClearsOldOutput(t *testing.T) {
 			m.width = 40
 			m.addBlock(block{kind: blockNotice, text: "old transcript"})
 			assertCachedTranscript(t, m)
-			version := m.transcript.version
 			if reset == "/new" {
 				m.runCommand(command{name: "new"})
 			} else {
 				m.blocks = nil
 			}
-			if got := assertCachedTranscript(t, m); len(got) != 0 {
+			got, changed := renderTranscript(t, m)
+			if len(got) != 0 {
 				t.Fatalf("reset output = %q, want no old lines", got)
 			}
-			if len(m.transcript.keys) != 0 || m.transcript.version != version+1 {
-				t.Fatalf("reset cache = %+v, want empty keys and version %d", m.transcript, version+1)
+			if !changed || m.transcript.count != 0 {
+				t.Fatalf("reset cache = %+v, want it rebuilt empty", m.transcript)
 			}
-			assertCachedTranscript(t, m)
-			if m.transcript.version != version+1 {
-				t.Fatal("no-op render after reset changed version")
+			if _, changed := renderTranscript(t, m); changed {
+				t.Fatal("no-op render after reset rebuilt the transcript")
 			}
 			m.addBlock(block{kind: blockNotice, text: "new transcript"})
-			got := assertCachedTranscript(t, m)
+			got = assertCachedTranscript(t, m)
 			if plain := ansi.Strip(strings.Join(got, "\n")); plain != "! new transcript" {
 				t.Fatalf("output after reset = %q", plain)
 			}
@@ -201,12 +200,11 @@ func TestCachedViewportHeightChangeClampsOffset(t *testing.T) {
 	if m.vp.YOffset() == 0 {
 		t.Fatal("expected a nonzero offset before growing the viewport")
 	}
-	version := m.transcript.version
 	resize(m, 100)
-	m.layout()
-	if m.transcript.version != version {
+	if _, changed := m.renderLines(); changed {
 		t.Fatal("height-only resize invalidated the transcript")
 	}
+	m.layout()
 	if !m.vp.AtTop() || !m.vp.AtBottom() {
 		t.Fatalf("offset = %d, want a clamp to zero when all content fits", m.vp.YOffset())
 	}
@@ -219,18 +217,18 @@ func TestRenderCacheEvictionPreservesOutput(t *testing.T) {
 	}
 	assertCachedTranscript(t, &m)
 	survivor := m.blocks[1].rendered.lines
-	version := m.transcript.version
-	// The block count stays constant, but every transcript key shifts.
+	// The block count stays constant, but the new block has no key yet, so the
+	// shifted transcript is rebuilt.
 	m.addBlock(block{kind: blockNotice, text: "replacement"})
-	got := assertCachedTranscript(t, &m)
+	got, changed := renderTranscript(t, &m)
 	if len(m.blocks) != maxBlocks || m.blocks[0].text != "file-001.go" {
 		t.Fatalf("eviction retained the wrong blocks: count=%d first=%q", len(m.blocks), m.blocks[0].text)
 	}
 	if &survivor[0] != &m.blocks[0].rendered.lines[0] {
 		t.Fatal("eviction discarded the surviving block's cached slice")
 	}
-	if m.transcript.version != version+1 {
-		t.Fatalf("eviction version = %d, want %d", m.transcript.version, version+1)
+	if !changed {
+		t.Fatal("eviction did not invalidate the transcript")
 	}
 	if strings.Contains(strings.Join(got, "\n"), "file-000.go") {
 		t.Fatal("evicted block remains in rendered output")

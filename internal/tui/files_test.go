@@ -15,7 +15,7 @@ import (
 // paths in the package directory.
 func withFiles(m *model, files ...string) {
 	m.files = files
-	m.filesLoaded = true
+	m.filesPhase = filesLoaded
 }
 
 func setInputCursor(t *testing.T, m *model, value string, col int) {
@@ -148,7 +148,7 @@ func TestEnterPicksAFileInsteadOfSending(t *testing.T) {
 	setInputCursor(t, m, "explain @rend", len("explain @rend"))
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if m.busy {
+	if m.busy() {
 		t.Fatal("busy after picking a file, want the prompt to stay open")
 	}
 	if got, want := m.input.Value(), "explain @internal/tui/render.go "; got != want {

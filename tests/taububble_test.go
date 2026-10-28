@@ -156,6 +156,13 @@ func bubbleLauncher(t *testing.T) string {
 	return filepath.Join(filepath.Dir(file), "..", "taububble")
 }
 
+// tauBinary is the host-built binary the launcher mounts as the container's
+// entrypoint.
+func tauBinary(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(filepath.Dir(bubbleLauncher(t)), ".taububble", "tau-linux")
+}
+
 func dryBubble(t *testing.T, f *bubbleFixture) []string {
 	t.Helper()
 	bin := filepath.Join(f.base, "fake bin")
@@ -230,7 +237,7 @@ func assertBubbleCommand(t *testing.T, f *bubbleFixture, c bubbleCase, args []st
 		{"--userns=keep-id"}, {"--cap-drop=all"}, {"--security-opt", "no-new-privileges"},
 		{"--security-opt", "label=disable"}, {"--read-only"},
 		{"--tmpfs=/tmp:rw,exec,mode=1777"},
-		{"--tmpfs=" + f.home + fmt.Sprintf(":rw,exec,mode=0755,uid=%d,gid=%d", os.Getuid(), os.Getgid())},
+		{"--mount", "type=tmpfs,dst=" + f.home + ",tmpfs-mode=0755,exec,U=true"},
 		{"-w", f.cwd}, {"-e", "HOME=" + f.home},
 		{bubbleImage, "argument with spaces"},
 	} {
@@ -238,8 +245,14 @@ func assertBubbleCommand(t *testing.T, f *bubbleFixture, c bubbleCase, args []st
 			t.Errorf("missing exact arguments %q", parts)
 		}
 	}
-	if f.common != "" && !has("-e", "GIT_DISCOVERY_ACROSS_FILESYSTEM=1") {
-		t.Error("missing Git discovery across bind mount boundaries")
+	if f.common != "" {
+		for _, parts := range [][]string{
+			{"-e", "GIT_DISCOVERY_ACROSS_FILESYSTEM=1"}, {"-e", "GIT_OPTIONAL_LOCKS=0"},
+		} {
+			if !has(parts...) {
+				t.Errorf("missing exact arguments %q", parts)
+			}
+		}
 	}
 	mounts := bubbleMounts(t, args)
 	wantMount := func(src, dst string, ro bool) {
@@ -248,8 +261,12 @@ func assertBubbleCommand(t *testing.T, f *bubbleFixture, c bubbleCase, args []st
 			t.Errorf("mount %s = %+v (present %v), want src=%s ro=%v", dst, got, ok, src, ro)
 		}
 	}
+	wantMount("", f.home, false)
 	wantMount(f.cwd, f.cwd, false)
 	wantMount(f.state, f.state, false)
+	// The dry run builds nothing, so the launcher must not require the binary
+	// to exist before printing the command.
+	wantMount(tauBinary(t), "/usr/local/bin/tau", true)
 	for _, name := range []string{".env", ".env.local"} {
 		wantMount("/dev/null", filepath.Join(f.cwd, name), true)
 	}
@@ -259,23 +276,31 @@ func assertBubbleCommand(t *testing.T, f *bubbleFixture, c bubbleCase, args []st
 		}
 	}
 	if f.common != "" {
-		for _, path := range []string{filepath.Join(f.common, "hooks"), filepath.Join(f.common, "config"), filepath.Join(f.common, "config.worktree"), filepath.Join(f.gitdir, "config.worktree"), filepath.Join(f.common, "worktrees", "sibling", "config.worktree")} {
-			wantMount(path, path, true)
-		}
-		if c.linked || c.nested {
-			wantMount(f.common, f.common, false)
-		}
+		// Git metadata is read-only as a whole; the per-file masks are gone.
+		wantMount(filepath.Join(f.root, ".git"), filepath.Join(f.root, ".git"), true)
+		wantMount(f.common, f.common, true)
 		if c.linked {
-			wantMount(filepath.Join(f.root, ".git"), filepath.Join(f.root, ".git"), true)
+			// The worktree's git dir is inside the common dir, so it needs no
+			// separate mount.
+			if _, ok := mounts[f.gitdir]; ok {
+				t.Errorf("redundant mount inside the common dir: %s", f.gitdir)
+			}
 		}
 	}
-	// Only the workdir and state may expose ordinary host working files.
-	// In particular, nested launches must not mount their repository root.
+	// Only the workdir, state, ephemeral home and Go volumes may be writable.
+	// In particular Git metadata, nested launch ancestors, and unrelated host
+	// files must stay read-only or unmounted.
 	for dst, m := range mounts {
-		if m.ro || dst == f.cwd || dst == f.state || dst == f.common || dst == "/tmp/go/pkg/mod" || dst == "/tmp/go-cache" {
-			continue
+		switch dst {
+		case f.home, f.cwd, f.state, "/tmp/go/pkg/mod", "/tmp/go-cache":
+			if m.ro {
+				t.Errorf("unexpected read-only mount: %+v", m)
+			}
+		default:
+			if !m.ro {
+				t.Errorf("unexpected writable/broad mount: %+v", m)
+			}
 		}
-		t.Errorf("unexpected writable/broad mount: %+v", m)
 	}
 }
 
@@ -294,6 +319,19 @@ func TestTaububblePodman(t *testing.T) {
 	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatalf("Podman explicitly requested but unavailable: %v", err)
+	}
+	// The dry run does not build, but the launch it describes mounts the
+	// host-built binary, so it has to exist for the engine.
+	if _, err := os.Stat(tauBinary(t)); err != nil {
+		if err := os.MkdirAll(filepath.Dir(tauBinary(t)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		build := exec.Command("go", "build", "-trimpath", "-o", tauBinary(t), "./cmd/tau")
+		build.Dir = filepath.Join(filepath.Dir(bubbleLauncher(t)))
+		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build tau: %v\n%s", err, out)
+		}
 	}
 	for _, c := range bubbleCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -330,14 +368,14 @@ func TestTaububblePodman(t *testing.T) {
 				}
 			}
 			run = append(run, "--entrypoint=/bin/sh", bubbleImage, "-eu", "-c", bubbleProbe, "probe",
-				f.common, f.gitdir, f.state, f.secret, fmt.Sprint(c.nested), f.parent, filepath.Join(f.root, ".git"))
+				f.common, f.gitdir, f.state, f.secret, fmt.Sprint(c.nested), f.parent, filepath.Join(f.root, ".git"), f.root)
 			runBubbleCommand(t, f.cwd, os.Environ(), args[0], run...)
 		})
 	}
 }
 
 const bubbleProbe = `
-common=$1 gitdir=$2 state=$3 secret=$4 nested=$5 parent=$6 pointer=$7
+common=$1 gitdir=$2 state=$3 secret=$4 nested=$5 parent=$6 pointer=$7 top=$8
 blocked() {
     if "$@" 2>/dev/null; then
         echo "unexpectedly allowed: $*" >&2
@@ -356,13 +394,26 @@ if [ -f "$pointer" ]; then
 fi
 blocked sh -c 'printf hook > "$1/new-hook"' probe "$common/hooks"
 blocked mv "$common/hooks" "$common/hooks-replaced"
+# Metadata that does not exist yet cannot be created either: the mount, not a
+# list of protected paths, is what stops a hook or config being planted.
+blocked mkdir "$common/refs/new-directory"
+blocked mkdir "$top/.git/new-directory"
 printf replacement > replacement-config
 blocked mv replacement-config "$common/config"
+# The read path the agent and the file picker use still works, but staging
+# gives up at the read-only index.
+test "$(git rev-parse --show-toplevel)" = "$top"
+test "$(git rev-parse --absolute-git-dir)" = "$gitdir"
+git status --short >/dev/null
+git ls-files >/dev/null
 printf project > integration-probe
-git add -- integration-probe
-test -f "$gitdir/index"
+blocked git add -- integration-probe
+test ! -e "$gitdir/index"
 printf state > "$state/integration-probe"
 printf temp > /tmp/taububble-integration-probe
+test "$(stat -c %u "$HOME")" = "$(id -u)"
+test "$(stat -c %g "$HOME")" = "$(id -g)"
+test "$(stat -c %a "$HOME")" = 755
 printf home > "$HOME/integration-probe"
 blocked sh -c 'printf root > /taububble-root-write'
 # A non-root process cannot write / even without --read-only; check the

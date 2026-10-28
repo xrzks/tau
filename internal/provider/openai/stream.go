@@ -272,25 +272,22 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 }
 
 // finalize validates and assembles all calls before publishing any of them.
-// It runs at [DONE] or at EOF after a successful finish reason.
+// It runs at [DONE] or at EOF after a successful finish reason. IDs are
+// preserved as supplied; the agent assigns non-empty, unique execution IDs.
 func (s *sseStream) finalize() ([]core.Chunk, error) {
 	chunks := make([]core.Chunk, 0, len(s.order)+1)
 	for _, index := range s.order {
 		acc := s.calls[index]
-		id := acc.id
-		if id == "" {
-			id = fmt.Sprintf("call_%d", index)
-		}
 		args := acc.args.String()
 		if args == "" {
 			args = "{}"
 		}
 		if !json.Valid([]byte(args)) || strings.TrimSpace(args)[0] != '{' {
-			return nil, fmt.Errorf("provider: invalid arguments for tool call %q (%s): expected a JSON object", id, acc.name)
+			return nil, fmt.Errorf("provider: invalid arguments for tool call index %d (%s): expected a JSON object", index, acc.name)
 		}
 		chunks = append(chunks, core.Chunk{
 			Call: &core.CallPart{
-				ID:   id,
+				ID:   acc.id,
 				Name: acc.name,
 				Args: json.RawMessage(args),
 			},

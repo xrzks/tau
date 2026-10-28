@@ -11,7 +11,12 @@ import (
 )
 
 // Edit replaces one exact, unique occurrence in a file.
-type Edit struct{}
+type Edit struct {
+	mode *Mode
+}
+
+// Offered implements gated: read-only mode withholds the writing tools.
+func (e Edit) Offered() bool { return !e.mode.ReadOnly() }
 
 // Name implements Tool.
 func (Edit) Name() string { return "edit" }
@@ -40,7 +45,10 @@ type editArgs struct {
 }
 
 // Run implements Tool.
-func (Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (e Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
+	if !e.Offered() {
+		return "", fmt.Errorf("edit: the session is read-only")
+	}
 	a, err := decode[editArgs]("edit", args)
 	if err != nil {
 		return "", err

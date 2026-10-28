@@ -22,16 +22,32 @@ type Tool interface {
 // Tools is the tool set tau offers, in schema order.
 type Tools []Tool
 
+// gated is implemented by a tool the session's mode can withhold.
+type gated interface{ Offered() bool }
+
 // Default returns the built-in tools. The web tools call the DeepSeek Search and
-// Fetch APIs with the configured key.
+// Fetch APIs with the configured key. The mode is the session's write posture:
+// it decides whether bash is sandboxed and whether the tools that write the
+// working tree are offered at all.
 func Default(cfg Config) Tools {
-	return Tools{Read{}, Write{}, Edit{}, Bash{}, Search{cfg}, Fetch{cfg}}
+	return Tools{
+		Read{},
+		Write{mode: cfg.Mode},
+		Edit{mode: cfg.Mode},
+		Bash{mode: cfg.Mode},
+		Search{cfg},
+		Fetch{cfg},
+	}
 }
 
-// Schemas returns the tool schemas in the order they were declared.
+// Schemas returns the tool schemas in the order they were declared, leaving out
+// the tools the session withholds: the model is not offered what it cannot run.
 func (ts Tools) Schemas() []core.Schema {
 	out := make([]core.Schema, 0, len(ts))
 	for _, t := range ts {
+		if g, ok := t.(gated); ok && !g.Offered() {
+			continue
+		}
 		out = append(out, t.Schema())
 	}
 

@@ -54,7 +54,7 @@ func TestSlashSkillListsSkills(t *testing.T) {
 	if got, want := m.blocks[0].text, "review: Review a diff."; got != want {
 		t.Fatalf("notice = %q, want %q", got, want)
 	}
-	if m.busy {
+	if m.busy() {
 		t.Error("busy after listing skills, want no run started")
 	}
 }
@@ -76,7 +76,7 @@ func TestSlashSkillStartsARun(t *testing.T) {
 	m.input.SetValue("/skill review the last commit")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if !m.busy {
+	if !m.busy() {
 		t.Fatal("not busy, want the skill to start a run")
 	}
 	// The transcript shows the turn itself, not just the command that caused
@@ -100,7 +100,7 @@ func TestSlashSkillUnknownName(t *testing.T) {
 	m.input.SetValue("/skill reviewx")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if m.busy {
+	if m.busy() {
 		t.Fatal("busy after an unknown skill, want no run started")
 	}
 	if len(m.blocks) != 1 || m.blocks[0].kind != blockNotice {
@@ -117,7 +117,7 @@ func TestSlashSkillUnreadableFileIsANotice(t *testing.T) {
 	m.input.SetValue("/skill gone")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if m.busy {
+	if m.busy() {
 		t.Fatal("busy after an unreadable skill, want no run started")
 	}
 	if len(m.blocks) != 1 || !strings.HasPrefix(m.blocks[0].text, "skill gone: ") {
@@ -133,7 +133,7 @@ func TestSlashSkillMatchesCaseInsensitively(t *testing.T) {
 	m.input.SetValue("/skill REVIEW")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if !m.busy {
+	if !m.busy() {
 		t.Fatalf("blocks = %+v, want the run started", m.blocks)
 	}
 }
@@ -157,7 +157,7 @@ func TestSkillMenuOffersNames(t *testing.T) {
 		t.Fatalf("input = %q, want the skill name filled in", got)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.busy {
+	if !m.busy() {
 		t.Fatal("not busy, want the completed skill to run")
 	}
 }

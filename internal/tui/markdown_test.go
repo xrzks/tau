@@ -40,15 +40,19 @@ func TestMarkdownBlocksAndInline(t *testing.T) {
 	got := plainMarkdown(t, text, 80)
 	want := []string{
 		"Title",
+		"",
 		"Some bold, italic, code, and link (https://example.com).",
 		"",
 		"• one",
 		"☑ two",
+		"",
 		"1. three",
+		"",
 		"│ quoted",
 		"",
-		"│ # not a heading",
-		"│ **not bold**",
+		"  # not a heading",
+		"  **not bold**",
+		"",
 		strings.Repeat("─", 80),
 	}
 
@@ -59,10 +63,13 @@ func TestMarkdownBlocksAndInline(t *testing.T) {
 
 func TestMarkdownAppliesStyles(t *testing.T) {
 	lines := renderMarkdown("# Heading\nplain **bold** *italic* `code`", 80)
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want 2", len(lines))
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d, want 3", len(lines))
 	}
 	for i, line := range lines {
+		if strings.TrimSpace(ansi.Strip(line)) == "" {
+			continue
+		}
 		if !strings.Contains(line, "\x1b[") {
 			t.Errorf("line %d = %q, want ANSI styling", i, line)
 		}
@@ -89,12 +96,12 @@ func TestMarkdownWrapsToWidth(t *testing.T) {
 	}
 }
 
-func TestMarkdownListContinuationAligns(t *testing.T) {
+func TestMarkdownListWraps(t *testing.T) {
 	got := plainMarkdown(t, "- an item that wraps to the next row here", 16)
 	want := []string{
 		"• an item that",
-		"  wraps to the",
-		"  next row here",
+		"wraps to the",
+		"next row here",
 	}
 
 	if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -102,28 +109,41 @@ func TestMarkdownListContinuationAligns(t *testing.T) {
 	}
 }
 
-func TestMarkdownTable(t *testing.T) {
+func TestMarkdownRendersTable(t *testing.T) {
 	text := strings.Join([]string{
 		"| Name | Qty |",
 		"| :--- | ---: |",
 		"| a | 10 |",
 	}, "\n")
 
-	got := plainMarkdown(t, text, 80)
-	want := []string{
-		"Name │ Qty",
-		"─────┼────",
-		"a    │  10",
+	lines := plainMarkdown(t, text, 80)
+	if len(lines) != 3 {
+		t.Fatalf("table = %q, want a header, a rule and one row", lines)
 	}
+	for _, line := range lines {
+		if got := ansi.StringWidth(line); got > 80 {
+			t.Fatalf("line %q is %d cells, want at most 80", line, got)
+		}
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"Name", "Qty", "a", "10", "┼", "│"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("table = %q, want %q", joined, want)
+		}
+	}
+}
 
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("table = %q, want %q", got, want)
+func TestMarkdownSanitizesHTML(t *testing.T) {
+	got := plainMarkdown(t, "<b>bold</b>", 80)
+
+	if strings.Join(got, "\n") != "bold" {
+		t.Fatalf("html = %q, want the markup dropped", got)
 	}
 }
 
 func TestMarkdownUnclosedFenceStaysCode(t *testing.T) {
 	got := plainMarkdown(t, "```sh\ngo test ./...", 80)
-	want := []string{"│ go test ./..."}
+	want := []string{"  go test ./..."}
 
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("lines = %q, want %q", got, want)
@@ -144,7 +164,8 @@ func TestUserPromptStaysLiteral(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
 	m.addBlock(block{kind: blockUserText, text: "**not bold**"})
 
-	got := ansi.Strip(m.renderLines()[1])
+	lines, _ := m.renderLines()
+	got := ansi.Strip(lines[1])
 	if !strings.Contains(got, "**not bold**") {
 		t.Fatalf("user line = %q, want the prompt rendered literally", got)
 	}

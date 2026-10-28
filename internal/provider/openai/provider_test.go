@@ -208,15 +208,27 @@ func TestSSEUnsuccessfulFinishReasons(t *testing.T) {
 	}
 }
 
-func TestSSESynthesizesMissingID(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, callFrame(t, 4, "", "read", `{"path":"x"}`))
-		writeSSE(t, w, "[DONE]")
-	})
+func TestSSEPreservesCallIDs(t *testing.T) {
+	for _, terminal := range []string{"[DONE]", finishFrame(t, "tool_calls")} {
+		t.Run(terminal, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeSSE(t, w, callFrame(t, 4, "", "read", `{"path":"x"}`))
+				writeSSE(t, w, callFrame(t, 2, "duplicate", "read", `{"path":"y"}`))
+				writeSSE(t, w, callFrame(t, 7, "duplicate", "read", `{"path":"z"}`))
+				writeSSE(t, w, terminal)
+			})
 
-	_, calls, _ := collect(t, start(t, c))
-	if len(calls) != 1 || calls[0].ID != "call_4" {
-		t.Fatalf("calls = %+v, want synthesized call_4", calls)
+			_, calls, _ := collect(t, start(t, c))
+			wantIDs := []string{"", "duplicate", "duplicate"}
+			if len(calls) != len(wantIDs) {
+				t.Fatalf("calls = %+v, want %d calls", calls, len(wantIDs))
+			}
+			for i, want := range wantIDs {
+				if calls[i].ID != want {
+					t.Errorf("call %d ID = %q, want %q", i, calls[i].ID, want)
+				}
+			}
+		})
 	}
 }
 
@@ -342,7 +354,7 @@ func TestSSEInvalidArgumentsRejectAllCalls(t *testing.T) {
 				c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 					// A valid earlier call must not escape if a later call fails validation.
 					writeSSE(t, w, callFrame(t, 0, "c0", "read", `{"path":"x"}`))
-					writeSSE(t, w, callFrame(t, 1, "c1", "read", tc.args))
+					writeSSE(t, w, callFrame(t, 4, "", "read", tc.args))
 					if terminal == "[DONE]" {
 						writeSSE(t, w, terminal)
 					} else {
@@ -350,8 +362,9 @@ func TestSSEInvalidArgumentsRejectAllCalls(t *testing.T) {
 					}
 				})
 				_, calls, _, err := collectResult(t, start(t, c))
-				if err == nil || err == io.EOF {
-					t.Fatalf("error = %v, want invalid arguments error", err)
+				const wantErr = "provider: invalid arguments for tool call index 4 (read): expected a JSON object"
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("error = %v, want %q", err, wantErr)
 				}
 				if len(calls) != 0 {
 					t.Fatalf("calls = %+v, want none", calls)

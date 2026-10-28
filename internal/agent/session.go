@@ -3,58 +3,94 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/xrzks/tau/internal/core"
 )
 
+// SessionVersion is the layout version of a transcript. Every record carries
+// it, so a reader can tell formats apart without guessing.
+const SessionVersion = 1
+
+// Info is the context stamped on every record. It is repeated rather than
+// written once so that any single line is self-describing: a tail, or a line
+// read out of a concatenated file, still says which run, model and directory
+// produced it.
+type Info struct {
+	Session string // transcript file stem, also the sid field
+	Model   string
+	Cwd     string
+}
+
 // Session is the transcript on disk: every message the loop adds is written as
-// one JSON object per line. It is write-only; tau never replays a session.
-// The loop appends from the run goroutine only, so Session needs no lock.
+// one JSON object per line, preceded by the run's context. It is write-only;
+// tau never replays a session. The loop appends from the run goroutine only, so
+// Session needs no lock.
 type Session struct {
-	enc *json.Encoder
+	enc  *json.Encoder
+	info Info
+	seq  int
+	now  func() time.Time // replaced in tests
 }
 
 // NewSession returns a session that appends JSONL records to w.
-func NewSession(w io.Writer) *Session {
-	return &Session{enc: json.NewEncoder(w)}
+func NewSession(w io.Writer, info Info) *Session {
+	return &Session{enc: json.NewEncoder(w), info: info, now: time.Now}
 }
 
-// Record writes one message. The record is tau's own format, not the provider
-// wire format, so it can change independently of it.
+// timestampLayout is RFC 3339 with milliseconds, always UTC, so timestamps sort
+// as strings and parse anywhere.
+const timestampLayout = "2006-01-02T15:04:05.000Z07:00"
+
+// envelope opens every record, meta and message alike. Fields are declared in
+// the order they appear on disk, which is why it is embedded first.
+type envelope struct {
+	V     int    `json:"v"`
+	Seq   int    `json:"seq"`
+	Ts    string `json:"ts"`
+	Sid   string `json:"sid,omitempty"`
+	Model string `json:"model,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+}
+
+// next stamps one record. seq counts every record in the file, meta included,
+// so a gap means lines were lost.
+func (s *Session) next() envelope {
+	s.seq++
+
+	return envelope{
+		V:     SessionVersion,
+		Seq:   s.seq,
+		Ts:    s.now().UTC().Format(timestampLayout),
+		Sid:   s.info.Session,
+		Model: s.info.Model,
+		Cwd:   s.info.Cwd,
+	}
+}
+
+// Meta is the first record: the run's inputs that do not repeat per message.
+type Meta struct {
+	Effort   string   `json:"effort,omitempty"`
+	BaseURL  string   `json:"base_url,omitempty"`
+	Argv     []string `json:"argv,omitempty"`
+	ReadOnly bool     `json:"read_only"`
+}
+
+// RecordMeta writes the meta record. Readers tell it apart from messages by its
+// "type"; message records carry a "role" instead.
+func (s *Session) RecordMeta(m Meta) error {
+	return s.enc.Encode(struct {
+		envelope
+		Type string `json:"type"`
+		Meta
+	}{envelope: s.next(), Type: "meta", Meta: m})
+}
+
+// Record writes one message. The record is tau's own format: core.Message's
+// JSON tags define it, and providers never marshal these types onto the wire.
 func (s *Session) Record(m core.Message) error {
-	return s.enc.Encode(newRecord(m))
-}
-
-// record is the JSONL form of core.Message. Fields are omitted when empty so a
-// line stays readable, and names are snake_case because they are a file format,
-// not Go fields.
-type record struct {
-	Role    core.Role      `json:"role"`
-	Text    string         `json:"text,omitempty"`
-	Calls   []callRecord   `json:"calls,omitempty"`
-	Results []resultRecord `json:"results,omitempty"`
-}
-
-type callRecord struct {
-	ID   string          `json:"id"`
-	Name string          `json:"name"`
-	Args json.RawMessage `json:"args,omitempty"`
-}
-
-type resultRecord struct {
-	CallID  string `json:"call_id"`
-	Content string `json:"content,omitempty"`
-	IsError bool   `json:"is_error,omitempty"`
-}
-
-func newRecord(m core.Message) record {
-	r := record{Role: m.Role, Text: m.Text}
-	for _, c := range m.Calls {
-		r.Calls = append(r.Calls, callRecord{ID: c.ID, Name: c.Name, Args: c.Args})
-	}
-	for _, res := range m.Results {
-		r.Results = append(r.Results, resultRecord{CallID: res.CallID, Content: res.Content, IsError: res.IsError})
-	}
-
-	return r
+	return s.enc.Encode(struct {
+		envelope
+		core.Message
+	}{envelope: s.next(), Message: m})
 }

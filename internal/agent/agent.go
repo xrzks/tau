@@ -32,6 +32,9 @@ type Config struct {
 	// Skills are the user-level skills listed in the system prompt, so the
 	// model can read one when a task matches it.
 	Skills []Skill
+	// Mode is the session's write posture. When it reports read-only, the
+	// system prompt says so; the tool set is what enforces it.
+	Mode *tool.Mode
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
 	ReasoningEffort string
@@ -102,7 +105,7 @@ func (a *Agent) Reset() {
 // results can close them; a cancelled step keeps the partial generation.
 func (a *Agent) Run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
-	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills)
+	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, a.cfg.Mode.ReadOnly())
 
 	if input != "" {
 		a.append(core.Message{Role: core.RoleUser, Text: input})
@@ -117,13 +120,13 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 		}
 		steps++
 
-		text, calls, err := a.streamStep(ctx, system)
+		text, calls, usage, err := a.streamStep(ctx, system)
 		a.normalizeCallIDs(calls)
 		if err != nil {
 			// A cancelled step keeps the partial generation: the user chose to
 			// stop, and a follow-up turn can continue from what is on screen.
 			if ctx.Err() != nil {
-				a.appendAssistant(text, calls)
+				a.appendAssistant(text, calls, usage)
 				a.closeCalls(calls, "interrupted")
 				return ctx.Err()
 			}
@@ -135,7 +138,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 			// fragment, so it is dropped: otherwise the next turn would send
 			// half an answer as history.
 			if len(calls) > 0 {
-				a.appendAssistant(text, calls)
+				a.appendAssistant(text, calls, usage)
 				a.closeCalls(calls, "provider error: "+err.Error())
 			}
 			if errors.Is(err, core.ErrContext) {
@@ -147,7 +150,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 			return err
 		}
 
-		a.appendAssistant(text, calls)
+		a.appendAssistant(text, calls, usage)
 
 		if len(calls) == 0 {
 			if ctx.Err() != nil {
@@ -164,7 +167,8 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 }
 
 // normalizeCallIDs enforces invariant 2 for the whole agent, not just one
-// stream: ids are non-empty and unique across every Run.
+// stream: ids are non-empty and unique across every Run. Providers preserve
+// supplied IDs; missing or duplicate IDs are assigned here before execution.
 func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 	for i := range calls {
 		base := calls[i].ID
@@ -181,8 +185,9 @@ func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 	}
 }
 
-// streamStep performs one assistant generation.
-func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.CallPart, error) {
+// streamStep performs one assistant generation. It returns the step's usage so
+// the transcript can carry the token counts on the message they paid for.
+func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.CallPart, *core.Usage, error) {
 	stream, err := a.cfg.Provider.Stream(ctx, core.Request{
 		Model:           a.cfg.Model,
 		System:          system,
@@ -191,20 +196,21 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 		ReasoningEffort: a.cfg.ReasoningEffort,
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer stream.Close()
 
 	var text strings.Builder
 	var calls []core.CallPart
+	var usage *core.Usage
 
 	for {
 		chunk, err := stream.Recv()
 		if err == io.EOF {
-			return text.String(), calls, nil
+			return text.String(), calls, usage, nil
 		}
 		if err != nil {
-			return text.String(), calls, err
+			return text.String(), calls, usage, err
 		}
 		if chunk.Text != "" {
 			text.WriteString(chunk.Text)
@@ -214,6 +220,7 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 			calls = append(calls, *chunk.Call)
 		}
 		if chunk.Usage != nil {
+			usage = chunk.Usage
 			a.emit(Event{Kind: EventUsage, Usage: chunk.Usage})
 		}
 	}
@@ -261,24 +268,31 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart) (string, bool)
 	}
 
 	isErr := err != nil
-	if timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded); timedOut {
+	switch {
+	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		// The single place a timeout becomes a result. A tool that returned
 		// partial output keeps it, with the timeout appended.
 		isErr = true
-		note := "timed out after " + timeout.String()
-		if content == "" {
-			content = note
-		} else {
-			content = strings.TrimSuffix(content, "\n") + "\n" + note
-		}
-	}
-	if err != nil && content == "" {
-		content = err.Error()
+		content = withNote(content, "timed out after "+timeout.String())
+	case err != nil:
+		// The tool's output stays; the error says how the call failed. The
+		// model reads both, so no caller has to parse the failure back out.
+		content = withNote(content, err.Error())
 	}
 
 	out, _ := tool.Truncate(content, a.cfg.ToolBudget, isErr)
 
 	return out, isErr
+}
+
+// withNote appends one line to a tool result, keeping the output's own lines
+// intact.
+func withNote(content, note string) string {
+	if content == "" {
+		return note
+	}
+
+	return strings.TrimSuffix(content, "\n") + "\n" + note
 }
 
 // closeCalls appends synthetic error results for every call in calls.
@@ -291,12 +305,12 @@ func (a *Agent) closeCalls(calls []core.CallPart, reason string) {
 	}
 }
 
-func (a *Agent) appendAssistant(text string, calls []core.CallPart) {
+func (a *Agent) appendAssistant(text string, calls []core.CallPart, usage *core.Usage) {
 	if text == "" && len(calls) == 0 {
 		return
 	}
 
-	a.append(core.Message{Role: core.RoleAssistant, Text: text, Calls: calls})
+	a.append(core.Message{Role: core.RoleAssistant, Text: text, Calls: calls, Usage: usage})
 }
 
 func (a *Agent) appendResult(call core.CallPart, content string, isErr bool) {

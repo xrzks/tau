@@ -6,14 +6,24 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/tool"
 )
 
+// newTestSession returns a session over buf with a fixed clock, so records are
+// byte-stable.
+func newTestSession(buf *bytes.Buffer) *Session {
+	s := NewSession(buf, Info{Session: "20261028T120000.000-1", Model: "deepseek-flash", Cwd: "/work"})
+	s.now = func() time.Time { return time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC) }
+
+	return s
+}
+
 func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 	var buf bytes.Buffer
-	s := NewSession(&buf)
+	s := newTestSession(&buf)
 
 	msgs := []core.Message{
 		{Role: core.RoleUser, Text: "hi\nthere"},
@@ -41,6 +51,17 @@ func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 			t.Fatalf("line %d is not JSON: %v (%q)", i, err, line)
 		}
 		got = append(got, m)
+	}
+
+	// Every line carries the run's context, so one line can be read on its own.
+	for i, m := range got {
+		if m["v"] != float64(SessionVersion) || m["seq"] != float64(i+1) {
+			t.Fatalf("record %d envelope = %v, want v %d seq %d", i, m, SessionVersion, i+1)
+		}
+		if m["ts"] != "2026-10-28T12:00:00.000Z" || m["sid"] != "20261028T120000.000-1" ||
+			m["model"] != "deepseek-flash" || m["cwd"] != "/work" {
+			t.Fatalf("record %d context = %v", i, m)
+		}
 	}
 
 	if got[0]["role"] != "user" || got[0]["text"] != "hi\nthere" {
@@ -78,7 +99,7 @@ func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
 	var buf bytes.Buffer
-	a.cfg.Session = NewSession(&buf)
+	a.cfg.Session = newTestSession(&buf)
 
 	if err := a.Run(context.Background(), "hello"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -90,12 +111,88 @@ func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 		t.Fatalf("session has %d records, transcript has %d messages", len(lines), len(a.messages))
 	}
 	for i, line := range lines {
-		var rec record
+		var rec core.Message
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
 		if rec.Role != a.messages[i].Role || rec.Text != a.messages[i].Text {
 			t.Fatalf("record %d = %+v, want role %q text %q", i, rec, a.messages[i].Role, a.messages[i].Text)
 		}
+	}
+}
+
+// Usage rides on the assistant record it paid for, so cost is a one-line query
+// rather than a join against a separate event stream.
+func TestRunRecordsUsageOnTheAssistantMessage(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "done"}, {Usage: &core.Usage{In: 10, Out: 2, CacheRead: 7}}}},
+	}}
+	a, _ := newTestAgent(t, p, nil, 5)
+
+	var buf bytes.Buffer
+	a.cfg.Session = newTestSession(&buf)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d records, want user and assistant:\n%s", len(lines), buf.String())
+	}
+
+	var rec struct {
+		Usage *core.Usage `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
+		t.Fatalf("assistant record: %v", err)
+	}
+	if rec.Usage == nil || *rec.Usage != (core.Usage{In: 10, Out: 2, CacheRead: 7}) {
+		t.Fatalf("usage = %+v", rec.Usage)
+	}
+	// The user record is not billed and carries no usage.
+	if strings.Contains(lines[0], `"usage"`) {
+		t.Fatalf("user record has usage: %s", lines[0])
+	}
+}
+
+func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+
+	if err := s.RecordMeta(Meta{Effort: "high", ReadOnly: true}); err != nil {
+		t.Fatalf("RecordMeta: %v", err)
+	}
+	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d lines, want 2:\n%s", len(lines), buf.String())
+	}
+
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+		t.Fatalf("meta line is not JSON: %v (%q)", err, lines[0])
+	}
+	if meta["type"] != "meta" || meta["v"] != float64(SessionVersion) {
+		t.Fatalf("meta record = %v", meta)
+	}
+	if meta["effort"] != "high" || meta["read_only"] != true {
+		t.Fatalf("meta fields = %v", meta)
+	}
+	// The envelope is on the meta line too.
+	if meta["sid"] != "20261028T120000.000-1" || meta["model"] != "deepseek-flash" || meta["cwd"] != "/work" {
+		t.Fatalf("meta envelope = %v", meta)
+	}
+	// Unset fields stay out of the line.
+	for _, key := range []string{"base_url", "argv"} {
+		if _, present := meta[key]; present {
+			t.Fatalf("meta record has an empty %q field", key)
+		}
+	}
+	if _, present := meta["role"]; present {
+		t.Fatal("meta record carries a role; readers distinguish it by type")
 	}
 }

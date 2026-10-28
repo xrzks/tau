@@ -36,6 +36,7 @@ type commandSpec struct {
 
 var commandList = []commandSpec{
 	{name: "new", desc: "start a new context and clear the transcript"},
+	{name: "ro", desc: "toggle read-only mode: sandboxed bash, no write or edit"},
 	{name: "skill", desc: "run a skill from ~/.agents/skills"},
 }
 
@@ -95,7 +96,7 @@ type completion struct {
 // the cursor sits in an @mention, and commands while the prompt is being typed
 // as a command name.
 func (m *model) completions() []completion {
-	if m.busy {
+	if m.busy() {
 		return nil
 	}
 	if mention, ok := m.mention(); ok {
@@ -215,20 +216,25 @@ func (m *model) completionLines(width int) []string {
 
 // runCommand executes a command instead of sending the line to the model.
 // Commands report failure as a notice; success is what the run did. The
-// returned command is the run to start, if the command starts one.
-func (m *model) runCommand(cmd command) tea.Cmd {
-	m.input.Reset()
+// returned command is the run to start, if the command starts one. A name that
+// is not a command is reported as unhandled and left in the prompt, so the line
+// goes to the model as ordinary text: a path or a shell line is a prompt too.
+func (m *model) runCommand(cmd command) (tea.Cmd, bool) {
+	var run tea.Cmd
 
 	switch cmd.name {
 	case "new":
 		m.newContext()
+	case "ro":
+		m.readOnlyCommand(cmd.args)
 	case "skill":
-		return m.skillCommand(cmd.args)
+		run = m.skillCommand(cmd.args)
 	default:
-		m.addBlock(block{kind: blockNotice, text: "unknown command: /" + cmd.name})
+		return nil, false
 	}
+	m.input.Reset()
 
-	return nil
+	return run, true
 }
 
 // newContext starts a fresh conversation. The last token readout goes too: it
@@ -238,4 +244,34 @@ func (m *model) newContext() {
 	m.blocks = nil
 	m.usage = nil
 	m.vp.GotoBottom()
+}
+
+// readOnly reports whether the session is read-only. Without a mode there is no
+// sandbox on this host, so the answer is always no.
+func (m *model) readOnly() bool {
+	return m.mode.ReadOnly()
+}
+
+// readOnlyCommand handles /ro. The mode is a session property: /new keeps it, a
+// restart clears it, and the status line shows it. Read-only is enforced by
+// spawning bash inside a sandbox and withholding write and edit, so without one
+// the command refuses rather than offering a switch that changes nothing.
+func (m *model) readOnlyCommand(args string) {
+	if m.mode == nil {
+		m.addBlock(block{kind: blockNotice, text: "read-only mode needs bwrap on PATH"})
+		return
+	}
+
+	on := !m.mode.ReadOnly()
+	switch args {
+	case "":
+	case "on":
+		on = true
+	case "off":
+		on = false
+	default:
+		m.addBlock(block{kind: blockNotice, text: "usage: /ro [on|off]"})
+		return
+	}
+	m.mode.SetReadOnly(on)
 }

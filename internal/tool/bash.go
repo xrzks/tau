@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,7 +25,21 @@ const maxBashBytes = 4 << 20
 const backgroundGrace = time.Second
 
 // Bash runs one non-interactive shell command.
-type Bash struct{}
+type Bash struct {
+	// mode, when it reports read-only, spawns each command inside a sandbox.
+	mode *Mode
+}
+
+// argv is how the shell is spawned: bare when the session is writable, and
+// behind the sandbox when it is not.
+func (b Bash) argv(command string) []string {
+	argv := make([]string, 0, len(sandboxArgv)+3)
+	if b.mode.ReadOnly() {
+		argv = append(argv, sandboxArgv...)
+	}
+
+	return append(argv, Shell(), "-c", command)
+}
 
 // outputBuffer keeps the head of a command's output and counts the bytes it
 // drops, so a runaway command cannot exhaust memory. stdout and stderr share
@@ -114,7 +127,7 @@ func (Bash) Timeout(args json.RawMessage) time.Duration {
 }
 
 // Run implements Tool.
-func (Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	a, err := decode[bashArgs]("bash", args)
 	if err != nil {
 		return "", err
@@ -123,7 +136,8 @@ func (Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		return "", required("bash", "command")
 	}
 
-	cmd := exec.Command(Shell(), "-c", a.Command)
+	argv := b.argv(a.Command)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// A background child that inherits stdout must not delay the call.
 	cmd.WaitDelay = backgroundGrace
@@ -154,10 +168,7 @@ func (Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		if errors.As(err, &exit) {
 			code = exit.ExitCode()
 		}
-		out := buf.text()
-		note := fmt.Sprintf("%s%d", exitNotePrefix, code)
-
-		return out + note, errors.New(note)
+		return buf.text(), &ExitError{Code: code}
 
 	case <-ctx.Done():
 		// D13: kill the whole process group so background children die too.
@@ -175,24 +186,14 @@ func (Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	}
 }
 
-// exitNotePrefix opens the trailing note a failed command carries in its
-// output. The model needs the note to know how the command failed.
-const exitNotePrefix = "exit code "
-
-// TrimExitNote drops a trailing exit-code note. The TUI shows the failure with
-// the call marker instead of repeating the note as text.
-func TrimExitNote(text string) string {
-	lines := strings.Split(text, "\n")
-	code, ok := strings.CutPrefix(lines[len(lines)-1], exitNotePrefix)
-	if !ok {
-		return text
-	}
-	if _, err := strconv.Atoi(code); err != nil {
-		return text
-	}
-
-	return strings.Join(lines[:len(lines)-1], "\n")
+// ExitError reports a command that ran and exited nonzero. The output is
+// returned alongside it; the code travels as a field so no caller has to parse
+// it back out of the text.
+type ExitError struct {
+	Code int
 }
+
+func (e *ExitError) Error() string { return fmt.Sprintf("exit code %d", e.Code) }
 
 // Shell resolves the shell used for bash calls (D13).
 func Shell() string {

@@ -30,8 +30,9 @@ func TestBlocksAreSpacedExceptToolCalls(t *testing.T) {
 	m.addBlock(block{kind: blockToolCall, name: "grep", text: "tau"})
 	m.addBlock(block{kind: blockAssistantText, text: "after"})
 
+	lines, _ := m.renderLines()
 	var got []string
-	for _, line := range m.renderLines() {
+	for _, line := range lines {
 		got = append(got, ansi.Strip(line))
 	}
 
@@ -48,12 +49,13 @@ func TestUserMessageSpacedLikeOtherBlocks(t *testing.T) {
 	m.addBlock(block{kind: blockUserText, text: "question"})
 	m.addBlock(block{kind: blockAssistantText, text: "answer"})
 
+	lines, _ := m.renderLines()
 	var got []string
-	for _, line := range m.renderLines() {
+	for _, line := range lines {
 		got = append(got, strings.TrimRight(ansi.Strip(line), " "))
 	}
 
-	want := []string{"before", "", "", " > question", "", "", "answer"}
+	want := []string{"before", "", "", " question", "", "", "answer"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
@@ -64,12 +66,13 @@ func TestUserMessageKeepsInnerBlankLines(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
 	m.addBlock(block{kind: blockUserText, text: "first\n\n  \nsecond\n\n"})
 
+	lines, _ := m.renderLines()
 	var got []string
-	for _, line := range m.renderLines() {
+	for _, line := range lines {
 		got = append(got, strings.TrimRight(ansi.Strip(line), " "))
 	}
 
-	want := []string{"", " > first", "", "", " > second", ""}
+	want := []string{"", " first", "", "", " second", ""}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
@@ -81,7 +84,7 @@ func TestUserMessageFillsItsRow(t *testing.T) {
 	m.addBlock(block{kind: blockUserText, text: "question"})
 	m.addBlock(block{kind: blockAssistantText, text: "answer"})
 
-	lines := m.renderLines()
+	lines, _ := m.renderLines()
 	for i, line := range lines[:3] {
 		if got := ansi.StringWidth(line); got != 40 {
 			t.Fatalf("user block line %d width = %d, want the full 40 so the band spans the row", i, got)

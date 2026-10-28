@@ -28,40 +28,44 @@ func (b *block) cachedLines(width int) []string {
 	return b.rendered.lines
 }
 
-// Keep only the most recent width/content version, so resizing or streaming
-// cannot accumulate historical copies of rendered replies.
+// transcriptCache is the transcript joined into the viewport's lines. Each
+// block caches its own rendered lines, so a rebuild only re-joins them; the
+// cache exists so an unchanged transcript is neither re-joined nor reallocated
+// on every frame. count is the number of blocks the lines were joined from,
+// which catches blocks dropped without a replacement.
 type transcriptCache struct {
-	keys    []blockRenderKey
-	lines   []string
-	version uint64
+	lines []string
+	count int
 }
 
-func (m *model) renderLines() []string {
+// renderLines returns the transcript and whether it had to rebuild it.
+func (m *model) renderLines() ([]string, bool) {
 	width := max(1, m.width)
-	changed := len(m.transcript.keys) != len(m.blocks)
-	if !changed {
-		for i := range m.blocks {
-			if m.transcript.keys[i] != m.blocks[i].renderKey(width) {
-				changed = true
-				break
-			}
-		}
-	}
-	if !changed {
-		return m.transcript.lines
+	if len(m.blocks) == m.transcript.count && !m.staleKeys(width) {
+		return m.transcript.lines, false
 	}
 
-	keys := make([]blockRenderKey, len(m.blocks))
 	var lines []string
 	for i := range m.blocks {
-		keys[i] = m.blocks[i].renderKey(width)
 		for range m.blockGap(i) {
 			lines = append(lines, "")
 		}
 		lines = append(lines, m.blocks[i].cachedLines(width)...)
 	}
-	m.transcript.keys = keys
-	m.transcript.lines = lines
-	m.transcript.version++
-	return lines
+	m.transcript = transcriptCache{lines: lines, count: len(m.blocks)}
+
+	return lines, true
+}
+
+// staleKeys reports whether any block's cached lines no longer match its
+// content. A block appended since the last join has no key yet, so an eviction
+// that shifts the survivors is caught by the new block at the end.
+func (m *model) staleKeys(width int) bool {
+	for i := range m.blocks {
+		if m.blocks[i].rendered.key != m.blocks[i].renderKey(width) {
+			return true
+		}
+	}
+
+	return false
 }

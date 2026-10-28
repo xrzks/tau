@@ -19,7 +19,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/core"
-	"github.com/xrzks/tau/internal/pricing"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -32,7 +31,20 @@ type Options struct {
 	ReasoningEffort string
 	// Skills are the user-level skills /skill can list and load.
 	Skills []agent.Skill
+	// Mode is the session's read-only switch, shared with the tool set so /ro
+	// changes what the next call does. Nil means this host cannot enforce
+	// read-only mode, and /ro refuses instead of pretending.
+	Mode *tool.Mode
 }
+
+// runPhase is the run's activity; its zero value is idle.
+type runPhase uint8
+
+const (
+	runIdle runPhase = iota
+	runStreaming
+	runTool
+)
 
 type model struct {
 	ctx  context.Context
@@ -54,22 +66,21 @@ type model struct {
 
 	blocks []block
 
-	transcript      transcriptCache
-	viewportVersion uint64
-	pendingText     strings.Builder
-	textFlushArmed  bool
+	transcript     transcriptCache
+	pendingText    strings.Builder
+	textFlushArmed bool
 
 	// usage is the last step's token accounting, if the provider reported it.
 	usage *core.Usage
 
-	pricingCalendar   pricing.Calendar
-	pricingRefreshDay string
-
 	// skills are the user-level skills /skill offers, loaded once at startup.
 	skills []agent.Skill
 
-	busy      bool
-	state     string // idle, streaming, tool
+	// mode is the session's write posture, shared with the tool set. Nil when
+	// read-only mode cannot be enforced on this host.
+	mode *tool.Mode
+
+	runPhase  runPhase
 	cancelRun context.CancelFunc
 
 	// comp is the highlighted row of the completion menu.
@@ -77,8 +88,7 @@ type model struct {
 
 	// files is an asynchronously loaded snapshot for the current @mention.
 	files        []string
-	filesLoaded  bool
-	filesLoading bool
+	filesPhase   filePhase
 	filesRequest uint64
 	filesCancel  context.CancelFunc
 
@@ -126,13 +136,11 @@ func newModel(ctx context.Context, name string) *model {
 	in.Focus()
 
 	return &model{
-		ctx:             ctx,
-		name:            name,
-		dir:             workingDirName(),
-		input:           in,
-		vp:              newViewport(),
-		state:           "idle",
-		pricingCalendar: pricing.BuiltinCalendar(),
+		ctx:   ctx,
+		name:  name,
+		dir:   workingDirName(),
+		input: in,
+		vp:    newViewport(),
 	}
 }
 
@@ -164,119 +172,115 @@ func workingDirName() string {
 	return filepath.Base(dir)
 }
 
-// Init keeps the pricing readout current even while idle; a run arms its own spinner.
-func (m *model) Init() tea.Cmd {
-	if !isDeepSeekModel(m.name) {
-		return nil
-	}
-	return tea.Batch(pricingTick(), m.refreshPricing(time.Now()))
+func (m *model) busy() bool {
+	return m.runPhase != runIdle
 }
 
-// Update handles one message.
+func (m *model) Init() tea.Cmd { return nil }
+
+// Update handles one message. The prompt is snapshotted before the message is
+// applied, so the file picker refresh that follows an edit is batched once,
+// with whatever command the message produced.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	before := m.input.Value()
+	_, wasMention := m.mention()
+
+	cmd, refresh := m.handle(msg, before)
+	if !refresh {
+		return m, cmd
+	}
+
+	return m, tea.Batch(cmd, m.refreshFileList(before, wasMention))
+}
+
+// handle applies one message and reports whether the prompt may have changed,
+// which is what decides the file picker refresh.
+func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.SetWidth(max(1, m.width))
-		return m, nil
+		return nil, false
 
 	case eventMsg:
 		if msg.event.Kind == agent.EventTextDelta {
-			return m, m.queueText(msg.event.Text)
+			return m.queueText(msg.event.Text), false
 		}
 		m.handleEvent(msg.event)
-		return m, nil
+		return nil, false
 
 	case textFlushMsg:
 		m.textFlushArmed = false
 		m.flushText()
-		return m, nil
+		return nil, false
 
 	case runDoneMsg:
 		m.completeRun(msg.err)
 		if m.quitting {
-			return m, tea.Quit
+			return tea.Quit, false
 		}
-		return m, nil
+		return nil, false
 
 	case filesListedMsg:
-		if !m.quitting && m.filesLoading && msg.request == m.filesRequest {
+		if !m.quitting && m.filesPhase == filesLoading && msg.request == m.filesRequest {
 			m.files = msg.files
-			m.filesLoaded, m.filesLoading = true, false
+			m.filesPhase = filesLoaded
 			m.filesCancel = nil
 			m.comp = 0
 		}
-		return m, nil
-
-	case pricingTickMsg:
-		if m.quitting || !isDeepSeekModel(m.name) {
-			return m, nil
-		}
-		return m, tea.Batch(pricingTick(), m.refreshPricing(time.Now()))
-
-	case pricingCalendarMsg:
-		if !m.quitting && msg.day == m.pricingRefreshDay && msg.err == nil {
-			m.pricingCalendar = msg.calendar
-		}
-		return m, nil
+		return nil, false
 
 	case spinnerTickMsg:
 		// Ticks are re-armed from here, so dropping one after the run ends is
 		// what stops the animation.
-		if !m.busy || m.quitting {
-			return m, nil
+		if !m.busy() || m.quitting {
+			return nil, false
 		}
 		m.spinner = (m.spinner + 1) % len(spinnerFrames)
-		return m, spinnerTick()
+		return spinnerTick(), false
 
 	case tea.PasteMsg:
-		if m.busy {
-			return m, nil
+		if m.busy() {
+			return nil, false
 		}
-		old := m.input.Value()
-		_, wasMention := m.mention()
 		m.input.InsertString(msg.Content)
 		m.comp = 0
-		return m, m.refreshFileList(old, wasMention)
+		return nil, true
 
 	case tea.PasteStartMsg, tea.PasteEndMsg:
-		return m, nil
+		return nil, false
 
 	case tea.KeyPressMsg:
-		old := m.input.Value()
-		_, wasMention := m.mention()
 		if cmd, handled := m.handleKey(msg); handled {
-			return m, tea.Batch(cmd, m.refreshFileList(old, wasMention))
+			return cmd, true
 		}
-		if m.busy {
-			return m, nil
+		if m.busy() {
+			return nil, false
 		}
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
 		// Editing the name reopens the menu from the top.
 		m.comp = 0
-		return m, tea.Batch(cmd, m.refreshFileList(old, wasMention))
+		return cmd, true
 
 	case tea.MouseWheelMsg:
 		m.vp, _ = m.vp.Update(msg)
-		return m, nil
+		return nil, false
 	}
 
-	if m.busy {
-		return m, nil
+	if m.busy() {
+		return nil, false
 	}
 
 	var cmd tea.Cmd
-	old := m.input.Value()
-	_, wasMention := m.mention()
 	m.input, cmd = m.input.Update(msg)
 	// Textarea clipboard commands deliver their own messages, not PasteMsg.
-	if m.input.Value() != old {
+	if m.input.Value() != before {
 		m.comp = 0
-		cmd = tea.Batch(cmd, m.refreshFileList(old, wasMention))
+		return cmd, true
 	}
 
-	return m, cmd
+	return cmd, false
 }
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
@@ -285,7 +289,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.ctrlCKey(), true
 
 	case "esc":
-		if m.busy {
+		if m.busy() {
 			m.interrupt()
 			return nil, true
 		}
@@ -306,14 +310,14 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		// run) the prompt's kill-to-line-start and delete-forward are no-ops,
 		// so the half-page jump wins. Once there is text to edit, the keys
 		// belong to the prompt.
-		if !m.busy && m.input.Value() != "" {
+		if !m.busy() && m.input.Value() != "" {
 			return nil, false
 		}
 		m.vp, _ = m.vp.Update(msg)
 		return nil, true
 
 	case "enter":
-		if m.busy || m.filePickerLoading() {
+		if m.busy() || m.filePickerLoading() {
 			return nil, true
 		}
 		value := m.input.Value()
@@ -329,7 +333,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		value = m.input.Value()
 		if cmd, ok := parseCommand(value); ok {
-			return m.runCommand(cmd), true
+			if run, handled := m.runCommand(cmd); handled {
+				return run, true
+			}
 		}
 		return m.startRun(value), true
 
@@ -349,7 +355,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, m.moveCompletion(delta)
 
 	case "shift+enter", "alt+enter", "ctrl+j":
-		if m.busy {
+		if m.busy() {
 			return nil, true
 		}
 		m.input.InsertString("\n")
@@ -367,7 +373,7 @@ func (m *model) ctrlCKey() tea.Cmd {
 	m.ctrlC++
 	m.lastCtrlC = now
 
-	if m.busy {
+	if m.busy() {
 		m.interrupt()
 	}
 	if m.ctrlC >= 2 {
@@ -403,8 +409,7 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.addBlock(block{kind: blockUserText, text: input})
 	m.input.Reset()
 	m.input.Blur()
-	m.busy = true
-	m.state = "streaming"
+	m.runPhase = runStreaming
 	m.input.Placeholder = ""
 	m.spinner = 0
 
@@ -431,8 +436,7 @@ func (m *model) completeRun(err error) {
 		m.cancelRun()
 		m.cancelRun = nil
 	}
-	m.busy = false
-	m.state = "idle"
+	m.runPhase = runIdle
 	if m.quitting {
 		m.input.Blur()
 	} else {
@@ -444,29 +448,18 @@ func (m *model) completeRun(err error) {
 	}
 }
 
+// handleEvent applies one non-text event. Text deltas never reach it: Update
+// queues them with queueText and flushText appends the batch, so any text still
+// queued here is released first to keep provider ordering across tool, usage,
+// and error events.
 func (m *model) handleEvent(e agent.Event) {
-	if e.Kind != agent.EventTextDelta {
-		// Preserve provider ordering across tool, usage, and error events.
-		m.flushText()
-	}
+	m.flushText()
 	switch e.Kind {
-	case agent.EventTextDelta:
-		if e.Text == "" {
-			return
-		}
-		n := len(m.blocks)
-		if n > 0 && m.blocks[n-1].kind == blockAssistantText {
-			m.blocks[n-1].text += e.Text
-		} else {
-			m.addBlock(block{kind: blockAssistantText, text: e.Text})
-		}
-		m.state = "streaming"
-
 	case agent.EventCallStart:
 		if e.Call == nil {
 			return
 		}
-		m.state = "tool"
+		m.runPhase = runTool
 		m.addBlock(block{
 			kind: blockToolCall,
 			name: e.Call.Name,
@@ -474,9 +467,9 @@ func (m *model) handleEvent(e agent.Event) {
 		})
 
 	case agent.EventCallEnd:
-		m.state = "streaming"
+		m.runPhase = runStreaming
 		if e.IsError {
-			m.addToolError(strings.TrimRight(e.Text, "\n"))
+			m.addToolError()
 		}
 
 	case agent.EventUsage:
@@ -532,10 +525,9 @@ func (m *model) layout() ([]string, int) {
 	atBottom := m.vp.AtBottom()
 	m.vp.SetWidth(max(1, m.width))
 	m.vp.SetHeight(contentH)
-	lines := m.renderLines()
-	if m.viewportVersion != m.transcript.version {
+	lines, changed := m.renderLines()
+	if changed {
 		m.vp.SetContentLines(lines)
-		m.viewportVersion = m.transcript.version
 	}
 	if atBottom || m.vp.PastBottom() {
 		m.vp.GotoBottom()
@@ -550,7 +542,7 @@ func (m *model) layout() ([]string, int) {
 
 	rule := styleRule.Render(strings.Repeat("─", max(0, m.width)))
 	topRule := rule
-	if m.busy {
+	if m.busy() {
 		// The indicator lives inside the rule that opens the input area.
 		topRule = ruleWithLabel(m.width, m.indicatorLine())
 	}
@@ -583,7 +575,7 @@ func (m *model) indicatorLine() string {
 
 	label := "Working"
 	activity := ""
-	if m.state == "tool" {
+	if m.runPhase == runTool {
 		for i := len(m.blocks) - 1; i >= 0; i-- {
 			if m.blocks[i].kind == blockToolCall {
 				activity = m.blocks[i].name
@@ -608,6 +600,11 @@ func (m *model) statusLineAt(now time.Time) string {
 	var left []string
 	if m.dir != "" {
 		left = append(left, styleStatusName.Render(m.dir))
+	}
+	// Read-only is a session property that outlives /new, so it belongs with the
+	// other facts about the session, not with the model readouts.
+	if m.readOnly() {
+		left = append(left, styleStatusPeak.Render("read-only"))
 	}
 	if m.usage != nil {
 		left = append(left, styleStatusStat.Render(formatTokens(m.usage.In+m.usage.Out)+" ctx"))
@@ -668,25 +665,15 @@ func joinStatus(width int, left, right string) string {
 // be read again, so they are dropped. Individual replies remain untruncated.
 const maxBlocks = 500
 
-// addToolError attaches a failed call's output to its call line instead of
-// raising an alert notice: a command that exits nonzero is ordinary traffic.
-// Only run-level failures get the alert mark. The failure itself is carried by
-// the call marker, so bash's trailing exit-code note is dropped from display
-// even though the model still receives it.
-func (m *model) addToolError(text string) {
-	text = tool.TrimExitNote(text)
+// addToolError marks the last call as failed instead of raising an alert
+// notice: a command that exits nonzero is ordinary traffic. Only run-level
+// failures get the alert mark. The call marker alone carries the failure; the
+// output stays in the tool result the model receives and is not echoed into the
+// transcript.
+func (m *model) addToolError() {
 	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == blockToolCall {
 		m.blocks[n-1].failed = true
-		if text != "" {
-			m.blocks[n-1].text += "\n" + text
-		}
-		return
 	}
-	if text == "" {
-		return
-	}
-
-	m.addBlock(block{kind: blockNotice, text: text})
 }
 
 // addBlock appends a block and bounds the transcript.
@@ -824,6 +811,7 @@ func Run(opts Options) error {
 	m := newModel(ctx, opts.Model)
 	m.thinking = opts.ReasoningEffort
 	m.skills = opts.Skills
+	m.mode = opts.Mode
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
 	m.prog = p

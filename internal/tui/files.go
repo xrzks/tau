@@ -13,6 +13,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// filePhase is the discovery snapshot's lifecycle, independent of request identity.
+type filePhase uint8
+
+const (
+	filesUnloaded filePhase = iota
+	filesLoading
+	filesLoaded
+)
+
 // mention is the @token the cursor sits in: a path being typed at the prompt.
 // start and end are rune offsets into the token's line, end exclusive.
 type mention struct {
@@ -51,7 +60,7 @@ func (m *model) mention() (mention, bool) {
 
 // fileCompletions is the menu's contents inside an @mention.
 func (m *model) fileCompletions(query string) []completion {
-	if !m.filesLoaded || m.filesLoading {
+	if m.filesPhase != filesLoaded {
 		return nil
 	}
 	matches := matchFiles(query, m.files)
@@ -75,18 +84,18 @@ type filesListedMsg struct {
 // No filesystem work happens here or while rendering the menu.
 func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
 	mt, ok := m.mention()
-	if !ok || m.busy || m.quitting {
+	if !ok || m.busy() || m.quitting {
 		m.cancelFileList()
 		return nil
 	}
 	refresh := !wasMention || (m.input.Value() != previousValue && mt.query == "")
-	if !refresh && (m.filesLoaded || m.filesLoading) {
+	if !refresh && m.filesPhase != filesUnloaded {
 		return nil
 	}
 
 	m.cancelFileList()
 	m.filesRequest++
-	m.filesLoaded, m.filesLoading = false, true
+	m.filesPhase = filesLoading
 	m.files = nil
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.filesCancel = cancel
@@ -102,15 +111,15 @@ func (m *model) cancelFileList() {
 		m.filesCancel()
 		m.filesCancel = nil
 	}
-	if m.filesLoading {
+	if m.filesPhase == filesLoading {
 		m.filesRequest++
-		m.filesLoading = false
+		m.filesPhase = filesUnloaded
 	}
 }
 
 func (m *model) filePickerLoading() bool {
 	_, ok := m.mention()
-	return ok && !m.busy && m.filesLoading
+	return ok && !m.busy() && m.filesPhase == filesLoading
 }
 
 // listFiles returns existing regular files as sorted, working-directory-relative

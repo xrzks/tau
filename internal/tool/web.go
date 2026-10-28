@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/httpx"
 )
 
 // The two web tools call the DeepSeek Search and Fetch APIs, which share the
@@ -36,20 +36,13 @@ type Config struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
+	// Mode is the session's write posture, shared with the TUI. Nil is
+	// writable.
+	Mode *Mode
 }
 
 // webClient is the shared client for both web tools.
-var webClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: webHeaderTimeout,
-	},
-}
+var webClient = httpx.NewClient(webHeaderTimeout)
 
 // Search finds web pages for a query.
 type Search struct{ cfg Config }
@@ -74,13 +67,9 @@ func (s Search) Schema() core.Schema {
 	}
 }
 
+// searchArgs is both the tool's arguments and the API's request body: they
+// carry the same fields, and omitempty only affects encoding.
 type searchArgs struct {
-	Query       string `json:"query"`
-	Count       int    `json:"count"`
-	NeedContent bool   `json:"need_content"`
-}
-
-type searchRequest struct {
 	Query       string `json:"query"`
 	Count       int    `json:"count,omitempty"`
 	NeedContent bool   `json:"need_content,omitempty"`
@@ -111,8 +100,7 @@ func (s Search) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	}
 
 	var resp searchResponse
-	req := searchRequest{Query: a.Query, Count: a.Count, NeedContent: a.NeedContent}
-	if err := s.cfg.post(ctx, "/v1/tools/search", req, &resp); err != nil {
+	if err := s.cfg.post(ctx, "/v1/tools/search", a, &resp); err != nil {
 		return "", fmt.Errorf("search: %w", err)
 	}
 

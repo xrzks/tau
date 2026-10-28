@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/tool"
 )
 
 // withCommands replaces the command table for one test.
@@ -97,7 +98,7 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 		}
 	}
 	m.input.SetValue("/")
-	if got := m.completions(); len(got) != 2 || got[0].name != "new" || got[1].name != "skill" {
+	if got := m.completions(); len(got) != 3 || got[0].name != "new" || got[1].name != "ro" || got[2].name != "skill" {
 		t.Errorf("/: completions = %+v, want every command", got)
 	}
 
@@ -122,7 +123,7 @@ func TestTabCompletesTheName(t *testing.T) {
 	if got := m.completions(); len(got) != 0 {
 		t.Fatalf("completions = %+v, want the menu closed on an exact name", got)
 	}
-	if m.busy {
+	if m.busy() {
 		t.Error("busy after tab, want completion only")
 	}
 }
@@ -158,7 +159,7 @@ func TestMenuTakesRowsFromTheTranscript(t *testing.T) {
 	m.input.SetValue("/")
 
 	lines := m.completionLines(80)
-	if len(lines) != 2 || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[1]), "/skill") {
+	if len(lines) != 3 || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[2]), "/skill") {
 		t.Fatalf("menu = %q, want one row per command", lines)
 	}
 
@@ -188,7 +189,7 @@ func TestSlashNewClearsTheTranscript(t *testing.T) {
 	if got := m.input.Value(); got != "" {
 		t.Errorf("input = %q, want the command consumed", got)
 	}
-	if m.busy {
+	if m.busy() {
 		t.Error("busy after /new, want no run started")
 	}
 }
@@ -212,20 +213,83 @@ func TestEnterRunsTheCompletedName(t *testing.T) {
 	}
 }
 
-func TestUnknownCommandIsANotice(t *testing.T) {
+// A slash line that names no command is ordinary text, so a path or a shell
+// line still reaches the model.
+func TestUnknownCommandIsSentAsText(t *testing.T) {
 	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.input.SetValue("/bogus")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if n := len(m.blocks); n != 1 || m.blocks[0].kind != blockNotice {
-		t.Fatalf("blocks = %+v, want one notice", m.blocks)
+	if n := len(m.blocks); n != 1 || m.blocks[0].kind != blockUserText {
+		t.Fatalf("blocks = %+v, want one user block", m.blocks)
 	}
-	if got, want := m.blocks[0].text, "unknown command: /bogus"; got != want {
-		t.Fatalf("notice = %q, want %q", got, want)
+	if got, want := m.blocks[0].text, "/bogus"; got != want {
+		t.Fatalf("sent text = %q, want %q", got, want)
 	}
-	if m.busy {
-		t.Error("busy after an unknown command, want no run started")
+	if !m.busy() {
+		t.Error("idle after an unknown command, want a run started")
+	}
+}
+
+// /ro flips the session's mode, and the status line reports it: the mode has no
+// other readout, since a successful command is not a notice.
+func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.mode = &tool.Mode{}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	if got := ansi.Strip(m.statusLine()); strings.Contains(got, "read-only") {
+		t.Fatalf("status = %q, want a writable session at startup", got)
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"/ro", true},
+		{"/ro", false},
+		{"/ro on", true},
+		{"/ro off", false},
+	} {
+		m.input.SetValue(tc.in)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+		got := ansi.Strip(m.statusLine())
+		if on := strings.Contains(got, "read-only"); on != tc.want {
+			t.Fatalf("%q: status = %q, want read-only=%v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Without a sandbox there is nothing to enforce read-only mode with, so /ro says
+// so instead of switching.
+func TestSlashReadOnlyRefusesWithoutASandbox(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.input.SetValue("/ro")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if n := len(m.blocks); n != 1 || m.blocks[0].kind != blockNotice || !strings.Contains(m.blocks[0].text, "bwrap") {
+		t.Fatalf("blocks = %+v, want one notice naming bwrap", m.blocks)
+	}
+}
+
+// The mode is a session property: a new context keeps it.
+func TestSlashNewKeepsReadOnly(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.mode = &tool.Mode{}
+	m.mode.SetReadOnly(true)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.input.SetValue("/new")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.readOnly() {
+		t.Fatal("read-only dropped by /new")
 	}
 }

@@ -11,6 +11,13 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
+// transcriptRebuilt reports whether the transcript changed since the last
+// render, and marks the current content as rendered.
+func transcriptRebuilt(m *model) bool {
+	_, changed := m.renderLines()
+	return changed
+}
+
 func sendText(m *model, text string) tea.Cmd {
 	_, cmd := m.Update(eventMsg{event: agent.Event{Kind: agent.EventTextDelta, Text: text}})
 	return cmd
@@ -21,7 +28,6 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.addBlock(block{kind: blockAssistantText, text: "earlier"})
 	m.View()
-	version := m.transcript.version
 
 	if cmd := sendText(m, ""); cmd != nil || m.textFlushArmed {
 		t.Fatal("empty delta armed a timer")
@@ -34,11 +40,11 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 		t.Fatal("second delta armed another timer")
 	}
 	m.View()
-	if m.transcript.version != version || m.blocks[0].text != "earlier" {
+	if transcriptRebuilt(m) || m.blocks[0].text != "earlier" {
 		t.Fatal("unflushed text invalidated the rendered transcript")
 	}
-	if m.state != "streaming" {
-		t.Fatalf("state = %q, want streaming", m.state)
+	if m.runPhase != runStreaming {
+		t.Fatalf("phase = %v, want streaming", m.runPhase)
 	}
 
 	msg := cmd()
@@ -52,9 +58,11 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 	if m.pendingText.Len() != 0 || m.textFlushArmed {
 		t.Fatal("flush left pending text or an armed timer")
 	}
-	m.View()
-	if m.transcript.version != version+1 {
-		t.Fatal("flush did not update the transcript exactly once")
+	if !transcriptRebuilt(m) {
+		t.Fatal("flush did not update the transcript")
+	}
+	if transcriptRebuilt(m) {
+		t.Fatal("flush updated the transcript twice")
 	}
 	if sendText(m, " next") == nil {
 		t.Fatal("new batch did not arm its own timer")
@@ -75,8 +83,8 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 			if m.pendingText.Len() != 0 || len(m.blocks) == 0 || m.blocks[0].text != "before" {
 				t.Fatalf("boundary did not flush preceding text: blocks=%+v", m.blocks)
 			}
-			if event.Kind == agent.EventCallStart && (len(m.blocks) != 2 || m.blocks[1].kind != blockToolCall || m.state != "tool") {
-				t.Fatalf("tool event lost its ordering or state: blocks=%+v state=%s", m.blocks, m.state)
+			if event.Kind == agent.EventCallStart && (len(m.blocks) != 2 || m.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
+				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.blocks, m.runPhase)
 			}
 			if event.Kind == agent.EventError && (len(m.blocks) != 2 || m.blocks[1].kind != blockNotice) {
 				t.Fatalf("error event lost its ordering: blocks=%+v", m.blocks)
@@ -107,11 +115,11 @@ func TestStreamCompletionFlushesFinalBatch(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			m := newModel(context.Background(), "test")
-			m.busy = true
+			m.runPhase = runStreaming
 			sendText(m, "final ")
 			sendText(m, "text")
 			m.Update(runDoneMsg{err: err})
-			if m.busy || m.state != "idle" || m.pendingText.Len() != 0 {
+			if m.runPhase != runIdle || m.pendingText.Len() != 0 {
 				t.Fatal("completion left the stream active or text pending")
 			}
 			if len(m.blocks) == 0 || m.blocks[0].text != "final text" {

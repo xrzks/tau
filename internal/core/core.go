@@ -23,30 +23,38 @@ const (
 // Message is one turn in the transcript. Text holds user and assistant text,
 // Calls the tool calls an assistant step issued, and Results the outcome of
 // those calls (one message per result).
+// The JSON tags are the on-disk transcript format. Providers build their own
+// wire types, so these do not leak into a completion request.
 type Message struct {
-	Role    Role
-	Text    string
-	Calls   []CallPart
-	Results []ResultPart
+	Role    Role         `json:"role"`
+	Text    string       `json:"text,omitempty"`
+	Calls   []CallPart   `json:"calls,omitempty"`
+	Results []ResultPart `json:"results,omitempty"`
+	// Usage is the token accounting for the step that produced an assistant
+	// message. It is transcript-only: providers ignore it.
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // CallPart is one tool call issued by the assistant.
 type CallPart struct {
-	ID   string
-	Name string
-	Args json.RawMessage
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 // ResultPart is the outcome of one CallPart.
 type ResultPart struct {
-	CallID  string
-	Content string
-	IsError bool
+	CallID  string `json:"call_id"`
+	Content string `json:"content,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
 }
 
-// Usage is token accounting for one step.
+// Usage is token accounting for one step. In counts the whole prompt, so
+// values from different steps are not additive.
 type Usage struct {
-	In, Out, CacheRead int
+	In        int `json:"in"`
+	Out       int `json:"out"`
+	CacheRead int `json:"cache_read,omitempty"`
 }
 
 // Schema is the JSON Schema advertised to the model, plus the dispatch name.

@@ -4,7 +4,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/xrzks/tau/internal/agent"
 )
 
 // textFlushMsg releases a batch of streamed text to the transcript.
@@ -20,7 +19,7 @@ func (m *model) queueText(text string) tea.Cmd {
 		return nil
 	}
 	m.pendingText.WriteString(text)
-	m.state = "streaming"
+	m.runPhase = runStreaming
 	if m.textFlushArmed {
 		return nil
 	}
@@ -34,5 +33,18 @@ func (m *model) flushText() {
 	}
 	text := m.pendingText.String()
 	m.pendingText.Reset()
-	m.handleEvent(agent.Event{Kind: agent.EventTextDelta, Text: text})
+	m.appendAssistantText(text)
+}
+
+// appendAssistantText extends the reply in progress, or starts a new one when
+// the last block is something else.
+func (m *model) appendAssistantText(text string) {
+	if text == "" {
+		return
+	}
+	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == blockAssistantText {
+		m.blocks[n-1].text += text
+		return
+	}
+	m.addBlock(block{kind: blockAssistantText, text: text})
 }

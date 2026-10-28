@@ -154,6 +154,28 @@ func TestReasoningEffortReachesTheProvider(t *testing.T) {
 	}
 }
 
+func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
+	system := func(mode *tool.Mode) string {
+		p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+		a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
+		if err := a.Run(context.Background(), "hi"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+
+		return p.reqs[0].System
+	}
+
+	if got := system(&tool.Mode{}); strings.Contains(got, "# Read-only mode") {
+		t.Fatalf("writable system prompt = %q, want no read-only section", got)
+	}
+
+	mode := &tool.Mode{}
+	mode.SetReadOnly(true)
+	if got := system(mode); !strings.Contains(got, "# Read-only mode") {
+		t.Fatalf("read-only system prompt = %q, want the read-only section", got)
+	}
+}
+
 func TestRunOutcomes(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -534,6 +556,56 @@ func TestDuplicateCallIDsAreNormalizedAcrossSteps(t *testing.T) {
 	}
 }
 
+func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reset=%t", reset), func(t *testing.T) {
+			p := &fakeProvider{steps: []fakeStep{
+				{chunks: []core.Chunk{
+					{Call: call("call_1", "echo", `{"x":"one"}`)},
+					{Call: call("", "echo", `{"x":"two"}`)},
+					{Call: call("call_1", "echo", `{"x":"three"}`)},
+				}},
+				{chunks: []core.Chunk{{Text: "done"}}},
+				{chunks: []core.Chunk{
+					{Call: call("", "echo", `{"x":"four"}`)},
+					{Call: call("call_1", "echo", `{"x":"five"}`)},
+					{Call: call("provided", "echo", `{"x":"six"}`)},
+				}},
+				{chunks: []core.Chunk{{Text: "done"}}},
+			}}
+			a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+
+			if err := a.Run(context.Background(), "first"); err != nil {
+				t.Fatalf("first Run: %v", err)
+			}
+			checkInvariants(t, a.messages)
+			if reset {
+				a.Reset()
+			}
+			if err := a.Run(context.Background(), "second"); err != nil {
+				t.Fatalf("second Run: %v", err)
+			}
+			checkInvariants(t, a.messages)
+
+			var ids []string
+			for _, e := range *events {
+				if e.Kind == EventCallStart {
+					ids = append(ids, e.Call.ID)
+				}
+			}
+			want := []string{"call_1", "call_1_2", "call_1_3", "call_2", "call_1_4", "provided"}
+			if len(ids) != len(want) {
+				t.Fatalf("execution IDs = %v, want %v", ids, want)
+			}
+			for i := range want {
+				if ids[i] != want[i] {
+					t.Errorf("execution ID %d = %q, want %q", i, ids[i], want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestToolTimeoutForUncooperativeTool(t *testing.T) {
 	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
 		<-ctx.Done()
@@ -559,6 +631,28 @@ func TestToolTimeoutForUncooperativeTool(t *testing.T) {
 		t.Fatalf("result = %+v, want timed out", last)
 	}
 	checkInvariants(t, a.messages)
+}
+
+// A tool that returns output and an error keeps its output, and the loop
+// appends the error once, for the model.
+func TestToolErrorNoteJoinsTheOutput(t *testing.T) {
+	partial := &fakeTool{name: "partial", run: func(context.Context, json.RawMessage) (string, error) {
+		return "kept\n", &tool.ExitError{Code: 3}
+	}}
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("c1", "partial", `{}`)}}},
+		{chunks: []core.Chunk{{Text: "done"}}},
+	}}
+	a, _ := newTestAgent(t, p, []tool.Tool{partial}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	last := lastResult(a.messages)
+	if !last.IsError || last.Content != "kept\nexit code 3" {
+		t.Fatalf("result = %+v, want the output followed by the exit note", last)
+	}
 }
 
 func TestSyntheticCallEndIsAnError(t *testing.T) {

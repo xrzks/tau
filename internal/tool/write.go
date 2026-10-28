@@ -10,7 +10,12 @@ import (
 )
 
 // Write overwrites a file atomically.
-type Write struct{}
+type Write struct {
+	mode *Mode
+}
+
+// Offered implements gated: read-only mode withholds the writing tools.
+func (w Write) Offered() bool { return !w.mode.ReadOnly() }
 
 // Name implements Tool.
 func (Write) Name() string { return "write" }
@@ -37,7 +42,10 @@ type writeArgs struct {
 }
 
 // Run implements Tool.
-func (Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (w Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
+	if !w.Offered() {
+		return "", fmt.Errorf("write: the session is read-only")
+	}
 	a, err := decode[writeArgs]("write", args)
 	if err != nil {
 		return "", err
