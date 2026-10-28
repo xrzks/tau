@@ -110,35 +110,54 @@ bind() {
 	M+=(--mount "type=bind,src=$src,dst=$dst$opts")
 }
 
-# Masks first: empty .env files, read-only git hooks/config. A writable hook is
-# code execution on the next commit; core.pager/core.fsmonitor in .git/config
-# are the same trick.
+# Resolve metadata before adding masks: in a linked worktree .git is a file,
+# and a nested launch directory has no .git at all. Keep the per-worktree and
+# common directories separate (index vs. shared objects, refs, hooks, config).
+REPO_GIT_DIR=""
+REPO_COMMON_DIR=""
+REPO_TOPLEVEL=""
+if command -v git >/dev/null 2>&1; then
+	REPO_GIT_DIR="$(git -C "$WORK_DIR" rev-parse --absolute-git-dir 2>/dev/null || true)"
+	if [ -n "$REPO_GIT_DIR" ]; then
+		REPO_COMMON_DIR="$(git -C "$WORK_DIR" rev-parse --git-common-dir)"
+		case "$REPO_COMMON_DIR" in
+			/*) ;;
+			*) REPO_COMMON_DIR="$WORK_DIR/$REPO_COMMON_DIR" ;;
+		esac
+		REPO_COMMON_DIR="$(cd "$REPO_COMMON_DIR" && pwd -P)"
+		REPO_TOPLEVEL="$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+	fi
+fi
+
+# Masks first: empty .env files, read-only Git hooks/config. A writable hook
+# is code execution on the next host commit; core.pager/core.fsmonitor in
+# config are the same trick. Protect worktree-specific config too, including
+# other worktrees whose metadata is exposed by the shared directory mount.
 for f in "$WORK_DIR"/.env "$WORK_DIR"/.env.*; do
 	[ -f "$f" ] && case "$f" in *.example | *.sample | *.template) ;; *) bind /dev/null "$f" ,ro ;; esac
 done
-for g in "$WORK_DIR/.git/hooks" "$WORK_DIR/.git/config"; do
+# Retain the direct-checkout masks even when host Git is unavailable.
+for g in "$WORK_DIR/.git/hooks" "$WORK_DIR/.git/config" "$WORK_DIR/.git/config.worktree"; do
 	[ -e "$g" ] && bind "$g" "$g" ,ro
 done
-
-# Linked-worktree support: a worktree's git data lives in the main repo's
-# common .git (objects/, refs/, per-worktree index under worktrees/<name>/),
-# not under $WORK_DIR. Resolve the common dir on the host and bind-mount it
-# so git inside the container can reach everything it needs. Plain checkouts
-# resolve to $WORK_DIR/.git and skip this — the existing $WORK_DIR mount
-# already covers them.
-GIT_COMMON_DIR=""
-if command -v git >/dev/null 2>&1; then
-	GIT_COMMON_DIR="$(git -C "$WORK_DIR" rev-parse --git-common-dir 2>/dev/null || true)"
-	if [ -n "$GIT_COMMON_DIR" ]; then
-		case "$GIT_COMMON_DIR" in
-			/*) ;;
-			*) GIT_COMMON_DIR="$WORK_DIR/$GIT_COMMON_DIR" ;;
-		esac
-		GIT_COMMON_DIR="$(cd "$GIT_COMMON_DIR" 2>/dev/null && pwd -P || true)"
+if [ -n "$REPO_COMMON_DIR" ]; then
+	for g in "$REPO_COMMON_DIR/hooks" "$REPO_COMMON_DIR/config" \
+		"$REPO_COMMON_DIR/config.worktree" "$REPO_GIT_DIR/config.worktree" \
+		"$REPO_COMMON_DIR"/worktrees/*/config.worktree; do
+		[ -e "$g" ] && bind "$g" "$g" ,ro
+	done
+	# A nested worktree needs the ancestor .git pointer for discovery, but not
+	# the ancestor's working files. Prevent rewriting the pointer as well.
+	if [ -n "$REPO_TOPLEVEL" ] && [ -f "$REPO_TOPLEVEL/.git" ]; then
+		bind "$REPO_TOPLEVEL/.git" "$REPO_TOPLEVEL/.git" ,ro
 	fi
-fi
-if [ -n "$GIT_COMMON_DIR" ] && [ "$GIT_COMMON_DIR" != "$WORK_DIR/.git" ]; then
-	bind "$GIT_COMMON_DIR" "$GIT_COMMON_DIR"
+	# Mount only metadata not already reachable through the launch directory
+	# or common directory. Ordinary root checkouts need no additional RW bind.
+	case "$REPO_COMMON_DIR/" in "$WORK_DIR/"*) ;; *) bind "$REPO_COMMON_DIR" "$REPO_COMMON_DIR" ;; esac
+	case "$REPO_GIT_DIR/" in
+		"$WORK_DIR/"* | "$REPO_COMMON_DIR/"*) ;;
+		*) bind "$REPO_GIT_DIR" "$REPO_GIT_DIR" ;;
+	esac
 fi
 
 bind "$WORK_DIR" "$WORK_DIR"
@@ -150,6 +169,10 @@ bind "$STATE_DIR" "$STATE_DIR"
 
 E=(-e "HOME=$HOME_DIR"
 	-e GOPATH=/tmp/go -e GOCACHE=/tmp/go-cache
+	# Nested launch directories and their ancestor metadata can be on
+	# different bind-mount filesystems. Do not force GIT_DIR/GIT_WORK_TREE:
+	# that would break discovery when the agent enters a different repo.
+	-e GIT_DISCOVERY_ACROSS_FILESYSTEM=1
 	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*')
 # The container is not the terminal: its pty belongs to podman, and the image
 # carries Debian's minimal terminfo, which has no entry for kitty, ghostty,
@@ -174,7 +197,9 @@ EXTRA=()
 [ -n "${TAUBUBBLE_ARGS:-}" ] && read -r -a EXTRA <<<"$TAUBUBBLE_ARGS"
 TTY=(-i); [ -t 0 ] && [ -t 1 ] && TTY=(-it)
 TMPFS_TMP="--tmpfs=/tmp:rw,exec,mode=1777"
-TMPFS_HOME="--tmpfs=$HOME_DIR:rw,exec,mode=0755"
+# keep-id runs as the host UID/GID, not container root. An unowned 0755
+# tmpfs would make the supposedly writable ephemeral home inaccessible.
+TMPFS_HOME="--tmpfs=$HOME_DIR:rw,exec,mode=0755,uid=$(id -u),gid=$(id -g)"
 
 CMD=(podman run --rm --init --pull=never "${TTY[@]}"
 	--detach-keys=

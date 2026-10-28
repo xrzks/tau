@@ -177,6 +177,9 @@ const maxCompletionRows = 8
 // takes a marker, which keeps the selection readable without colour; the name
 // and description carry the rest.
 func (m *model) completionLines(width int) []string {
+	if m.filePickerLoading() {
+		return []string{padWith(styleCompletionDesc.Render("  Loading files..."), width, styleBase)}
+	}
 	matches := m.completions()
 	if len(matches) == 0 {
 		return nil

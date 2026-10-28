@@ -54,6 +54,11 @@ type model struct {
 
 	blocks []block
 
+	transcript      transcriptCache
+	viewportVersion uint64
+	pendingText     strings.Builder
+	textFlushArmed  bool
+
 	// usage is the last step's token accounting, if the provider reported it.
 	usage *core.Usage
 
@@ -70,10 +75,12 @@ type model struct {
 	// comp is the highlighted row of the completion menu.
 	comp int
 
-	// files is the working directory's file list, loaded on the first @
-	// mention and reused for the rest of the session.
-	files       []string
-	filesLoaded bool
+	// files is an asynchronously loaded snapshot for the current @mention.
+	files        []string
+	filesLoaded  bool
+	filesLoading bool
+	filesRequest uint64
+	filesCancel  context.CancelFunc
 
 	quitting bool
 
@@ -174,13 +181,30 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case eventMsg:
+		if msg.event.Kind == agent.EventTextDelta {
+			return m, m.queueText(msg.event.Text)
+		}
 		m.handleEvent(msg.event)
+		return m, nil
+
+	case textFlushMsg:
+		m.textFlushArmed = false
+		m.flushText()
 		return m, nil
 
 	case runDoneMsg:
 		m.completeRun(msg.err)
 		if m.quitting {
 			return m, tea.Quit
+		}
+		return m, nil
+
+	case filesListedMsg:
+		if !m.quitting && m.filesLoading && msg.request == m.filesRequest {
+			m.files = msg.files
+			m.filesLoaded, m.filesLoading = true, false
+			m.filesCancel = nil
+			m.comp = 0
 		}
 		return m, nil
 
@@ -210,32 +234,28 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		old := m.input.Value()
+		_, wasMention := m.mention()
 		m.input.InsertString(msg.Content)
 		m.comp = 0
-		if m.input.Value() != old {
-			m.refreshFileList()
-		}
-		return m, nil
+		return m, m.refreshFileList(old, wasMention)
 
 	case tea.PasteStartMsg, tea.PasteEndMsg:
 		return m, nil
 
 	case tea.KeyPressMsg:
+		old := m.input.Value()
+		_, wasMention := m.mention()
 		if cmd, handled := m.handleKey(msg); handled {
-			return m, cmd
+			return m, tea.Batch(cmd, m.refreshFileList(old, wasMention))
 		}
 		if m.busy {
 			return m, nil
 		}
 		var cmd tea.Cmd
-		old := m.input.Value()
 		m.input, cmd = m.input.Update(msg)
 		// Editing the name reopens the menu from the top.
 		m.comp = 0
-		if m.input.Value() != old {
-			m.refreshFileList()
-		}
-		return m, cmd
+		return m, tea.Batch(cmd, m.refreshFileList(old, wasMention))
 
 	case tea.MouseWheelMsg:
 		m.vp, _ = m.vp.Update(msg)
@@ -247,7 +267,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var cmd tea.Cmd
+	old := m.input.Value()
+	_, wasMention := m.mention()
 	m.input, cmd = m.input.Update(msg)
+	// Textarea clipboard commands deliver their own messages, not PasteMsg.
+	if m.input.Value() != old {
+		m.comp = 0
+		cmd = tea.Batch(cmd, m.refreshFileList(old, wasMention))
+	}
 
 	return m, cmd
 }
@@ -286,7 +313,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, true
 
 	case "enter":
-		if m.busy {
+		if m.busy || m.filePickerLoading() {
 			return nil, true
 		}
 		value := m.input.Value()
@@ -361,6 +388,7 @@ func (m *model) quit() tea.Cmd {
 		return nil
 	}
 	m.quitting = true
+	m.flushText()
 
 	if m.cancelRun != nil {
 		m.cancelRun()
@@ -398,6 +426,7 @@ func (m *model) startRun(input string) tea.Cmd {
 
 // completeRun runs once the loop has returned; every event is already applied.
 func (m *model) completeRun(err error) {
+	m.flushText()
 	if m.cancelRun != nil {
 		m.cancelRun()
 		m.cancelRun = nil
@@ -416,6 +445,10 @@ func (m *model) completeRun(err error) {
 }
 
 func (m *model) handleEvent(e agent.Event) {
+	if e.Kind != agent.EventTextDelta {
+		// Preserve provider ordering across tool, usage, and error events.
+		m.flushText()
+	}
 	switch e.Kind {
 	case agent.EventTextDelta:
 		if e.Text == "" {
@@ -499,8 +532,12 @@ func (m *model) layout() ([]string, int) {
 	atBottom := m.vp.AtBottom()
 	m.vp.SetWidth(max(1, m.width))
 	m.vp.SetHeight(contentH)
-	m.vp.SetContentLines(m.renderLines())
-	if atBottom {
+	lines := m.renderLines()
+	if m.viewportVersion != m.transcript.version {
+		m.vp.SetContentLines(lines)
+		m.viewportVersion = m.transcript.version
+	}
+	if atBottom || m.vp.PastBottom() {
 		m.vp.GotoBottom()
 	}
 
@@ -626,9 +663,9 @@ func joinStatus(width int, left, right string) string {
 	return left + styleStatusBar.Render(strings.Repeat(" ", width-ansi.StringWidth(left)-rightW)) + right
 }
 
-// maxBlocks bounds the transcript. The alt screen has no scrollback, and the
-// oldest blocks are the least likely to be read again, so they are dropped
-// instead of letting a long session grow without limit.
+// maxBlocks bounds the number of retained blocks, not their byte size. The
+// alt screen has no scrollback, and the oldest blocks are the least likely to
+// be read again, so they are dropped. Individual replies remain untruncated.
 const maxBlocks = 500
 
 // addToolError attaches a failed call's output to its call line instead of
@@ -656,25 +693,10 @@ func (m *model) addToolError(text string) {
 func (m *model) addBlock(b block) {
 	m.blocks = append(m.blocks, b)
 	if drop := len(m.blocks) - maxBlocks; drop > 0 {
-		m.blocks = append(m.blocks[:0], m.blocks[drop:]...)
+		n := copy(m.blocks, m.blocks[drop:])
+		clear(m.blocks[n:]) // Release discarded text and rendered lines.
+		m.blocks = m.blocks[:n]
 	}
-}
-
-func (m *model) renderLines() []string {
-	if len(m.blocks) == 0 {
-		return nil
-	}
-
-	var out []string
-	width := max(1, m.width)
-	for i := range m.blocks {
-		for range m.blockGap(i) {
-			out = append(out, "")
-		}
-		out = append(out, m.blocks[i].lines(width)...)
-	}
-
-	return out
 }
 
 // blockGap is the number of blank rows before block i. A run of tool calls

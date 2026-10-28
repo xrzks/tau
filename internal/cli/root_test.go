@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -134,6 +135,82 @@ func TestInvalidReasoningEffortIsUsageError(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "low, high or max") {
 		t.Fatalf("stderr = %q, want the accepted levels", stderr.String())
+	}
+}
+
+type failingWriter struct {
+	writesBeforeFailure int
+	err                 error
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.writesBeforeFailure == 0 {
+		return 0, w.err
+	}
+	w.writesBeforeFailure--
+	return len(p), nil
+}
+
+func TestMainHeadlessOutputFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("DEEPSEEK_API_KEY", "test")
+	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	for _, tc := range []struct {
+		name                string
+		writesBeforeFailure int
+	}{
+		{name: "answer"},
+		{name: "final newline", writesBeforeFailure: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeErr := errors.New("output unavailable")
+			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
+			var stderr bytes.Buffer
+			code := Main([]string{"-p", "hi", "--base-url", srv.URL, "--reasoning-effort", "high"}, stdout, &stderr)
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr = %q", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "tau: output: "+writeErr.Error()) {
+				t.Fatalf("stderr = %q, want the output error", stderr.String())
+			}
+		})
+	}
+}
+
+func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		text                string
+		writesBeforeFailure int
+	}{
+		{name: "write", text: strings.Repeat("x", 8192)},
+		{name: "flush", text: "ok"},
+		{name: "already terminated", text: "ok\n"},
+		{name: "final newline", text: "ok", writesBeforeFailure: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeErr := errors.New("first output error")
+			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
+			sink, finish := headlessSink(stdout, io.Discard)
+			sink(agent.Event{Kind: agent.EventTextDelta, Text: tc.text})
+			if err := finish(); !errors.Is(err, writeErr) {
+				t.Fatalf("finish() = %v, want %v", err, writeErr)
+			}
+
+			stdout.err = errors.New("later output error")
+			sink(agent.Event{Kind: agent.EventTextDelta, Text: "more"})
+			if err := finish(); !errors.Is(err, writeErr) {
+				t.Fatalf("finish() after more output = %v, want the first error %v", err, writeErr)
+			}
+		})
 	}
 }
 

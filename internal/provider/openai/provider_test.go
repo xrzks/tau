@@ -83,6 +83,16 @@ func finishFrame(t *testing.T, reason string) string {
 
 func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.Usage) {
 	t.Helper()
+	text, calls, usage, err := collectResult(t, stream)
+	if err != io.EOF {
+		t.Fatalf("Recv: %v", err)
+	}
+	return text, calls, usage
+}
+
+// collectResult preserves both emitted chunks and the terminal error.
+func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.Usage, error) {
+	t.Helper()
 	defer stream.Close()
 
 	var (
@@ -92,11 +102,8 @@ func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.
 	)
 	for {
 		chunk, err := stream.Recv()
-		if err == io.EOF {
-			break
-		}
 		if err != nil {
-			t.Fatalf("Recv: %v", err)
+			return text.String(), calls, usage, err
 		}
 		text.WriteString(chunk.Text)
 		if chunk.Call != nil {
@@ -106,8 +113,6 @@ func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.
 			usage = chunk.Usage
 		}
 	}
-
-	return text.String(), calls, usage
 }
 
 func start(t *testing.T, c *Client) core.Stream {
@@ -178,19 +183,28 @@ func TestSSEInterleavedParallelCalls(t *testing.T) {
 	}
 }
 
-func TestSSETruncatedArgumentsAndLength(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, callFrame(t, 0, "c0", "edit", `{"path":`))
-		writeSSE(t, w, finishFrame(t, "length"))
-		writeSSE(t, w, "[DONE]")
-	})
-
-	_, calls, _ := collect(t, start(t, c))
-	if len(calls) != 1 {
-		t.Fatalf("calls = %d, want 1", len(calls))
-	}
-	if string(calls[0].Args) != `{"path":` {
-		t.Fatalf("args = %q, want truncated bytes unchanged", calls[0].Args)
+func TestSSEUnsuccessfulFinishReasons(t *testing.T) {
+	for _, reason := range []string{"length", "content_filter", "unknown"} {
+		for _, args := range []string{`{"path":`, `{"path":"x"}`} {
+			for _, done := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/args=%s/done=%t", reason, args, done), func(t *testing.T) {
+					c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+						writeSSE(t, w, callFrame(t, 0, "c0", "read", args))
+						writeSSE(t, w, finishFrame(t, reason))
+						if done {
+							writeSSE(t, w, "[DONE]")
+						}
+					})
+					_, calls, _, err := collectResult(t, start(t, c))
+					if err == nil || err == io.EOF {
+						t.Fatalf("error = %v, want failed completion", err)
+					}
+					if len(calls) != 0 {
+						t.Fatalf("calls = %+v, want none", calls)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -206,16 +220,62 @@ func TestSSESynthesizesMissingID(t *testing.T) {
 	}
 }
 
-func TestSSEStreamWithoutDone(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, textFrame(t, "ok"))
-		writeSSE(t, w, finishFrame(t, "stop"))
-	})
+func TestSSESuccessfulFinishWithoutDone(t *testing.T) {
+	for _, reason := range []string{"stop", "tool_calls", "function_call"} {
+		for _, args := range []string{`{"path":"x"}`, ""} {
+			t.Run(reason+"/args="+args, func(t *testing.T) {
+				c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					writeSSE(t, w, textFrame(t, "ok"))
+					writeSSE(t, w, callFrame(t, 0, "c0", "read", args))
+					writeSSE(t, w, finishFrame(t, reason))
+					writeSSE(t, w, `{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7}}`)
+				})
 
-	text, _, _ := collect(t, start(t, c))
-	if text != "ok" {
-		t.Fatalf("text = %q, want ok", text)
+				text, calls, usage := collect(t, start(t, c))
+				if text != "ok" {
+					t.Fatalf("text = %q, want ok", text)
+				}
+				wantArgs := args
+				if wantArgs == "" {
+					wantArgs = "{}"
+				}
+				if len(calls) != 1 || calls[0].ID != "c0" || calls[0].Name != "read" || string(calls[0].Args) != wantArgs {
+					t.Fatalf("calls = %+v, want read(%s)", calls, wantArgs)
+				}
+				if usage == nil || usage.In != 11 || usage.Out != 7 {
+					t.Fatalf("usage = %+v, want 11/7 after finish", usage)
+				}
+			})
+		}
 	}
+}
+
+func TestSSEDoneOnly(t *testing.T) {
+	for _, args := range []string{`{"path":"x"}`, ""} {
+		t.Run("args="+args, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeSSE(t, w, callFrame(t, 0, "c0", "read", args))
+				writeSSE(t, w, "[DONE]")
+			})
+			_, calls, _ := collect(t, start(t, c))
+			wantArgs := args
+			if wantArgs == "" {
+				wantArgs = "{}"
+			}
+			if len(calls) != 1 || string(calls[0].Args) != wantArgs {
+				t.Fatalf("calls = %+v, want arguments %s", calls, wantArgs)
+			}
+		})
+	}
+	t.Run("no chunks", func(t *testing.T) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeSSE(t, w, "[DONE]")
+		})
+		text, calls, usage := collect(t, start(t, c))
+		if text != "" || len(calls) != 0 || usage != nil {
+			t.Fatalf("text = %q, calls = %+v, usage = %+v; want empty result", text, calls, usage)
+		}
+	})
 }
 
 func TestSSEDoneWithTrailingSpace(t *testing.T) {
@@ -233,28 +293,71 @@ func TestSSEDoneWithTrailingSpace(t *testing.T) {
 	}
 }
 
-func TestSSEEOFEndsStream(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, textFrame(t, "partial"))
-	})
-
-	text, calls, _ := collect(t, start(t, c))
-	if text != "partial" {
-		t.Fatalf("text = %q, want partial", text)
-	}
-	if len(calls) != 0 {
-		t.Fatalf("calls = %d, want 0", len(calls))
+func TestSSEEOFWithoutTerminalSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		frame string
+		text  string
+	}{
+		{name: "empty body"},
+		{name: "partial text", frame: textFrame(t, "partial"), text: "partial"},
+		{name: "partial tool arguments", frame: callFrame(t, 0, "c0", "read", `{"path":`)},
+		{name: "valid tool arguments", frame: callFrame(t, 0, "c0", "read", `{"path":"x"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if tc.frame != "" {
+					writeSSE(t, w, tc.frame)
+				}
+			})
+			text, calls, usage, err := collectResult(t, start(t, c))
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("error = %v, want io.ErrUnexpectedEOF", err)
+			}
+			if text != tc.text || len(calls) != 0 || usage != nil {
+				t.Fatalf("text = %q, calls = %+v, usage = %+v; want text %q and no calls/usage", text, calls, usage, tc.text)
+			}
+		})
 	}
 }
 
-func TestSSEEmptyBodyEndsStream(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-	})
-
-	text, calls, usage := collect(t, start(t, c))
-	if text != "" || len(calls) != 0 || usage != nil {
-		t.Fatalf("text = %q, calls = %d, usage = %+v; want an empty result", text, len(calls), usage)
+func TestSSEInvalidArgumentsRejectAllCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"truncated", `{"path":`},
+		{"malformed", `{"path":oops}`},
+		{"array", `[]`},
+		{"null", `null`},
+		{"string", `"path"`},
+		{"number", `42`},
+		{"boolean", `true`},
+		{"trailing JSON", `{} {}`},
+		{"trailing garbage", `{} trailing`},
+	} {
+		for _, terminal := range []string{"[DONE]", "stop", "tool_calls", "function_call"} {
+			t.Run(tc.name+"/"+terminal, func(t *testing.T) {
+				c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					// A valid earlier call must not escape if a later call fails validation.
+					writeSSE(t, w, callFrame(t, 0, "c0", "read", `{"path":"x"}`))
+					writeSSE(t, w, callFrame(t, 1, "c1", "read", tc.args))
+					if terminal == "[DONE]" {
+						writeSSE(t, w, terminal)
+					} else {
+						writeSSE(t, w, finishFrame(t, terminal))
+					}
+				})
+				_, calls, _, err := collectResult(t, start(t, c))
+				if err == nil || err == io.EOF {
+					t.Fatalf("error = %v, want invalid arguments error", err)
+				}
+				if len(calls) != 0 {
+					t.Fatalf("calls = %+v, want none", calls)
+				}
+			})
+		}
 	}
 }
 

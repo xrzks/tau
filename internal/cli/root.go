@@ -142,11 +142,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 	sink, finish := headlessSink(stdout, stderr)
 	err := newAgent(sink).Run(ctx, prompt)
-	finish()
+	outputErr := finish()
+	if outputErr != nil {
+		fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
+	}
 	switch {
 	case errors.Is(err, context.Canceled):
 		return 130
-	case err != nil:
+	case err != nil || outputErr != nil:
 		return 1
 	default:
 		return 0
@@ -169,16 +172,26 @@ func promptGiven(fs *flag.FlagSet) bool {
 
 // headlessSink returns the event sink for headless runs plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
-// prompt. An empty answer prints nothing.
-func headlessSink(stdout, stderr io.Writer) (agent.Events, func()) {
+// prompt. An empty answer prints nothing. The finish function returns the first
+// output write or flush error.
+func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 	out := bufio.NewWriter(stdout)
 	wrote, newline := false, true
+	var outputErr error
+	write := func(text string) {
+		if outputErr != nil {
+			return
+		}
+		_, outputErr = out.WriteString(text)
+		if outputErr == nil {
+			outputErr = out.Flush()
+		}
+	}
 
 	sink := func(e agent.Event) {
 		switch e.Kind {
 		case agent.EventTextDelta:
-			_, _ = out.WriteString(e.Text)
-			_ = out.Flush()
+			write(e.Text)
 
 			if e.Text != "" {
 				wrote, newline = true, strings.HasSuffix(e.Text, "\n")
@@ -207,11 +220,11 @@ func headlessSink(stdout, stderr io.Writer) (agent.Events, func()) {
 		}
 	}
 
-	finish := func() {
+	finish := func() error {
 		if wrote && !newline {
-			_, _ = out.WriteString("\n")
-			_ = out.Flush()
+			write("\n")
 		}
+		return outputErr
 	}
 
 	return sink, finish

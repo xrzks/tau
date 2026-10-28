@@ -1,11 +1,16 @@
 package tui
 
 import (
+	"context"
 	"io/fs"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // mention is the @token the cursor sits in: a path being typed at the prompt.
@@ -46,7 +51,10 @@ func (m *model) mention() (mention, bool) {
 
 // fileCompletions is the menu's contents inside an @mention.
 func (m *model) fileCompletions(query string) []completion {
-	matches := matchFiles(query, m.projectFiles())
+	if !m.filesLoaded || m.filesLoading {
+		return nil
+	}
+	matches := matchFiles(query, m.files)
 	out := make([]completion, len(matches))
 	for i, path := range matches {
 		out[i] = completion{name: path, kind: completionFile}
@@ -55,40 +63,123 @@ func (m *model) fileCompletions(query string) []completion {
 	return out
 }
 
-// projectFiles is the working directory's file list, walked once per mention.
-func (m *model) projectFiles() []string {
-	if m.filesLoaded {
-		return m.files
-	}
-	m.filesLoaded = true
-	m.files = listFiles(".")
-
-	return m.files
+// filesListedMsg is applied only if it belongs to the current picker request.
+// A closed or reopened picker must not receive an older scan's results.
+type filesListedMsg struct {
+	request uint64
+	files   []string
 }
 
-// refreshFileList drops the cached walk when a bare @ opens the picker, so a
-// file the run just wrote shows up. Typing inside the mention keeps the list
-// it was opened with.
-func (m *model) refreshFileList() {
-	if mt, ok := m.mention(); ok && mt.query == "" {
-		m.filesLoaded = false
+// refreshFileList schedules discovery when entering a mention or editing it
+// back to a bare @. Query edits reuse the in-flight request or loaded snapshot.
+// No filesystem work happens here or while rendering the menu.
+func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
+	mt, ok := m.mention()
+	if !ok || m.busy || m.quitting {
+		m.cancelFileList()
+		return nil
+	}
+	refresh := !wasMention || (m.input.Value() != previousValue && mt.query == "")
+	if !refresh && (m.filesLoaded || m.filesLoading) {
+		return nil
+	}
+
+	m.cancelFileList()
+	m.filesRequest++
+	m.filesLoaded, m.filesLoading = false, true
+	m.files = nil
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.filesCancel = cancel
+	request := m.filesRequest
+	return func() tea.Msg {
+		defer cancel()
+		return filesListedMsg{request: request, files: listFiles(ctx, ".")}
 	}
 }
 
-// listFiles walks root and returns the regular files under it as slash paths.
-// Hidden directories and node_modules are skipped: they are mostly noise, and
-// .git is large enough to make the walk noticeable.
-func listFiles(root string) []string {
+func (m *model) cancelFileList() {
+	if m.filesCancel != nil {
+		m.filesCancel()
+		m.filesCancel = nil
+	}
+	if m.filesLoading {
+		m.filesRequest++
+		m.filesLoading = false
+	}
+}
+
+func (m *model) filePickerLoading() bool {
+	_, ok := m.mention()
+	return ok && !m.busy && m.filesLoading
+}
+
+// listFiles returns existing regular files as sorted, working-directory-relative
+// slash paths. Git supplies tracked and untracked paths with standard ignore
+// rules; a failed/unavailable Git command falls back to a filesystem walk.
+func listFiles(ctx context.Context, root string) []string {
+	// Prune noisy untracked trees inside Git too, rather than enumerating
+	// them only to discard their paths below. Tracked paths are filtered below.
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files",
+		"--cached", "--others", "--exclude-standard",
+		"--exclude=.*/", "--exclude=node_modules/", "-z", "--", ".")
+	if data, err := cmd.Output(); err == nil {
+		var out []string
+		seen := make(map[string]bool)
+		for path := range strings.SplitSeq(string(data), "\x00") {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if path == "" || seen[path] || excludedFilePath(path) {
+				continue
+			}
+			// The index may contain deleted files, symlinks or submodules.
+			info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			seen[path] = true
+			out = append(out, path)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return walkFiles(ctx, root)
+}
+
+func excludedFileDir(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules"
+}
+
+func excludedFilePath(path string) bool {
+	for {
+		dir, rest, ok := strings.Cut(path, "/")
+		if !ok {
+			return false // Hidden files, unlike hidden directories, remain visible.
+		}
+		if excludedFileDir(dir) {
+			return true
+		}
+		path = rest
+	}
+}
+
+// walkFiles is the non-Git fallback. Hidden directories and node_modules are
+// still pruned; ignore rules are left to Git rather than approximated here.
+func walkFiles(ctx context.Context, root string) []string {
+	root = filepath.Clean(root)
 	var out []string
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if path == root {
-				return nil
-			}
-			if name := d.Name(); strings.HasPrefix(name, ".") || name == "node_modules" {
+			if path != root && excludedFileDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -97,15 +188,15 @@ func listFiles(root string) []string {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
+		if err == nil {
+			out = append(out, filepath.ToSlash(rel))
 		}
-		out = append(out, filepath.ToSlash(rel))
-
 		return nil
 	})
+	if ctx.Err() != nil {
+		return nil
+	}
 	sort.Strings(out)
-
 	return out
 }
 

@@ -21,9 +21,11 @@ type block struct {
 	text   string
 	name   string
 	failed bool
+
+	rendered blockCache
 }
 
-// lines is the styled and wrapped form of b at width, rebuilt every frame.
+// lines is the uncached styled and wrapped form of b at width.
 func (b block) lines(width int) []string {
 	// Assistant replies are Markdown. Their renderer measures and wraps the
 	// styled spans itself, so they skip the plain-text wrap below.

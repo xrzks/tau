@@ -10,15 +10,31 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
+// Bound model-controlled buffers independently of the stream's idle timeout.
+// Line bytes include the line ending; event bytes include joined data newlines.
+const (
+	maxSSELineBytes       = 1 << 20
+	maxSSEEventBytes      = 4 << 20
+	maxToolArgumentBytes  = 8 << 20
+	maxTotalArgumentBytes = 32 << 20
+	maxStreamToolCalls    = 128
+)
+
+var errSSELineLimit = fmt.Errorf("SSE line exceeds the %d byte limit", maxSSELineBytes)
+
 type sseStream struct {
 	body   io.ReadCloser
 	reader *bufio.Reader
 
-	calls   map[int]*callAccum
-	order   []int
-	usage   *core.Usage
-	pending []core.Chunk
-	done    bool
+	calls         map[int]*callAccum
+	argumentBytes int
+	order         []int
+	usage         *core.Usage
+	pending       []core.Chunk
+	finishReason  string
+	readErr       error
+	err           error
+	done          bool
 }
 
 type callAccum struct {
@@ -35,8 +51,8 @@ func newSSEStream(body io.ReadCloser) *sseStream {
 	}
 }
 
-// Recv implements core.Stream. A stream ends at [DONE] or at EOF; both emit
-// the assembled calls and usage exactly once.
+// Recv implements core.Stream. Completion requires [DONE] or a successful
+// finish reason followed by EOF. Calls are validated before any are emitted.
 func (s *sseStream) Recv() (core.Chunk, error) {
 	for {
 		if len(s.pending) > 0 {
@@ -45,26 +61,39 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 
 			return chunk, nil
 		}
+		if s.err != nil {
+			return core.Chunk{}, s.err
+		}
 		if s.done {
 			return core.Chunk{}, io.EOF
 		}
 
 		frame, err := s.nextData()
 		if err == io.EOF {
-			s.pending = s.finalize()
+			if s.finishReason == "" {
+				s.err = fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)
+			} else {
+				s.pending, s.err = s.finalize()
+			}
 			continue
 		}
 		if err != nil {
-			return core.Chunk{}, fmt.Errorf("provider: read stream: %w", err)
+			s.err = fmt.Errorf("provider: read stream: %w", err)
+			continue
 		}
 		if strings.TrimSpace(frame) == "[DONE]" {
-			s.pending = s.finalize()
+			if s.readErr != nil && s.readErr != io.EOF {
+				s.err = fmt.Errorf("provider: read stream: %w", s.readErr)
+			} else {
+				s.pending, s.err = s.finalize()
+			}
 			continue
 		}
 
 		text, err := s.handleFrame([]byte(frame))
 		if err != nil {
-			return core.Chunk{}, err
+			s.err = err
+			continue
 		}
 		if text != "" {
 			return core.Chunk{Text: text}, nil
@@ -74,31 +103,73 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 
 // nextData returns one SSE data payload. Comments and blank lines are skipped.
 func (s *sseStream) nextData() (string, error) {
-	var data []string
+	if s.readErr != nil {
+		return "", s.readErr
+	}
+	var data strings.Builder
+	hasData := false
 	for {
-		line, err := s.reader.ReadString('\n')
+		line, err := s.readLine()
+		if err == errSSELineLimit {
+			s.readErr = err
+			return "", err
+		}
+		// A read may return both data and an error. Deliver the data first,
+		// but retain the error so a failed read cannot later look like clean EOF.
+		if err != nil {
+			s.readErr = err
+		}
 		if line != "" {
 			line = strings.TrimSuffix(line, "\n")
 			line = strings.TrimSuffix(line, "\r")
 			switch {
 			case line == "":
-				if len(data) > 0 {
-					return strings.Join(data, "\n"), nil
+				if hasData {
+					return data.String(), nil
 				}
 			case strings.HasPrefix(line, ":"):
 				// comment / keep-alive
 			case strings.HasPrefix(line, "data:"):
 				v := strings.TrimPrefix(line, "data:")
 				v = strings.TrimPrefix(v, " ")
-				data = append(data, v)
+				separator := 0
+				if hasData {
+					separator = 1
+				}
+				if len(v)+separator > maxSSEEventBytes-data.Len() {
+					s.readErr = fmt.Errorf("SSE event exceeds the %d byte limit", maxSSEEventBytes)
+					return "", s.readErr
+				}
+				if hasData {
+					data.WriteByte('\n')
+				}
+				data.WriteString(v)
+				hasData = true
 			}
 		}
 		if err != nil {
-			if len(data) > 0 {
-				return strings.Join(data, "\n"), nil
+			if hasData {
+				return data.String(), nil
 			}
 
 			return "", err
+		}
+	}
+}
+
+// readLine uses bounded fragments rather than ReadString, which can allocate
+// indefinitely while a peer sends bytes without a newline. Discard an oversized
+// line entirely so it cannot be mistaken for a valid final event.
+func (s *sseStream) readLine() (string, error) {
+	var line strings.Builder
+	for {
+		fragment, err := s.reader.ReadSlice('\n')
+		if len(fragment) > maxSSELineBytes-line.Len() {
+			return "", errSSELineLimit
+		}
+		line.Write(fragment)
+		if err != bufio.ErrBufferFull {
+			return line.String(), err
 		}
 	}
 }
@@ -117,6 +188,7 @@ type sseFrame struct {
 				} `json:"function"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens        int `json:"prompt_tokens"`
@@ -151,10 +223,21 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 
 	var text strings.Builder
 	for _, choice := range f.Choices {
+		if choice.FinishReason != "" {
+			switch choice.FinishReason {
+			case "stop", "tool_calls", "function_call":
+				s.finishReason = choice.FinishReason
+			default:
+				return "", fmt.Errorf("provider: incomplete response (finish_reason: %s)", choice.FinishReason)
+			}
+		}
 		text.WriteString(choice.Delta.Content)
 		for _, tc := range choice.Delta.ToolCalls {
 			acc := s.calls[tc.Index]
 			if acc == nil {
+				if len(s.calls) >= maxStreamToolCalls {
+					return "", fmt.Errorf("provider: stream exceeds the %d tool call limit", maxStreamToolCalls)
+				}
 				acc = &callAccum{}
 				s.calls[tc.Index] = acc
 				s.order = append(s.order, tc.Index)
@@ -165,7 +248,15 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 			if tc.Function.Name != "" {
 				acc.name = tc.Function.Name
 			}
+			n := len(tc.Function.Arguments)
+			if n > maxToolArgumentBytes-acc.args.Len() {
+				return "", fmt.Errorf("provider: arguments for tool call index %d exceed the %d byte limit", tc.Index, maxToolArgumentBytes)
+			}
+			if n > maxTotalArgumentBytes-s.argumentBytes {
+				return "", fmt.Errorf("provider: total tool arguments exceed the %d byte limit", maxTotalArgumentBytes)
+			}
 			acc.args.WriteString(tc.Function.Arguments)
+			s.argumentBytes += n
 		}
 	}
 
@@ -180,11 +271,9 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 	return text.String(), nil
 }
 
-// finalize assembles the calls and usage seen so far. It runs once, at [DONE]
-// or at EOF.
-func (s *sseStream) finalize() []core.Chunk {
-	s.done = true
-
+// finalize validates and assembles all calls before publishing any of them.
+// It runs at [DONE] or at EOF after a successful finish reason.
+func (s *sseStream) finalize() ([]core.Chunk, error) {
 	chunks := make([]core.Chunk, 0, len(s.order)+1)
 	for _, index := range s.order {
 		acc := s.calls[index]
@@ -195,6 +284,9 @@ func (s *sseStream) finalize() []core.Chunk {
 		args := acc.args.String()
 		if args == "" {
 			args = "{}"
+		}
+		if !json.Valid([]byte(args)) || strings.TrimSpace(args)[0] != '{' {
+			return nil, fmt.Errorf("provider: invalid arguments for tool call %q (%s): expected a JSON object", id, acc.name)
 		}
 		chunks = append(chunks, core.Chunk{
 			Call: &core.CallPart{
@@ -209,7 +301,9 @@ func (s *sseStream) finalize() []core.Chunk {
 		chunks = append(chunks, core.Chunk{Usage: s.usage})
 	}
 
-	return chunks
+	s.done = true
+
+	return chunks, nil
 }
 
 // Close implements core.Stream. It is safe to call more than once.

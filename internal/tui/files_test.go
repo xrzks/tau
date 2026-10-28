@@ -11,8 +11,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// withFiles gives the model a fixed project file list instead of walking the
-// package directory.
+// withFiles gives the model a fixed project file list instead of discovering
+// paths in the package directory.
 func withFiles(m *model, files ...string) {
 	m.files = files
 	m.filesLoaded = true
@@ -190,7 +190,7 @@ func TestListFilesSkipsHiddenDirectories(t *testing.T) {
 		}
 	}
 
-	got := listFiles(root)
+	got := listFiles(context.Background(), root)
 	want := []string{"README.md", "b.go", "dir/a.txt"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("listFiles = %q, want %q", got, want)
