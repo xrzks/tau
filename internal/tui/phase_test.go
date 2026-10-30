@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/core"
 )
@@ -14,8 +16,8 @@ func TestRunPhaseLifecycle(t *testing.T) {
 	if m.runPhase != runIdle || m.busy() {
 		t.Fatal("new model is not idle")
 	}
-	if cmd := m.startRun("question"); cmd == nil || m.runPhase != runStreaming || !m.busy() {
-		t.Fatal("starting a run did not enter the streaming phase")
+	if cmd := m.startRun("question"); cmd == nil || m.runPhase != runThinking || !m.busy() {
+		t.Fatal("starting a run did not enter the thinking phase")
 	}
 	t.Cleanup(m.cancelRun)
 
@@ -25,7 +27,7 @@ func TestRunPhaseLifecycle(t *testing.T) {
 		phase runPhase
 	}{
 		{"tool start", agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "read"}}, runTool},
-		{"tool end", agent.Event{Kind: agent.EventCallEnd}, runStreaming},
+		{"tool end", agent.Event{Kind: agent.EventCallEnd}, runThinking},
 		{"next tool", agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "bash"}}, runTool},
 		{"text", agent.Event{Kind: agent.EventTextDelta, Text: "answer"}, runStreaming},
 	} {
@@ -35,7 +37,7 @@ func TestRunPhaseLifecycle(t *testing.T) {
 				t.Fatalf("phase = %v, busy = %v, want phase %v and busy", m.runPhase, m.busy(), step.phase)
 			}
 			m.Update(tea.PasteMsg{Content: "ignored"})
-			if m.input.Value() != "" {
+			if m.composer.input.Value() != "" {
 				t.Fatal("active phase allowed prompt editing")
 			}
 			if _, cmd := m.Update(spinnerTickMsg{}); cmd == nil {
@@ -52,13 +54,13 @@ func TestRunPhaseLifecycle(t *testing.T) {
 		t.Fatal("idle phase rearmed the spinner")
 	}
 	m.Update(tea.PasteMsg{Content: "next question"})
-	if m.input.Value() != "next question" {
+	if m.composer.input.Value() != "next question" {
 		t.Fatal("idle phase did not allow prompt editing")
 	}
 }
 
 func TestInterruptKeepsRunPhaseUntilCompletion(t *testing.T) {
-	for _, phase := range []runPhase{runStreaming, runTool} {
+	for _, phase := range []runPhase{runThinking, runStreaming, runTool} {
 		m := newModel(context.Background(), "test")
 		ctx, cancel := context.WithCancel(context.Background())
 		m.runPhase = phase
@@ -76,20 +78,40 @@ func TestInterruptKeepsRunPhaseUntilCompletion(t *testing.T) {
 	}
 }
 
+func TestIndicatorNamesPhase(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.transcript.add(block{kind: blockToolCall, name: "read", text: "file.go"})
+
+	for _, tc := range []struct {
+		phase runPhase
+		want  string
+	}{
+		{runThinking, "Thinking"},
+		{runStreaming, "Working"},
+		{runTool, "Working · read"},
+	} {
+		m.runPhase = tc.phase
+		got := ansi.Strip(m.indicatorLine())
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("phase %v indicator = %q, want %q", tc.phase, got, tc.want)
+		}
+	}
+}
+
 func TestCancelFileListPhases(t *testing.T) {
 	for _, phase := range []filePhase{filesUnloaded, filesLoading, filesLoaded} {
 		ctx, cancel := context.WithCancel(context.Background())
-		m := model{filesPhase: phase, filesRequest: 10, filesCancel: cancel}
-		m.cancelFileList()
+		m := model{composer: composer{filesPhase: phase, filesRequest: 10, filesCancel: cancel}}
+		m.composer.cancelFiles()
 		wantPhase, wantRequest := phase, uint64(10)
 		if phase == filesLoading {
 			wantPhase, wantRequest = filesUnloaded, 11
 		}
-		if ctx.Err() != context.Canceled || m.filesCancel != nil || m.filesPhase != wantPhase || m.filesRequest != wantRequest {
-			t.Fatalf("cancel phase %v: phase=%v request=%d canceled=%v", phase, m.filesPhase, m.filesRequest, ctx.Err())
+		if ctx.Err() != context.Canceled || m.composer.filesCancel != nil || m.composer.filesPhase != wantPhase || m.composer.filesRequest != wantRequest {
+			t.Fatalf("cancel phase %v: phase=%v request=%d canceled=%v", phase, m.composer.filesPhase, m.composer.filesRequest, ctx.Err())
 		}
-		m.cancelFileList()
-		if m.filesPhase != wantPhase || m.filesRequest != wantRequest {
+		m.composer.cancelFiles()
+		if m.composer.filesPhase != wantPhase || m.composer.filesRequest != wantRequest {
 			t.Fatal("repeated cancellation changed phase or request identity")
 		}
 	}
@@ -97,25 +119,25 @@ func TestCancelFileListPhases(t *testing.T) {
 
 func TestEmptyFileListIsLoaded(t *testing.T) {
 	m := newModel(context.Background(), "test")
-	if m.filesPhase != filesUnloaded {
+	if m.composer.filesPhase != filesUnloaded {
 		t.Fatal("new model has a file snapshot")
 	}
-	m.input.SetValue("@a")
-	if cmd := m.refreshFileList("", false); cmd == nil || m.filesPhase != filesLoading {
+	m.composer.input.SetValue("@a")
+	if cmd := m.refreshFileList("", false); cmd == nil || m.composer.filesPhase != filesLoading {
 		t.Fatal("mention did not start discovery")
 	}
-	t.Cleanup(m.filesCancel)
-	request := m.filesRequest
+	t.Cleanup(m.composer.filesCancel)
+	request := m.composer.filesRequest
 	m.Update(filesListedMsg{request: request})
-	if m.filesPhase != filesLoaded || m.filesCancel != nil || m.filePickerLoading() {
+	if m.composer.filesPhase != filesLoaded || m.composer.filesCancel != nil || m.composer.filesLoading() {
 		t.Fatal("empty result did not finish discovery")
 	}
-	m.input.InsertString("b")
-	if cmd := m.refreshFileList("@a", true); cmd != nil || m.filesRequest != request || m.filesPhase != filesLoaded {
+	m.composer.input.InsertString("b")
+	if cmd := m.refreshFileList("@a", true); cmd != nil || m.composer.filesRequest != request || m.composer.filesPhase != filesLoaded {
 		t.Fatal("query edit discarded an empty loaded snapshot")
 	}
 	m.Update(filesListedMsg{request: request, files: []string{"duplicate.go"}})
-	if len(m.files) != 0 {
+	if len(m.composer.files) != 0 {
 		t.Fatal("loaded phase accepted a duplicate result")
 	}
 }

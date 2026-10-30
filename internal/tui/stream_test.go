@@ -26,21 +26,21 @@ func sendText(m *model, text string) tea.Cmd {
 func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.addBlock(block{kind: blockAssistantText, text: "earlier"})
+	m.transcript.add(block{kind: blockAssistantText, text: "earlier"})
 	m.View()
 
-	if cmd := sendText(m, ""); cmd != nil || m.textFlushArmed {
+	if cmd := sendText(m, ""); cmd != nil || m.transcript.flushArmed {
 		t.Fatal("empty delta armed a timer")
 	}
 	cmd := sendText(m, "\n\n**hel")
-	if cmd == nil || !m.textFlushArmed {
+	if cmd == nil || !m.transcript.flushArmed {
 		t.Fatal("first delta did not arm a flush")
 	}
 	if next := sendText(m, "lo**"); next != nil {
 		t.Fatal("second delta armed another timer")
 	}
 	m.View()
-	if transcriptRebuilt(m) || m.blocks[0].text != "earlier" {
+	if transcriptRebuilt(m) || m.transcript.blocks[0].text != "earlier" {
 		t.Fatal("unflushed text invalidated the rendered transcript")
 	}
 	if m.runPhase != runStreaming {
@@ -52,10 +52,10 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 		t.Fatalf("timer returned %T, want textFlushMsg", msg)
 	}
 	m.Update(msg)
-	if got := m.blocks[0].text; got != "earlier\n\n**hello**" {
+	if got := m.transcript.blocks[0].text; got != "earlier\n\n**hello**" {
 		t.Fatalf("flushed text = %q", got)
 	}
-	if m.pendingText.Len() != 0 || m.textFlushArmed {
+	if m.transcript.pending.Len() != 0 || m.transcript.flushArmed {
 		t.Fatal("flush left pending text or an armed timer")
 	}
 	if !transcriptRebuilt(m) {
@@ -80,14 +80,14 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 			m := newModel(context.Background(), "test")
 			sendText(m, "before")
 			m.Update(eventMsg{event: event})
-			if m.pendingText.Len() != 0 || len(m.blocks) == 0 || m.blocks[0].text != "before" {
-				t.Fatalf("boundary did not flush preceding text: blocks=%+v", m.blocks)
+			if m.transcript.pending.Len() != 0 || len(m.transcript.blocks) == 0 || m.transcript.blocks[0].text != "before" {
+				t.Fatalf("boundary did not flush preceding text: blocks=%+v", m.transcript.blocks)
 			}
-			if event.Kind == agent.EventCallStart && (len(m.blocks) != 2 || m.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
-				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.blocks, m.runPhase)
+			if event.Kind == agent.EventCallStart && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
+				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.transcript.blocks, m.runPhase)
 			}
-			if event.Kind == agent.EventError && (len(m.blocks) != 2 || m.blocks[1].kind != blockNotice) {
-				t.Fatalf("error event lost its ordering: blocks=%+v", m.blocks)
+			if event.Kind == agent.EventError && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
+				t.Fatalf("error event lost its ordering: blocks=%+v", m.transcript.blocks)
 			}
 		})
 	}
@@ -102,8 +102,8 @@ func TestStreamKeepsTextOnEitherSideOfToolSeparate(t *testing.T) {
 		t.Fatal("early flush armed a second timer while the first was outstanding")
 	}
 	m.Update(textFlushMsg{})
-	if len(m.blocks) != 3 || m.blocks[0].text != "before" || m.blocks[1].kind != blockToolCall || m.blocks[2].text != "after" {
-		t.Fatalf("blocks = %+v, want text, tool, text", m.blocks)
+	if len(m.transcript.blocks) != 3 || m.transcript.blocks[0].text != "before" || m.transcript.blocks[1].kind != blockToolCall || m.transcript.blocks[2].text != "after" {
+		t.Fatalf("blocks = %+v, want text, tool, text", m.transcript.blocks)
 	}
 }
 
@@ -119,27 +119,27 @@ func TestStreamCompletionFlushesFinalBatch(t *testing.T) {
 			sendText(m, "final ")
 			sendText(m, "text")
 			m.Update(runDoneMsg{err: err})
-			if m.runPhase != runIdle || m.pendingText.Len() != 0 {
+			if m.runPhase != runIdle || m.transcript.pending.Len() != 0 {
 				t.Fatal("completion left the stream active or text pending")
 			}
-			if len(m.blocks) == 0 || m.blocks[0].text != "final text" {
-				t.Fatalf("completion lost final text: %+v", m.blocks)
+			if len(m.transcript.blocks) == 0 || m.transcript.blocks[0].text != "final text" {
+				t.Fatalf("completion lost final text: %+v", m.transcript.blocks)
 			}
-			if errors.Is(err, context.Canceled) && (len(m.blocks) != 2 || m.blocks[1].kind != blockNotice) {
+			if errors.Is(err, context.Canceled) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
 				t.Fatal("cancellation notice did not follow the final text")
 			}
 			// A timer from the completed run may arrive while the next run
 			// is active. It must release that run's text without duplication.
-			m.addBlock(block{kind: blockUserText, text: "next question"})
+			m.transcript.add(block{kind: blockUserText, text: "next question"})
 			if sendText(m, "next answer") != nil {
 				t.Fatal("completion forgot an outstanding timer")
 			}
 			m.Update(textFlushMsg{})
-			if got := m.blocks[len(m.blocks)-1].text; got != "next answer" {
+			if got := m.transcript.blocks[len(m.transcript.blocks)-1].text; got != "next answer" {
 				t.Fatalf("late timer flushed %q, want next answer", got)
 			}
 			m.Update(textFlushMsg{})
-			if got := m.blocks[len(m.blocks)-1].text; got != "next answer" {
+			if got := m.transcript.blocks[len(m.transcript.blocks)-1].text; got != "next answer" {
 				t.Fatalf("empty flush duplicated text: %q", got)
 			}
 		})
@@ -150,8 +150,8 @@ func TestStreamQuitFlushesPendingText(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	sendText(m, "pending")
 	m.quit()
-	if m.pendingText.Len() != 0 || len(m.blocks) != 1 || m.blocks[0].text != "pending" {
-		t.Fatalf("quit discarded pending text: %+v", m.blocks)
+	if m.transcript.pending.Len() != 0 || len(m.transcript.blocks) != 1 || m.transcript.blocks[0].text != "pending" {
+		t.Fatalf("quit discarded pending text: %+v", m.transcript.blocks)
 	}
 }
 
@@ -162,7 +162,7 @@ func TestStreamKeepsLargeIndividualReply(t *testing.T) {
 		sendText(m, chunk)
 	}
 	m.Update(runDoneMsg{})
-	if len(m.blocks) != 1 || m.blocks[0].text != strings.Repeat(chunk, 256) {
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].text != strings.Repeat(chunk, 256) {
 		t.Fatal("large reply was split, truncated, or reordered")
 	}
 }

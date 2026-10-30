@@ -1,38 +1,8 @@
 #!/usr/bin/env bash
-# taububble - run tau in a rootless Podman container (macOS + Linux).
-#
-# Limits the agent to:
-#   - the current directory (read-write)
-#   - tau's state dir (debug logs, session transcripts) and git config
-#   - outbound network only (no ports published): the model endpoint plus
-#     whatever your build tooling fetches
-#   - user-level agent skills (~/.agents/skills, read-only)
-# Not visible: the rest of $HOME, host binaries, secrets in env (except a short
-# allowlist below). Workdir .env files read as empty; Git metadata is read-only,
-# so hooks and config cannot be planted or edited from inside. Root fs is
-# read-only, all capabilities dropped, no SSH agent.
-# tau itself is compiled on the host for the container's platform and mounted
-# read-only, so editing the sources is a recompile, not an image rebuild.
-#
-# Knobs:
-#   --build               rebuild the image (localhost/taububble:latest), then
-#                         launch; needed after editing the Containerfile or
-#                         changing the Go version
-#   --tmp [DIR]           run tau from a scratch dir (default
-#                         $TMPDIR/taububble-scratch) instead of the host
-#                         launch dir; the host launch dir is not mounted.
-#                         Override the path with --tmp=DIR or
-#                         TAUBUBBLE_TMP_DIR=DIR.
-#   TAUBUBBLE_ARGS="..."  raw podman run args, e.g. "--network=none"
-#   TAUBUBBLE_ENV="..."   extra env vars to forward
-#   TAUBUBBLE_GO_VERSION  Go toolchain for the image (default: go.mod)
-#   TAUBUBBLE_GOARCH      container architecture for the tau build (default:
-#                         the host's, which matches the Podman machine)
-#   TAUBUBBLE_DRYRUN=1    print the podman command instead of running it
+# The boundary this sets up is documented in README.md, "Container boundary".
 set -euo pipefail
 
-# Resolve symlinks first: the repo is found from this file's path, so reaching
-# it through a $PATH link would otherwise point SRC_DIR at the link's directory.
+# Resolve symlinks: SRC_DIR must be the repo, not the $PATH link's directory.
 SELF="${BASH_SOURCE[0]}"
 while [ -L "$SELF" ]; do
 	DIR="$(cd -P "$(dirname "$SELF")" && pwd -P)"
@@ -42,15 +12,9 @@ done
 HERE="$(cd -P "$(dirname "$SELF")" && pwd -P)"
 SRC_DIR="$HERE"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tau"
-# --tmp [DIR]: launch from a scratch dir instead of the host launch dir.
-# The agent works out of the scratch dir; the host launch dir is not
-# mounted, so this is useful for clean experiments without exposing the
-# real project. Default path: ${TMPDIR:-/tmp}/taububble-scratch.
 SCRATCH_DIR=""
-# --build: rebuild the image before launching.
 BUILD=""
-# Consume taububble's own flags up front so the rest of $@ is passed to tau.
-# Loop so flags can stack in any order.
+# taububble's own flags first; the rest of $@ is passed to tau.
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--tmp)
@@ -66,6 +30,7 @@ while [ $# -gt 0 ]; do
 		*) break ;;
 	esac
 done
+
 [ -n "${TAUBUBBLE_TMP_DIR:-}" ] && SCRATCH_DIR="$TAUBUBBLE_TMP_DIR"
 if [ -n "$SCRATCH_DIR" ]; then
 	mkdir -p "$SCRATCH_DIR"
@@ -75,33 +40,28 @@ fi
 WORK_DIR="$(pwd -P)"
 HOME_DIR="$(cd "$HOME" && pwd -P)"
 
-case "$HOME_DIR/" in "$WORK_DIR"/*) echo "taububble: workdir contains \$HOME, cd into a project" >&2; exit 1 ;; esac
+# pwd -P can report the root as "//"; normalize it so the check below covers it.
+WORK_DIR="${WORK_DIR%/}"
+WORK_DIR="${WORK_DIR:-/}"
+# Strip the trailing slash so a workdir of "/" yields the pattern "/*" rather
+# than "//*", which would never match and would let the root through.
+WORK_PREFIX="${WORK_DIR%/}"
 
-# If launched from a tmux window, rename it so the running session is easy to
-# spot. Runs on the host (this script exec's podman right after) and is a
-# no-op when tmux isn't installed or $TMUX isn't set.
+case "$HOME_DIR/" in "$WORK_PREFIX"/*) echo "taububble: workdir contains \$HOME, cd into a project" >&2; exit 1 ;; esac
+
+# Rename the tmux window so the running session is easy to spot.
 if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
 	tmux rename-window "τ" || true
 fi
 
-# The image is built only by --build. It holds the tools, not tau, so it only
-# needs rebuilding when the Containerfile or the Go version changes; Podman
-# caches the layers either way. The Go version comes from go.mod so the image
-# and the tree agree; TAUBUBBLE_GO_VERSION overrides it.
 GO_VERSION="${TAUBUBBLE_GO_VERSION:-$(awk '$1 == "go" { print $2; exit }' "$SRC_DIR/go.mod")}"
 GO_VERSION="${GO_VERSION:-1.27.2}"
 IMAGE="localhost/taububble:latest"
 
-# tau is built here, not in the image: linux/GOARCH for the container, with the
-# host's architecture, which is the one the Podman machine runs. CGO is off, so
-# the binary is static and the image's libc does not matter.
+# tau is built here, not in the image, for linux/$ARCH with CGO off.
 BIN_DIR="$SRC_DIR/.taububble"
 BIN="$BIN_DIR/tau-linux"
-# The image is built only by --build, and this stamp records that it happened.
-# Trusting the stamp instead of asking Podman on every launch saves a second
-# CLI round trip, which on macOS also means a second wait on the VM. A missing
-# stamp falls back to one authoritative query, so a fresh clone or a wiped
-# Podman store still works; only a build (or that fallback) writes it.
+# Records that --build ran, so later launches need not query Podman.
 STAMP="$BIN_DIR/image-built"
 ARCH="${TAUBUBBLE_GOARCH:-}"
 if [ -z "$ARCH" ]; then
@@ -111,9 +71,7 @@ if [ -z "$ARCH" ]; then
 		*) echo "taububble: unsupported architecture $(uname -m), set TAUBUBBLE_GOARCH" >&2; exit 1 ;;
 	esac
 fi
-# Rebuild only when the binary is missing or older than a file in the tree, so
-# a source edit costs a recompile instead of a --build. Any file counts: the
-# system prompt and pricing calendar are embedded, not just the Go sources.
+# Any file counts as a source: the prompt and pricing calendar are embedded.
 if [ -z "${TAUBUBBLE_DRYRUN:-}" ]; then
 	mkdir -p "$BIN_DIR"
 	STALE=""
@@ -140,8 +98,7 @@ if [ -z "${TAUBUBBLE_DRYRUN:-}" ]; then
 			-t "$IMAGE" -f "$SRC_DIR/Containerfile" "$SRC_DIR" >&2
 		printf '%s\n' "$IMAGE" >"$STAMP"
 	elif [ ! -e "$STAMP" ]; then
-		# No stamp: find out once whether the image is really there and
-		# remember it, so the next launch skips Podman until the next build.
+		# No stamp yet: ask Podman once and remember the answer.
 		if podman image exists "$IMAGE" 2>/dev/null; then
 			printf '%s\n' "$IMAGE" >"$STAMP"
 		else
@@ -162,9 +119,8 @@ bind() {
 	M+=(--mount "type=bind,src=$src,dst=$dst$opts")
 }
 
-# Resolve the repository before mounting: in a linked worktree .git is a file,
-# and a nested launch directory has no .git at all. Keep the per-worktree and
-# common directories separate (index vs. shared objects, refs, hooks, config).
+# Resolve the repository first: a worktree's .git is a file, a nested launch has
+# none. Keep the per-worktree and common directories apart.
 REPO_GIT_DIR=""
 REPO_COMMON_DIR=""
 REPO_TOPLEVEL=""
@@ -181,8 +137,7 @@ if command -v git >/dev/null 2>&1; then
 	fi
 fi
 
-# .env files in the launch directory are secrets tau has no business reading,
-# so they are masked as empty rather than left out of the mount.
+# Mask launch-dir .env files as empty instead of leaving them out of the mount.
 for f in "$WORK_DIR"/.env "$WORK_DIR"/.env.*; do
 	[ -f "$f" ] && case "$f" in *.example | *.sample | *.template) ;; *) bind /dev/null "$f" ,ro ;; esac
 done
@@ -190,17 +145,7 @@ done
 bind "$WORK_DIR" "$WORK_DIR"
 bind "$STATE_DIR" "$STATE_DIR"
 
-# Git metadata is mounted read-only, and the mount is the protection: a
-# writable hook, the pager or fsmonitor in config, or a config include is code
-# execution on the host's next Git command, and a bind mount cannot be written,
-# renamed or deleted from inside. That covers what per-file masks could not —
-# hooks/config paths that do not exist yet, custom core.hooksPath, include.path.
-# Discovery, status, log, diff and the file picker still work; staging,
-# committing and worktree edits happen on the host, so GIT_OPTIONAL_LOCKS=0
-# keeps Git from attempting the index refresh it would otherwise do.
-# $REPO_TOPLEVEL/.git is a linked worktree's pointer file, or the metadata of
-# the repository a nested launch sits in: a nested launch gets that and nothing
-# else of the ancestor, whose working files stay unmounted.
+# Git metadata goes in read-only; the mount is what makes staging impossible.
 if [ -n "$REPO_GIT_DIR" ]; then
 	[ -n "$REPO_TOPLEVEL" ] && bind "$REPO_TOPLEVEL/.git" "$REPO_TOPLEVEL/.git" ,ro
 	bind "$REPO_COMMON_DIR" "$REPO_COMMON_DIR" ,ro
@@ -209,58 +154,42 @@ if [ -n "$REPO_GIT_DIR" ]; then
 		*) bind "$REPO_GIT_DIR" "$REPO_GIT_DIR" ,ro ;;
 	esac
 elif [ -e "$WORK_DIR/.git" ]; then
-	# No usable host Git to resolve with; still refuse to expose a writable .git.
+	# No usable host Git to resolve with; still never expose a writable .git.
 	bind "$WORK_DIR/.git" "$WORK_DIR/.git" ,ro
 fi
 [ -e "$HOME_DIR/.gitconfig" ] && bind "$(cd "$(dirname "$HOME_DIR/.gitconfig")" && pwd -P)/.gitconfig" "$HOME_DIR/.gitconfig" ,ro
-# Skills are user-level instructions, not secrets: mount them read-only so tau
-# inside the container sees the same ~/.agents/skills as on the host.
 [ -d "$HOME_DIR/.agents/skills" ] && bind "$(cd "$HOME_DIR/.agents/skills" && pwd -P)" "$HOME_DIR/.agents/skills" ,ro
-# The agent itself: the host-built binary, read-only. It is the only thing the
-# container never builds, so the image has no copy to fall back on.
 bind "$BIN" /usr/local/bin/tau ,ro
 
 E=(-e "HOME=$HOME_DIR"
 	-e GOPATH=/tmp/go -e GOCACHE=/tmp/go-cache
-	# Nested launch directories and their ancestor metadata can be on
-	# different bind-mount filesystems. Do not force GIT_DIR/GIT_WORK_TREE:
-	# that would break discovery when the agent enters a different repo.
 	-e GIT_DISCOVERY_ACROSS_FILESYSTEM=1
-	# Git metadata is read-only here, so skip the optional index refresh lock.
 	-e GIT_OPTIONAL_LOCKS=0
 	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*')
-# The container is not the terminal: its pty belongs to podman, and the image
-# carries Debian's minimal terminfo, which has no entry for kitty, ghostty,
-# wezterm or alacritty. A host TERM of tmux-256color or one of those would leave
-# tau guessing at a screen it cannot query — detection ignores COLORTERM under
-# tmux and shells out to `tmux info`, which has no session to ask here — and the
-# theme would drop to ANSI256. Advertise a base the image knows and let
-# COLORTERM carry the truecolor bit.
+# The pty is Podman's and the image's terminfo is Debian-minimal: pick a base
+# it knows and let COLORTERM carry truecolor.
 CONTAINER_TERM=xterm-256color
 case "${TERM:-}" in '' | dumb) CONTAINER_TERM="${TERM:-dumb}" ;; esac
 E+=(-e "TERM=$CONTAINER_TERM")
-# Model endpoint and key go through so the agent can actually talk; nothing
-# else in the environment is visible to it. TAU_SYSTEM_PROMPT_FILE is forwarded
-# only if the file is under a mounted path.
 for n in COLORTERM NO_COLOR LANG LC_ALL TZ XDG_STATE_HOME \
 	TAU_MODEL TAU_BASE_URL TAU_REASONING_EFFORT TAU_SYSTEM_PROMPT_FILE \
-	DEEPSEEK_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GH_TOKEN GITHUB_TOKEN ${TAUBUBBLE_ENV:-}; do
+	DEEPSEEK_API_KEY GH_TOKEN GITHUB_TOKEN ${TAUBUBBLE_ENV:-}; do
 	[ -n "${!n+x}" ] && E+=(-e "$n")
 done
 
 EXTRA=()
 [ -n "${TAUBUBBLE_ARGS:-}" ] && read -r -a EXTRA <<<"$TAUBUBBLE_ARGS"
+
 TTY=(-i); [ -t 0 ] && [ -t 1 ] && TTY=(-it)
 TMPFS_TMP="--tmpfs=/tmp:rw,exec,mode=1777"
-# keep-id runs as the host UID/GID, not container root. U=true makes the
-# ephemeral home owned by that user; --tmpfs rejects explicit uid/gid options.
+# keep-id is the host UID/GID; U=true gives the ephemeral home to that user.
 HOME_MOUNT="type=tmpfs,dst=$HOME_DIR,tmpfs-mode=0755,exec,U=true"
 
 CMD=(podman run --rm --init --pull=never "${TTY[@]}"
 	--detach-keys=
 	--userns=keep-id --cap-drop=all --security-opt no-new-privileges --security-opt label=disable
 	--read-only "$TMPFS_TMP" --mount "$HOME_MOUNT"
-	# Named volumes survive --rm; Podman sets ownership on their first mount.
+	# Named volumes survive --rm.
 	--mount type=volume,src=taububble-go-mod,dst=/tmp/go/pkg/mod
 	--mount type=volume,src=taububble-go-build,dst=/tmp/go-cache
 	-w "$WORK_DIR" "${E[@]}" "${M[@]}" ${EXTRA[@]+"${EXTRA[@]}"} "$IMAGE" "$@")

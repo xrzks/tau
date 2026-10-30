@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -13,7 +14,7 @@ func scrollModel(t *testing.T, lines int) *model {
 
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.blocks = []block{{kind: blockAssistantText, text: strings.Repeat("line\n", lines-1) + "line"}}
+	m.transcript.blocks = []block{{kind: blockAssistantText, text: strings.Repeat("line\n", lines-1) + "line"}}
 
 	return m
 }
@@ -93,19 +94,19 @@ func TestEditKeysBeatScrollingWhileTyping(t *testing.T) {
 	}
 	offset := m.vp.YOffset()
 
-	m.input.SetValue("delete this line")
+	m.composer.input.SetValue("delete this line")
 	m.Update(tea.KeyPressMsg(ctrlU()))
-	if got := m.input.Value(); got != "" {
+	if got := m.composer.input.Value(); got != "" {
 		t.Fatalf("value = %q, want ctrl+u to kill the line", got)
 	}
 	if got := m.vp.YOffset(); got != offset {
 		t.Fatalf("offset = %d, want the view left at %d", got, offset)
 	}
 
-	m.input.SetValue("abc")
-	m.input.SetCursorColumn(0)
+	m.composer.input.SetValue("abc")
+	m.composer.input.SetCursorColumn(0)
 	m.Update(tea.KeyPressMsg(ctrlD()))
-	if got := m.input.Value(); got != "bc" {
+	if got := m.composer.input.Value(); got != "bc" {
 		t.Fatalf("value = %q, want ctrl+d to delete forward", got)
 	}
 	if got := m.vp.YOffset(); got != offset {
@@ -131,7 +132,7 @@ func TestTailFollowsNewOutput(t *testing.T) {
 	m := scrollModel(t, 200)
 	m.layout()
 
-	m.blocks = append(m.blocks, block{kind: blockAssistantText, text: "more output"})
+	m.transcript.add(block{kind: blockAssistantText, text: "more output"})
 	m.layout()
 	if !m.vp.AtBottom() {
 		t.Fatal("new output did not follow the tail")
@@ -143,7 +144,7 @@ func TestTailFollowsNewOutput(t *testing.T) {
 	}
 	off := m.vp.YOffset()
 
-	m.blocks = append(m.blocks, block{kind: blockAssistantText, text: "even more"})
+	m.transcript.add(block{kind: blockAssistantText, text: "even more"})
 	m.layout()
 	if got := m.vp.YOffset(); got != off {
 		t.Fatalf("offset = %d after growth, want it to stay at %d", got, off)
@@ -173,7 +174,7 @@ func TestResizeKeepsOffsetInRange(t *testing.T) {
 func TestLayoutFitsMultiLineInput(t *testing.T) {
 	m := scrollModel(t, 200)
 	for _, value := range []string{"", "one", "one\ntwo\nthree\nfour"} {
-		m.input.SetValue(value)
+		m.composer.input.SetValue(value)
 		if rows, _ := m.layout(); len(rows) != m.height {
 			t.Errorf("input %q: rows = %d, want %d", value, len(rows), m.height)
 		}
@@ -187,13 +188,13 @@ func TestRenderFollowsGrowthAndWidth(t *testing.T) {
 		t.Fatalf("lines = %d, want %d", got, want)
 	}
 
-	m.blocks[0].text += "\nmore"
+	m.transcript.appendText("\nmore")
 	lines, _ = m.renderLines()
 	if got, want := len(lines), 4; got != want {
 		t.Fatalf("after growth: lines = %d, want %d", got, want)
 	}
 
-	m.blocks[0].text = strings.Repeat("x", 100)
+	m.transcript.appendText(strings.Repeat("x", 100))
 	m.width = 20
 	lines, _ = m.renderLines()
 	if got := len(lines); got < 5 {
@@ -205,12 +206,49 @@ func TestRenderFollowsGrowthAndWidth(t *testing.T) {
 // scrolled: the alt screen has no scrollback to lose.
 func TestTinyTerminalFillsItsHeight(t *testing.T) {
 	m := scrollModel(t, 200)
-	m.input.SetValue("a\nb\nc\nd\ne\nf\ng")
+	m.composer.input.SetValue("a\nb\nc\nd\ne\nf\ng")
 
 	for _, height := range []int{9, 6, 3} {
 		resize(m, height)
 		if rows, _ := m.layout(); len(rows) != height {
 			t.Fatalf("height %d: rows = %d", height, len(rows))
+		}
+	}
+}
+
+// tau never offers horizontal scrolling: nothing may pan a viewport sideways,
+// not a tilted wheel, not the horizontal component of a trackpad gesture, not
+// an arrow key. Only the vertical offsets move.
+func TestViewportsNeverScrollHorizontally(t *testing.T) {
+	wide := []string{strings.Repeat("x", 60)}
+
+	// A stock viewport does pan, which is what makes the cases below a
+	// regression test rather than a description of the library.
+	stock := viewport.New()
+	stock.SetWidth(20)
+	stock.SetHeight(4)
+	stock.SetContentLines(wide)
+	stock, _ = stock.Update(tea.MouseWheelMsg{Button: tea.MouseWheelRight})
+	if stock.XOffset() == 0 {
+		t.Fatal("a stock viewport no longer scrolls horizontally")
+	}
+
+	for _, msg := range []tea.Msg{
+		tea.MouseWheelMsg{Button: tea.MouseWheelRight},
+		tea.MouseWheelMsg{Button: tea.MouseWheelLeft},
+		tea.MouseWheelMsg{Button: tea.MouseWheelDown, Mod: tea.ModShift},
+		tea.MouseWheelMsg{Button: tea.MouseWheelUp, Mod: tea.ModShift},
+		tea.KeyPressMsg(tea.Key{Code: tea.KeyRight}),
+		tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft}),
+	} {
+		vp := newViewport()
+		vp.SetWidth(20)
+		vp.SetHeight(4)
+		vp.SetContentLines(wide)
+		vp, _ = vp.Update(msg)
+
+		if got := vp.XOffset(); got != 0 {
+			t.Errorf("%v panned the viewport to %d cells", msg, got)
 		}
 	}
 }

@@ -9,6 +9,15 @@ type blockRenderKey struct {
 	text   string
 	name   string
 	failed bool
+	// meta and preview are the result rows under a call, and more is the count
+	// the preview left out, so a call that gains a result re-renders.
+	meta    string
+	preview string
+	more    int
+	// plain marks a reply that is still streaming. Its literal text stands in
+	// for Markdown until the generation ends, so the key changes — and the
+	// block re-renders — when the run settles.
+	plain bool
 }
 
 type blockCache struct {
@@ -16,56 +25,73 @@ type blockCache struct {
 	lines []string
 }
 
-func (b *block) renderKey(width int) blockRenderKey {
-	return blockRenderKey{width: width, kind: b.kind, text: b.text, name: b.name, failed: b.failed}
+func (b *block) renderKey(width int, plain bool) blockRenderKey {
+	return blockRenderKey{
+		width: width, kind: b.kind, text: b.text, name: b.name, failed: b.failed,
+		meta: b.meta, preview: b.preview, more: b.more, plain: plain,
+	}
 }
 
-func (b *block) cachedLines(width int) []string {
-	key := b.renderKey(width)
+// cachedLines returns b's styled lines at width, re-rendering only when its
+// content or width changed. plain renders the block as literal wrapped text
+// instead of Markdown.
+func (b *block) cachedLines(width int, plain bool) []string {
+	key := b.renderKey(width, plain)
 	if b.rendered.key != key {
-		b.rendered = blockCache{key: key, lines: b.lines(width)}
+		b.rendered = blockCache{key: key, lines: b.lines(width, plain)}
 	}
+
 	return b.rendered.lines
 }
 
 // transcriptCache is the transcript joined into the viewport's lines. Each
 // block caches its own rendered lines, so a rebuild only re-joins them; the
-// cache exists so an unchanged transcript is neither re-joined nor reallocated
-// on every frame. count is the number of blocks the lines were joined from,
-// which catches blocks dropped without a replacement.
+// transcript's mutations set dirty, and width catches a resize.
 type transcriptCache struct {
 	lines []string
-	count int
+	width int
+	dirty bool
 }
 
-// renderLines returns the transcript and whether it had to rebuild it.
-func (m *model) renderLines() ([]string, bool) {
-	width := max(1, m.width)
-	if len(m.blocks) == m.transcript.count && !m.staleKeys(width) {
-		return m.transcript.lines, false
+// lines returns the transcript's viewport lines and whether it had to rebuild
+// them. streaming marks the reply that is still being generated, which renders
+// as literal text until the run ends.
+func (t *transcript) lines(width int, streaming bool) ([]string, bool) {
+	if !t.cache.dirty && t.cache.width == width {
+		return t.cache.lines, false
 	}
 
 	var lines []string
-	for i := range m.blocks {
-		for range m.blockGap(i) {
+	for i := range t.blocks {
+		for range t.gap(i) {
 			lines = append(lines, "")
 		}
-		lines = append(lines, m.blocks[i].cachedLines(width)...)
+		lines = append(lines, t.blocks[i].cachedLines(width, t.plain(i, streaming))...)
 	}
-	m.transcript = transcriptCache{lines: lines, count: len(m.blocks)}
+	t.cache = transcriptCache{lines: lines, width: width}
 
 	return lines, true
 }
 
-// staleKeys reports whether any block's cached lines no longer match its
-// content. A block appended since the last join has no key yet, so an eviction
-// that shifts the survivors is caught by the new block at the end.
-func (m *model) staleKeys(width int) bool {
-	for i := range m.blocks {
-		if m.blocks[i].rendered.key != m.blocks[i].renderKey(width) {
-			return true
-		}
+// plain reports whether block i is the reply that is still streaming. Only the
+// newest block can be live, and only a reply renders literally: the rest are
+// settled and keep their Markdown.
+func (t *transcript) plain(i int, streaming bool) bool {
+	return streaming && i == len(t.blocks)-1 && t.blocks[i].kind == blockAssistantText
+}
+
+// gap is the number of blank rows before block i. A run of tool calls stays
+// tight so a burst of tools reads as one group, and every other boundary gets
+// a single blank row.
+func (t *transcript) gap(i int) int {
+	if i == 0 {
+		return 0
 	}
 
-	return false
+	prev, next := t.blocks[i-1].kind, t.blocks[i].kind
+	if prev == blockToolCall && next == blockToolCall {
+		return 0
+	}
+
+	return 1
 }

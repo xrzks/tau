@@ -171,7 +171,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		return buf.text(), &ExitError{Code: code}
 
 	case <-ctx.Done():
-		// D13: kill the whole process group so background children die too.
+		// Kill the whole process group so background children die too.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 
@@ -181,7 +181,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 			return buf.text(), ctx.Err()
 		}
 
-		// Interrupted: partial output is discarded (D6).
+		// Interrupted: partial output is discarded.
 		return "", ctx.Err()
 	}
 }
@@ -195,7 +195,7 @@ type ExitError struct {
 
 func (e *ExitError) Error() string { return fmt.Sprintf("exit code %d", e.Code) }
 
-// Shell resolves the shell used for bash calls (D13).
+// Shell resolves the shell used for bash calls.
 func Shell() string {
 	if _, err := exec.LookPath("bash"); err == nil {
 		return "bash"

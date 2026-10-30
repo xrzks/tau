@@ -13,51 +13,50 @@ import (
 
 func TestToolErrorMarksTheCall(t *testing.T) {
 	var m model
-	m.handleEvent(agent.Event{
-		Kind: agent.EventCallStart,
-		Call: &core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)},
-	})
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1\n", IsError: true})
+	bash := &core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: bash})
+	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "boom\nexit code 1\n", IsError: true})
 
-	if len(m.blocks) != 1 || m.blocks[0].kind != blockToolCall {
-		t.Fatalf("blocks = %+v, want one tool call block", m.blocks)
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockToolCall {
+		t.Fatalf("blocks = %+v, want one tool call block", m.transcript.blocks)
 	}
-	if got, want := m.blocks[0].text, "exit 1"; got != want {
+	if got, want := m.transcript.blocks[0].text, "exit 1"; got != want {
 		t.Fatalf("block text = %q, want %q", got, want)
 	}
-	if !m.blocks[0].failed {
+	if !m.transcript.blocks[0].failed {
 		t.Fatal("failed = false, want the call marked as failed")
 	}
 
-	lines := m.blocks[0].lines(80)
+	lines := m.transcript.blocks[0].lines(80, false)
 	got := ansi.Strip(strings.Join(lines, "|"))
-	want := "✗ bash exit 1"
+	want := "✗ bash exit 1|  exit 1 · 1 line|    boom"
 	if got != want {
 		t.Fatalf("lines = %q, want %q", got, want)
 	}
 
 	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
-	if len(m.blocks) != 1 {
-		t.Fatalf("blocks = %+v, want no output for a successful call", m.blocks)
+	if len(m.transcript.blocks) != 1 {
+		t.Fatalf("blocks = %+v, want no output for a successful call", m.transcript.blocks)
 	}
 }
 
-// A failure with no output of its own still gets the marker, but no extra row
-// carrying the exit-code note.
-func TestBareExitCodeAddsNoLine(t *testing.T) {
+// A failure with no output of its own carries the exit code in its status row
+// rather than in a preview row.
+func TestBareExitCodeShowsOnlyTheStatus(t *testing.T) {
 	var m model
-	m.handleEvent(agent.Event{
-		Kind: agent.EventCallStart,
-		Call: &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)},
-	})
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "exit code 1", IsError: true})
+	call := &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: call})
+	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "exit code 1", IsError: true})
 
-	lines := m.blocks[0].lines(80)
-	if got, want := len(lines), 1; got != want {
+	lines := m.transcript.blocks[0].lines(80, false)
+	if got, want := len(lines), 2; got != want {
 		t.Fatalf("lines = %d, want %d", got, want)
 	}
 	if got, want := ansi.Strip(lines[0]), "✗ bash false"; got != want {
 		t.Fatalf("line = %q, want %q", got, want)
+	}
+	if got, want := ansi.Strip(lines[1]), "  exit 1"; got != want {
+		t.Fatalf("status = %q, want %q", got, want)
 	}
 }
 
@@ -68,8 +67,8 @@ func TestUsageLandsInTheStatusLine(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
 
 	m.handleEvent(agent.Event{Kind: agent.EventUsage, Usage: &core.Usage{In: 12_000, Out: 400, CacheRead: 9_000}})
-	if len(m.blocks) != 0 {
-		t.Fatalf("blocks = %+v, want the usage event to add no block", m.blocks)
+	if len(m.transcript.blocks) != 0 {
+		t.Fatalf("blocks = %+v, want the usage event to add no block", m.transcript.blocks)
 	}
 
 	got := ansi.Strip(m.statusLine())

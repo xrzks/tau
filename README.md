@@ -1,9 +1,9 @@
 # tau
 
-A minimal terminal coding agent in Go. It streams a model response and runs
-`read`, `write`, `edit` and `bash` in your working directory, plus `search` and
-`fetch` against the DeepSeek web APIs. It speaks the OpenAI `chat/completions`
-wire format and defaults to DeepSeek.
+A minimal terminal coding agent in Go, built for DeepSeek. It streams a model
+response and runs `read`, `write`, `edit` and `bash` in your working directory,
+plus `search` and `fetch` against the DeepSeek web APIs. The chat transport uses
+the OpenAI `chat/completions` wire format; this is not a multi-provider client.
 
 ## Build
 
@@ -13,6 +13,8 @@ go build -o tau ./cmd/tau
 
 ## Usage
 
+Set `DEEPSEEK_API_KEY` to your DeepSeek API key, then run:
+
 ```
 tau                      # interactive TUI
 tau -p "fix the tests"   # headless, one turn
@@ -20,6 +22,9 @@ tau -p "..." --debug     # also log under $XDG_STATE_HOME/tau/logs/
 ```
 
 Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort` and `-debug`.
+A failed tool call shows a status row — exit code, line count, duration — with
+the tail of its output; a successful call stays on its one call line, and
+`ctrl+o` shows a call's full output.
 Headless mode is selected by passing `-p`, even with an empty prompt; otherwise
 tau starts the TUI. The answer goes to stdout and `[tool]` notices to stderr.
 
@@ -28,26 +33,52 @@ interrupted.
 
 ## Container boundary
 
-Run `./taububble` from a project directory to launch tau in rootless Podman.
+Run `./taububble` from a project directory to launch tau in rootless Podman. The
+launch directory and tau's state directory are writable; `~/.gitconfig` and
+`~/.agents/skills` are mounted read-only, and tau itself is the host-built
+binary bind-mounted at `/usr/local/bin/tau`. The rest of `$HOME` is an ephemeral
+tmpfs, and the rest of the host filesystem, host binaries, the SSH agent and the
+container-engine socket are not visible. The root filesystem is read-only, all
+capabilities are dropped, `no-new-privileges` is set, the process runs as the
+host UID and GID, `/tmp` is a tmpfs, and the Go caches sit on named volumes that
+survive `--rm`. Container paths equal host paths, so mounts reuse the paths the
+agent sees on the host. No ports are published: the container has outbound
+network only. A launch directory that contains `$HOME` is refused.
+
+The environment is a short allowlist, not a copy of the host's: `COLORTERM`,
+`NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, `XDG_STATE_HOME`, the model settings
+(`TAU_MODEL`, `TAU_BASE_URL`, `TAU_REASONING_EFFORT`, `TAU_SYSTEM_PROMPT_FILE`),
+`DEEPSEEK_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, plus whatever `TAUBUBBLE_ENV`
+names. `TAU_SYSTEM_PROMPT_FILE` is forwarded unchanged, so the file is readable
+only if it lies under a mounted path. `TERM` is rewritten to `xterm-256color`
+(or kept as `dumb`) because the pty belongs to Podman and the image carries
+Debian's minimal terminfo, which has no entry for kitty, ghostty, wezterm,
+alacritty or `tmux-256color`; advertising a base the image knows lets
+`COLORTERM` carry the truecolor bit instead of tau guessing at a screen it
+cannot query.
+
+`--tmp [DIR]` runs tau from a scratch directory (default
+`${TMPDIR:-/tmp}/taububble-scratch`, also settable as `TAUBUBBLE_TMP_DIR`) and
+does not mount the host launch directory at all, which suits clean experiments.
+`TAUBUBBLE_DRYRUN=1 ./taububble` prints the planned command without building
+anything or contacting Podman. `TAUBUBBLE_ARGS` supplies raw Podman options, so
+it can weaken the boundary deliberately, e.g. `TAUBUBBLE_ARGS="--network=none"`.
+
 Build the local image first with `./taububble --build`; the image holds only the
 toolchain and tools, so it needs rebuilding only when the Containerfile or the
-Go version changes. The launcher records that build in `.taububble/image-built`
-and trusts it on later launches instead of asking Podman, which would cost a
-second engine round trip before every run; if the image goes away behind its
-back (`podman rmi`, a reset Podman machine), Podman reports the missing image
-and `--build` restores it. `TAUBUBBLE_DRYRUN=1 ./taububble` prints the planned command
-without building anything or contacting Podman.
+Go version changes. The Go version comes from `go.mod`; `TAUBUBBLE_GO_VERSION`
+overrides it. The launcher records that build in `.taububble/image-built` and
+trusts it on later launches instead of asking Podman, which would cost a second
+engine round trip before every run; if the image goes away behind its back
+(`podman rmi`, a reset Podman machine), Podman reports the missing image and
+`--build` restores it.
 
 tau itself is compiled on the host (linux, host architecture, `CGO_ENABLED=0`)
 into `.taububble/tau-linux` and mounted read-only as the container's entrypoint,
 so editing the Go sources costs a recompile — the launcher rebuilds when the
-binary is missing or older than a source file — and never a `--build`. This
-needs Go on the host; `TAUBUBBLE_GOARCH` overrides the architecture.
-
-The launcher uses a read-only root filesystem, drops all capabilities, and
-sets `no-new-privileges`. The launch directory and tau state directory are
-writable; `/tmp` and `$HOME` are ephemeral. Go caches use persistent named
-volumes. No ports or container-engine socket are exposed by default.
+binary is missing or older than any file in the tree, since the system prompt
+and the pricing calendar are embedded — and never a `--build`. This needs Go on
+the host; `TAUBUBBLE_GOARCH` overrides the architecture.
 
 Git metadata is resolved on the host before mounts are constructed and is
 mounted **read-only**: the repository's `.git`, and for a linked worktree or a
@@ -61,16 +92,21 @@ The mount is the protection rather than a list of protected paths: hooks,
 `core.pager` and `core.fsmonitor` in config, `core.hooksPath`, and config
 `include.path` targets cannot be modified, renamed, or created from inside,
 because bind mounts cannot be written. **Staging and committing happen on the
-host**; `git add` fails at the read-only index. Existing `.env` and `.env.*`
-files directly in the launch directory are masked as empty read-only files,
-except `.example`, `.sample`, and `.template` suffixes; nested and newly created
-files are not masked. `TAUBUBBLE_ARGS` supplies raw Podman options and can
-weaken the boundary.
+host**; `git add` fails at the read-only index.
+`GIT_DISCOVERY_ACROSS_FILESYSTEM=1` keeps discovery working across the bind
+mounts, `GIT_OPTIONAL_LOCKS=0` stops Git from attempting the index refresh it
+cannot write, and `safe.directory=*` skips the ownership check the mounts would
+otherwise fail.
+
+Existing `.env` and `.env.*` files directly in the launch directory are masked
+as empty read-only files, because they are secrets tau has no business reading.
+`.example`, `.sample`, and `.template` suffixes are left alone; nested and newly
+created files are not masked.
 
 ### Launcher tests
 
-The default suite checks exact dry-run arguments using isolated Git fixtures;
-it requires Bash and Git but never invokes Podman or compiles anything:
+The default suite checks exact dry-run arguments using isolated Git fixtures; it
+requires Bash and Git but never invokes Podman or compiles anything:
 
 ```sh
 go test ./...
@@ -86,40 +122,53 @@ TAUBUBBLE_TEST_PODMAN=1 go test ./tests -run TestTaububblePodman -count=1 -v
 
 The integration suite uses temporary repositories and an isolated home/state,
 replaces tau's entrypoint with a shell probe, and neither pulls nor builds an
-image; it builds the mounted tau binary if it is missing. It checks ordinary and linked checkouts at root and nested launch
-paths: Git metadata cannot be modified, removed, or added to, staging is
-refused, the read path still works, expected writable paths work, environment
-files are masked, and unrelated host files remain invisible. Without the opt-in
-variable it is skipped; when explicitly enabled, missing Podman or a missing
-image is a failure.
+image; it builds the mounted tau binary if it is missing. It checks ordinary and
+linked checkouts at root and nested launch paths: Git metadata cannot be
+modified, removed, or added to, staging is refused, the read path still works,
+expected writable paths work, environment files are masked, and unrelated host
+files remain invisible. Without the opt-in variable it is skipped; when
+explicitly enabled, missing Podman or a missing image is a failure.
 
 ## Commands
 
 A prompt that starts with `/` is a command, and is not sent to the model.
 Commands are TUI-only; headless mode takes the prompt literally. Typing `/`
-opens a completion menu above the prompt: tab accepts the highlighted name, the
-arrow keys move the highlight, and enter completes a partial name before running
-it.
+opens a completion menu above the prompt: Tab accepts the highlighted name and
+the arrow keys move the highlight. Enter submits only the text already in the
+prompt; it never accepts a completion or runs a partially typed command.
+
+A command consumes only the words it understands; anything after them is sent
+to the model as the prompt. So `/ro explore the repo` switches read-only mode
+and sends "explore the repo".
 
 | Command                | Effect                                                               |
 | ---------------------- | -------------------------------------------------------------------- |
-| `/new`                 | starts a new context: forgets the conversation and clears the screen |
-| `/ro`                  | toggles read-only mode: sandboxed `bash`, no `write` or `edit`       |
+| `/new [prompt]`        | starts a new context: forgets the conversation and clears the screen |
+| `/ro [prompt]`         | toggles read-only mode, then sends the prompt                        |
+| `/ro:on [prompt]`      | switches read-only mode on, then sends the prompt                    |
+| `/ro:off [prompt]`     | switches read-only mode off, then sends the prompt                   |
 | `/skill`               | lists the skills under `~/.agents/skills/`                           |
-| `/skill <name> [task]` | runs a skill: its `SKILL.md` is sent as the turn                     |
+| `/skill:<name> [task]` | runs a skill: its `SKILL.md` is sent as the turn                     |
 
-`/skill` completes skill names after the space, exactly as `/` completes command
-names. A task after the name is appended to the skill's instructions, so
-`/skill review the last commit` runs the review skill against that commit.
+Arguments follow a colon rather than a space, so the rest of the line is
+unambiguously the prompt: `/skill:plan implement the parser` runs the plan skill
+with "implement the parser", and `/ro:on review this` switches the mode and
+sends "review this". `/skill` completes skill names after the colon, and `/ro`
+offers the mode that is *not* current, so the suggestion is never a no-op.
 
-`/ro` takes `on` and `off` for an explicit setting. The mode is a session
-property: `/new` keeps it, a restart clears it, and the status line shows
-`read-only` while it is on. Read-only is enforced, not asked for: `write` and
-`edit` are withheld and refused, and every `bash` call is spawned inside
+`/ro` with no arguments toggles the mode; `/ro:on` and `/ro:off` set it
+explicitly and are safe to repeat. ctrl+r toggles it too, from anywhere in the
+TUI, without typing a command. The mode is a session property: `/new` keeps
+it, a restart clears it, and the status line shows `read-only` while it is on.
+Every flip is announced to the model as a `system` message in the transcript, so
+a switch made mid-conversation does not have to be inferred from a rebuilt
+prompt. Read-only is enforced, not asked for: `write` and `edit` are withheld
+and refused, and every `bash` call is spawned inside
 `bwrap --ro-bind / / --dev /dev --die-with-parent`, so the working tree cannot be
 written from inside it (including `/tmp`, which means commands that need scratch
-space fail). The sandbox needs `bwrap` on `PATH`; without it `/ro` is refused
-rather than offering a weaker guarantee. The taububble image installs it.
+space fail). The sandbox needs `bwrap` on `PATH`; without it `/ro` is refused,
+prompt included, rather than offering a weaker guarantee. The taububble image
+installs it.
 
 Anything else beginning with a slash is sent to the model as ordinary text, so a
 path or a shell line is still a prompt.
@@ -128,14 +177,14 @@ path or a shell line is still a prompt.
 
 Typing `@` in the prompt opens a fuzzy file picker: the letters typed after the
 `@` filter paths from the working directory by subsequence, the arrow keys move
-the highlight, and tab or enter inserts the highlighted path as `@path`. Enter
-only picks the file; it does not send the prompt. Paths load in the background,
-with a loading row while discovery runs. In Git repositories the list includes
-tracked and non-ignored untracked files under the working directory, respecting
-`.gitignore`, `.git/info/exclude`, and global Git excludes. Outside Git (or when
-Git is unavailable), it falls back to a directory walk. Hidden directories and
-`node_modules` are left out in either case. Reopening the picker refreshes the
-list so newly created files appear.
+the highlight, and Tab inserts the highlighted path as `@path`. Enter submits
+the prompt as typed without completing the mention, even while files are
+loading. Paths load in the background, with a loading row while discovery runs.
+In Git repositories the list includes tracked and non-ignored untracked files
+under the working directory, respecting `.gitignore`, `.git/info/exclude`, and
+global Git excludes. Outside Git (or when Git is unavailable), it falls back to
+a directory walk. Hidden directories and `node_modules` are left out in either
+case. Reopening the picker refreshes the list so newly created files appear.
 
 ## Skills
 
@@ -153,7 +202,7 @@ Read the git log, group the commits and write the notes.
 ```
 
 Every skill's name, description and path are added to the system prompt; the
-model reads the `SKILL.md` itself when a task matches. `/skill <name>` skips
+model reads the `SKILL.md` itself when a task matches. `/skill:<name>` skips
 that guess: it sends the file as the turn, so the instructions are the task. A
 subdirectory without a readable `SKILL.md` is skipped, the directory name stands
 in for a missing `name`, and only the top level is scanned. A missing skills
@@ -161,7 +210,14 @@ directory is not an error.
 
 ## Configuration
 
-Flags override the environment, which overrides the defaults.
+Tau uses DeepSeek, with `deepseek-flash` as the default model and `high`
+reasoning effort. `DEEPSEEK_API_KEY` is the only API credential setting; there
+are no provider-specific fallbacks. Use `-model` / `TAU_MODEL` to select a
+DeepSeek model.
+
+Flags override the environment, which overrides the defaults. In the TUI,
+shift+tab cycles the thinking level (`low`, `high`, `max`) for the next turn;
+the status line shows the current level.
 
 | Variable                 | Default                              |
 | ------------------------ | ------------------------------------ |
@@ -171,12 +227,22 @@ Flags override the environment, which overrides the defaults.
 | `TAU_BASE_URL`           | `https://api.deepseek.com`           |
 | `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
 
+### Advanced: custom endpoints
+
+`-base-url` / `TAU_BASE_URL` is an escape hatch for proxies and compatible test
+servers, not a provider selector. It changes the base URL for **all three**
+APIs: chat completions, search and fetch. Tau still sends the value of
+`DEEPSEEK_API_KEY` as the bearer credential to that endpoint, so only point it
+at a server you trust. A custom endpoint must support DeepSeek's search and
+fetch APIs for those tools to work; OpenAI-compatible chat alone is not enough.
+Model and reasoning settings are passed through without adapting them to other
+providers.
+
 ## Behaviour
 
-- Assistant replies are rendered as Markdown with glamour: headings,
-  emphasis, inline and fenced code, lists, quotes, rules, tables, links and
-  images, with HTML reduced to its text. User prompts and tool output stay
-  literal.
+- Assistant replies are rendered as Markdown with glamour: headings, emphasis,
+  inline and fenced code, lists, quotes, rules, tables, links and images, with
+  HTML reduced to its text. User prompts and tool output stay literal.
 - `internal/agent` runs one step at a time: stream a generation, then run each
   tool call. It stops at 200 steps.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
@@ -198,11 +264,12 @@ accounted for, so the indicator still shows peak on a holiday.
 
 ## Sessions
 
-Every run writes its transcript to `$XDG_STATE_HOME/tau/sessions/` (by default
-`~/.local/state/tau/sessions/`) as one file per process,
-`YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. One message per line. The first line is a
-`meta` record with the run's fixed inputs; every line, that one included,
-starts with the same envelope:
+Every run that reaches a message writes its transcript to
+`$XDG_STATE_HOME/tau/sessions/` (by default `~/.local/state/tau/sessions/`) as
+one file per process, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never sends
+a message is not persisted and leaves no file. One message per line. The first line is a
+`meta` record with the run's fixed inputs; every line, that one included, starts
+with the same envelope:
 
 ```json
 {"v":1,"seq":1,"ts":"2026-10-28T12:00:00.123Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","type":"meta","effort":"high","argv":["tau"],"read_only":false}
@@ -230,8 +297,8 @@ jq -r 'select(.role=="tool" and .results[0].is_error) | .results[0].content' *.j
 ```
 
 `type` marks the meta line and `role` marks the rest, so `jq 'select(.role)'`
-yields just the conversation. `read_only` is the posture at startup; `/ro` can
-change it later.
+yields just the conversation. `read_only` is the posture at startup; a `/ro`
+flip later is appended where it happened, as a `role: "system"` record.
 
 Files are write-only: tau neither resumes nor reads them back, and a failure to
 create one is not fatal. Like debug logs, they are never pruned.

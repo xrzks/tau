@@ -59,9 +59,9 @@ func TestFilePickerLoadsOutsideUpdateAndView(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
 
 	_, cmd := m.Update(keyPress('@'))
-	t.Cleanup(m.cancelFileList)
-	if cmd == nil || m.filesPhase != filesLoading || len(m.files) != 0 {
-		t.Fatalf("picker did not defer loading: phase=%v files=%q", m.filesPhase, m.files)
+	t.Cleanup(m.composer.cancelFiles)
+	if cmd == nil || m.composer.filesPhase != filesLoading || len(m.composer.files) != 0 {
+		t.Fatalf("picker did not defer loading: phase=%v files=%q", m.composer.filesPhase, m.composer.files)
 	}
 	if got := m.completions(); len(got) != 0 {
 		t.Fatalf("loading completions = %+v, want no selectable rows", got)
@@ -71,7 +71,7 @@ func TestFilePickerLoadsOutsideUpdateAndView(t *testing.T) {
 		t.Fatalf("loading menu = %q", lines)
 	}
 	m.View()
-	if m.filesPhase != filesLoading || len(m.files) != 0 {
+	if m.composer.filesPhase != filesLoading || len(m.composer.files) != 0 {
 		t.Fatal("rendering changed the discovery phase or file list")
 	}
 
@@ -79,71 +79,96 @@ func TestFilePickerLoadsOutsideUpdateAndView(t *testing.T) {
 	// discovery is deferred, not merely delivery of a synchronous scan.
 	writePickerFile(t, root, "later.go", "")
 	msg := fileListResult(t, cmd)
-	if m.filesPhase != filesLoading || len(m.files) != 0 {
+	if m.composer.filesPhase != filesLoading || len(m.composer.files) != 0 {
 		t.Fatal("background command mutated the model")
 	}
 	m.Update(msg)
-	if m.filesPhase != filesLoaded || !slices.Equal(m.files, []string{"alpha.go", "later.go"}) {
-		t.Fatalf("loaded files = %q, phase=%v", m.files, m.filesPhase)
+	if m.composer.filesPhase != filesLoaded || !slices.Equal(m.composer.files, []string{"alpha.go", "later.go"}) {
+		t.Fatalf("loaded files = %q, phase=%v", m.composer.files, m.composer.filesPhase)
 	}
 }
 
-func TestFilePickerKeepsTypingAndDoesNotSubmitWhileLoading(t *testing.T) {
+func TestFilePickerKeepsTypingWhileLoading(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	writePickerFile(t, root, "alpha.go", "")
 	writePickerFile(t, root, "beta.go", "")
 	m := newModel(context.Background(), "test")
 	_, cmd := m.Update(tea.PasteMsg{Content: "explain @"})
-	t.Cleanup(m.cancelFileList)
-	request := m.filesRequest
+	t.Cleanup(m.composer.cancelFiles)
+	request := m.composer.filesRequest
 
 	m.Update(tea.KeyPressMsg(tab()))
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.busy() || m.input.Value() != "explain @" {
-		t.Fatalf("loading keys changed/submitted prompt: %q, busy=%v", m.input.Value(), m.busy())
+	if m.busy() || m.composer.input.Value() != "explain @" {
+		t.Fatalf("Tab changed/submitted loading prompt: %q, busy=%v", m.composer.input.Value(), m.busy())
 	}
 	m.Update(keyPress('a'))
 	m.Update(keyPress('l'))
-	if m.input.Value() != "explain @al" || m.filesRequest != request {
-		t.Fatalf("query edit restarted loading: input=%q request=%d, want %d", m.input.Value(), m.filesRequest, request)
+	if m.composer.input.Value() != "explain @al" || m.composer.filesRequest != request {
+		t.Fatalf("query edit restarted loading: input=%q request=%d, want %d", m.composer.input.Value(), m.composer.filesRequest, request)
 	}
-	m.comp = 99
+	m.composer.comp = 99
 	m.Update(fileListResult(t, cmd))
 	matches := m.completions()
-	if len(matches) != 1 || matches[0].name != "alpha.go" || m.comp != 0 {
-		t.Fatalf("loaded query matches = %+v, selection=%d", matches, m.comp)
+	if len(matches) != 1 || matches[0].name != "alpha.go" || m.composer.comp != 0 {
+		t.Fatalf("loaded query matches = %+v, selection=%d", matches, m.composer.comp)
 	}
 	m.Update(tea.KeyPressMsg(tab()))
-	if m.input.Value() != "explain @alpha.go " {
-		t.Fatalf("completed input = %q", m.input.Value())
+	if m.composer.input.Value() != "explain @alpha.go " {
+		t.Fatalf("completed input = %q", m.composer.input.Value())
+	}
+}
+
+func TestEnterSubmitsWhileFilePickerLoads(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.Update(tea.PasteMsg{Content: "explain @rend"})
+	t.Cleanup(m.composer.cancelFiles)
+	if m.composer.filesPhase != filesLoading {
+		t.Fatal("expected file discovery to be loading")
+	}
+	stale := filesListedMsg{request: m.composer.filesRequest, files: []string{"render.go"}}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.busy() || m.composer.input.Value() != "" {
+		t.Fatalf("busy=%v, input=%q; want the prompt submitted", m.busy(), m.composer.input.Value())
+	}
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText || m.transcript.blocks[0].text != "explain @rend" {
+		t.Fatalf("blocks = %+v, want the typed mention without completion", m.transcript.blocks)
+	}
+	if m.composer.filesPhase != filesUnloaded || m.composer.filesCancel != nil {
+		t.Fatal("submission did not cancel file discovery")
+	}
+	m.Update(stale)
+	if m.composer.filesPhase != filesUnloaded || len(m.composer.files) != 0 {
+		t.Fatal("submitted prompt accepted a stale file list")
 	}
 }
 
 func TestFilePickerRejectsClosedAndSupersededResults(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.PasteMsg{Content: "@"})
-	t.Cleanup(m.cancelFileList)
-	old := filesListedMsg{request: m.filesRequest, files: []string{"old.go"}}
+	t.Cleanup(m.composer.cancelFiles)
+	old := filesListedMsg{request: m.composer.filesRequest, files: []string{"old.go"}}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.filesPhase != filesUnloaded || m.filesCancel != nil || len(m.completionLines(80)) != 0 {
+	if m.composer.filesPhase != filesUnloaded || m.composer.filesCancel != nil || len(m.completionLines(80)) != 0 {
 		t.Fatal("closing the picker did not cancel loading")
 	}
 	m.Update(old)
-	if m.filesPhase != filesUnloaded || len(m.files) != 0 {
+	if m.composer.filesPhase != filesUnloaded || len(m.composer.files) != 0 {
 		t.Fatal("closed picker accepted an old result")
 	}
 
 	m.Update(tea.PasteMsg{Content: "@new"})
-	current := filesListedMsg{request: m.filesRequest, files: []string{"new.go"}}
+	current := filesListedMsg{request: m.composer.filesRequest, files: []string{"new.go"}}
 	m.Update(old)
-	if m.filesPhase != filesLoading {
+	if m.composer.filesPhase != filesLoading {
 		t.Fatal("superseded request ended the current loading state")
 	}
 	m.Update(current)
 	m.Update(old)
-	if !slices.Equal(m.files, current.files) || m.filesPhase != filesLoaded {
-		t.Fatalf("old result replaced the current list: %q", m.files)
+	if !slices.Equal(m.composer.files, current.files) || m.composer.filesPhase != filesLoaded {
+		t.Fatalf("old result replaced the current list: %q", m.composer.files)
 	}
 }
 
@@ -153,11 +178,11 @@ func TestFilePickerRefreshesOnReopenAndBareAt(t *testing.T) {
 	writePickerFile(t, root, "alpha.go", "")
 	m := newModel(context.Background(), "test")
 	_, cmd := m.Update(tea.PasteMsg{Content: "@al"})
-	t.Cleanup(m.cancelFileList)
+	t.Cleanup(m.composer.cancelFiles)
 	m.Update(fileListResult(t, cmd))
-	request := m.filesRequest
+	request := m.composer.filesRequest
 	m.Update(keyPress('p'))
-	if m.filesRequest != request || m.filesPhase != filesLoaded {
+	if m.composer.filesRequest != request || m.composer.filesPhase != filesLoaded {
 		t.Fatal("editing a loaded query restarted discovery")
 	}
 
@@ -165,19 +190,19 @@ func TestFilePickerRefreshesOnReopenAndBareAt(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
-	if m.filesPhase != filesLoading || m.filesRequest == request {
+	if m.composer.filesPhase != filesLoading || m.composer.filesRequest == request {
 		t.Fatal("bare @ did not refresh the snapshot")
 	}
 	writePickerFile(t, root, "beta.go", "")
 	m.Update(fileListResult(t, cmd))
-	if !slices.Contains(m.files, "beta.go") {
-		t.Fatalf("refreshed files = %q", m.files)
+	if !slices.Contains(m.composer.files, "beta.go") {
+		t.Fatalf("refreshed files = %q", m.composer.files)
 	}
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	writePickerFile(t, root, "gamma.go", "")
 	_, cmd = m.Update(tea.PasteMsg{Content: "@gam"})
-	if m.filesPhase != filesLoading {
+	if m.composer.filesPhase != filesLoading {
 		t.Fatal("reopening with a nonempty query did not refresh")
 	}
 	m.Update(fileListResult(t, cmd))
@@ -191,12 +216,12 @@ func TestFilePickerStartsWhenCursorEntersMention(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	setInputCursor(t, m, "@alpha", 0)
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
-	t.Cleanup(m.cancelFileList)
-	if cmd == nil || m.filesPhase != filesLoading {
+	t.Cleanup(m.composer.cancelFiles)
+	if cmd == nil || m.composer.filesPhase != filesLoading {
 		t.Fatal("moving into a mention did not schedule discovery")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.filesPhase != filesUnloaded || m.filesCancel != nil {
+	if m.composer.filesPhase != filesUnloaded || m.composer.filesCancel != nil {
 		t.Fatal("moving out of a mention did not cancel discovery")
 	}
 }

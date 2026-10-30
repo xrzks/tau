@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xrzks/tau/internal/files"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -14,37 +16,37 @@ import (
 // withFiles gives the model a fixed project file list instead of discovering
 // paths in the package directory.
 func withFiles(m *model, files ...string) {
-	m.files = files
-	m.filesPhase = filesLoaded
+	m.composer.files = files
+	m.composer.filesPhase = filesLoaded
 }
 
 func setInputCursor(t *testing.T, m *model, value string, col int) {
 	t.Helper()
 
-	m.input.SetValue(value)
-	m.input.CursorStart()
-	m.input.SetCursorColumn(col)
+	m.composer.input.SetValue(value)
+	m.composer.input.CursorStart()
+	m.composer.input.SetCursorColumn(col)
 }
 
 func TestMentionFindsTheTokenAtTheCursor(t *testing.T) {
 	m := newModel(context.Background(), "test")
 
 	setInputCursor(t, m, "look at @tui", len("look at @tui"))
-	got, ok := m.mention()
-	if !ok || got != (mention{line: 0, start: 8, end: 12, query: "tui"}) {
+	got, ok := m.composer.mention()
+	if !ok || got != (mention{Line: 0, Start: 8, End: 12, Query: "tui"}) {
 		t.Fatalf("mention = %+v, %v; want the @tui token", got, ok)
 	}
 
 	// The cursor may sit inside the token while it is edited.
 	setInputCursor(t, m, "look at @internal now", len("look at @intern"))
-	got, ok = m.mention()
-	if !ok || got.query != "intern" || got.end != len("look at @internal") {
+	got, ok = m.composer.mention()
+	if !ok || got.Query != "intern" || got.End != len("look at @internal") {
 		t.Fatalf("mention = %+v, %v; want the @internal token", got, ok)
 	}
 
 	// A bare @ opens the picker with every file.
 	setInputCursor(t, m, "@", 1)
-	if got, ok := m.mention(); !ok || got.query != "" {
+	if got, ok := m.composer.mention(); !ok || got.Query != "" {
 		t.Fatalf("mention = %+v, %v; want an empty query", got, ok)
 	}
 }
@@ -54,50 +56,51 @@ func TestMentionIgnoresAddressesAndPlainText(t *testing.T) {
 
 	for _, input := range []string{"hello", "mail a@b", "a@b c", ""} {
 		setInputCursor(t, m, input, len(input))
-		if got, ok := m.mention(); ok {
+		if got, ok := m.composer.mention(); ok {
 			t.Errorf("%q: mention = %+v, want none", input, got)
 		}
 	}
 
 	// The cursor before the @ is not inside the token.
 	setInputCursor(t, m, "@tui", 0)
-	if got, ok := m.mention(); ok {
+	if got, ok := m.composer.mention(); ok {
 		t.Errorf("cursor before @: mention = %+v, want none", got)
 	}
 }
 
 func TestMatchFilesRanksFuzzyMatches(t *testing.T) {
-	files := []string{
-		"internal/tui/tui.go",
-		"internal/tui/markdown.go",
-		"cmd/tau/main.go",
+	// Sorted, as List and Walk return them.
+	paths := []string{
 		"README.md",
+		"cmd/tau/main.go",
+		"internal/tui/markdown.go",
+		"internal/tui/tui.go",
 	}
 
-	got := matchFiles("main", files)
+	got := files.Match("main", paths)
 	if len(got) != 1 || got[0] != "cmd/tau/main.go" {
-		t.Fatalf("matchFiles(main) = %q, want the main.go path", got)
+		t.Fatalf("files.Match(main) = %q, want the main.go path", got)
 	}
-	if got := matchFiles("tuigo", files); len(got) == 0 || got[0] != "internal/tui/tui.go" {
-		t.Fatalf("matchFiles(tuigo) = %q, want tui.go first", got)
+	if got := files.Match("tuigo", paths); len(got) == 0 || got[0] != "internal/tui/tui.go" {
+		t.Fatalf("files.Match(tuigo) = %q, want tui.go first", got)
 	}
-	if got := matchFiles("zzz", files); len(got) != 0 {
-		t.Fatalf("matchFiles(zzz) = %q, want no matches", got)
+	if got := files.Match("zzz", paths); len(got) != 0 {
+		t.Fatalf("files.Match(zzz) = %q, want no matches", got)
 	}
 
-	// An empty query lists everything, in path order.
-	got = matchFiles("", files)
-	if len(got) != len(files) || got[0] != "README.md" {
-		t.Fatalf("matchFiles(\"\") = %q, want every file sorted", got)
+	// An empty query lists everything, in the order given.
+	got = files.Match("", paths)
+	if len(got) != len(paths) || got[0] != "README.md" {
+		t.Fatalf("files.Match(\"\") = %q, want every file in order", got)
 	}
 }
 
 func TestFuzzyScoreRejectsOutOfOrderLetters(t *testing.T) {
-	if _, ok := fuzzyScore("iut", "internal/tui/tui.go"); !ok {
-		t.Fatal("fuzzyScore(iut) rejected, want a subsequence match")
+	if _, ok := files.Score("iut", "internal/tui/tui.go"); !ok {
+		t.Fatal("files.Score(iut) rejected, want a subsequence match")
 	}
-	if _, ok := fuzzyScore("gt", "tui.go"); ok {
-		t.Fatal("fuzzyScore(gt) matched, want ordered letters only")
+	if _, ok := files.Score("gt", "tui.go"); ok {
+		t.Fatal("files.Score(gt) matched, want ordered letters only")
 	}
 }
 
@@ -129,18 +132,18 @@ func TestTabInsertsThePickedFile(t *testing.T) {
 	setInputCursor(t, m, "explain @rend", len("explain @rend"))
 	m.Update(tea.KeyPressMsg(tab()))
 
-	if got, want := m.input.Value(), "explain @internal/tui/render.go "; got != want {
+	if got, want := m.composer.input.Value(), "explain @internal/tui/render.go "; got != want {
 		t.Fatalf("input = %q, want %q", got, want)
 	}
-	if m.input.Line() != 0 || m.input.Column() != len("explain @internal/tui/render.go ") {
-		t.Fatalf("cursor = %d:%d, want the end of the inserted path", m.input.Line(), m.input.Column())
+	if m.composer.input.Line() != 0 || m.composer.input.Column() != len("explain @internal/tui/render.go ") {
+		t.Fatalf("cursor = %d:%d, want the end of the inserted path", m.composer.input.Line(), m.composer.input.Column())
 	}
 	if got := m.completions(); len(got) != 0 {
 		t.Fatalf("completions = %+v, want the menu closed", got)
 	}
 }
 
-func TestEnterPicksAFileInsteadOfSending(t *testing.T) {
+func TestEnterSubmitsFileMentionWithoutCompleting(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	withFiles(m, "internal/tui/render.go")
@@ -148,11 +151,11 @@ func TestEnterPicksAFileInsteadOfSending(t *testing.T) {
 	setInputCursor(t, m, "explain @rend", len("explain @rend"))
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if m.busy() {
-		t.Fatal("busy after picking a file, want the prompt to stay open")
+	if !m.busy() || m.composer.input.Value() != "" {
+		t.Fatalf("busy=%v, input=%q; want the prompt submitted", m.busy(), m.composer.input.Value())
 	}
-	if got, want := m.input.Value(), "explain @internal/tui/render.go "; got != want {
-		t.Fatalf("input = %q, want %q", got, want)
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText || m.transcript.blocks[0].text != "explain @rend" {
+		t.Fatalf("blocks = %+v, want the typed mention without completion", m.transcript.blocks)
 	}
 }
 
@@ -171,7 +174,7 @@ func TestCompletionMenuIsBounded(t *testing.T) {
 	}
 
 	// The window follows the highlight to the end of the list.
-	m.comp = len(files) - 1
+	m.composer.comp = len(files) - 1
 	lines := m.completionLines(80)
 	if len(lines) != maxCompletionRows || !strings.Contains(ansi.Strip(lines[len(lines)-1]), files[len(files)-1]) {
 		t.Fatalf("menu = %q, want the last file in the window", lines)
@@ -190,7 +193,7 @@ func TestListFilesSkipsHiddenDirectories(t *testing.T) {
 		}
 	}
 
-	got := listFiles(context.Background(), root)
+	got := files.List(context.Background(), root)
 	want := []string{"README.md", "b.go", "dir/a.txt"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("listFiles = %q, want %q", got, want)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"time"
@@ -27,15 +28,17 @@ type Info struct {
 // tau never replays a session. The loop appends from the run goroutine only, so
 // Session needs no lock.
 type Session struct {
+	w    io.Writer
 	enc  *json.Encoder
 	info Info
 	seq  int
+	meta []byte           // staged meta line, written just before the first message
 	now  func() time.Time // replaced in tests
 }
 
 // NewSession returns a session that appends JSONL records to w.
 func NewSession(w io.Writer, info Info) *Session {
-	return &Session{enc: json.NewEncoder(w), info: info, now: time.Now}
+	return &Session{w: w, enc: json.NewEncoder(w), info: info, now: time.Now}
 }
 
 // timestampLayout is RFC 3339 with milliseconds, always UTC, so timestamps sort
@@ -76,19 +79,34 @@ type Meta struct {
 	ReadOnly bool     `json:"read_only"`
 }
 
-// RecordMeta writes the meta record. Readers tell it apart from messages by its
-// "type"; message records carry a "role" instead.
+// RecordMeta stages the meta record. Readers tell it apart from messages by its
+// "type"; message records carry a "role" instead. The line is held back until
+// the first message is recorded, so a run that never messages writes nothing.
 func (s *Session) RecordMeta(m Meta) error {
-	return s.enc.Encode(struct {
+	var buf bytes.Buffer
+	err := json.NewEncoder(&buf).Encode(struct {
 		envelope
 		Type string `json:"type"`
 		Meta
 	}{envelope: s.next(), Type: "meta", Meta: m})
+	if err != nil {
+		return err
+	}
+	s.meta = buf.Bytes()
+
+	return nil
 }
 
 // Record writes one message. The record is tau's own format: core.Message's
 // JSON tags define it, and providers never marshal these types onto the wire.
 func (s *Session) Record(m core.Message) error {
+	if s.meta != nil {
+		if _, err := s.w.Write(s.meta); err != nil {
+			return err
+		}
+		s.meta = nil
+	}
+
 	return s.enc.Encode(struct {
 		envelope
 		core.Message

@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
+	cmd "github.com/xrzks/tau/internal/command"
 	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/tool"
 )
@@ -42,6 +42,9 @@ type runPhase uint8
 
 const (
 	runIdle runPhase = iota
+	// runThinking covers the wait between a request and its first output, which
+	// is where a reasoning model spends its thinking tokens.
+	runThinking
 	runStreaming
 	runTool
 )
@@ -59,16 +62,13 @@ type model struct {
 	width  int
 	height int
 
-	input textarea.Model
+	// composer owns the prompt, its completion menu, and the @picker.
+	composer composer
+	// transcript owns the conversation and the cache that renders it.
+	transcript transcript
 	// vp shows the transcript. Output follows the tail while the viewport is
 	// at the bottom, and holds still once the user scrolls away.
 	vp viewport.Model
-
-	blocks []block
-
-	transcript     transcriptCache
-	pendingText    strings.Builder
-	textFlushArmed bool
 
 	// usage is the last step's token accounting, if the provider reported it.
 	usage *core.Usage
@@ -80,17 +80,13 @@ type model struct {
 	// read-only mode cannot be enforced on this host.
 	mode *tool.Mode
 
+	// callAt stamps the running call, for the duration on its result row.
+	callAt time.Time
+	// out is the pane ctrl+o opens on a result.
+	out outputPane
+
 	runPhase  runPhase
 	cancelRun context.CancelFunc
-
-	// comp is the highlighted row of the completion menu.
-	comp int
-
-	// files is an asynchronously loaded snapshot for the current @mention.
-	files        []string
-	filesPhase   filePhase
-	filesRequest uint64
-	filesCancel  context.CancelFunc
 
 	quitting bool
 
@@ -110,10 +106,14 @@ type runDoneMsg struct{ err error }
 type spinnerTickMsg struct{}
 
 // spinnerFrames drive the busy indicator. Braille glyphs are plain text, so
-// the indicator survives a no-color terminal (D11).
+// the indicator survives a no-color terminal.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const spinnerInterval = 100 * time.Millisecond
+
+// thinkingLevels are the effort levels --reasoning-effort accepts, in
+// increasing order. shift+tab walks them and wraps.
+var thinkingLevels = []string{"low", "high", "max"}
 
 // The transcript runs edge to edge: no blank rows above it or above the input
 // rule. Blocks are separated by a blank line, except inside a run of tool
@@ -123,33 +123,28 @@ func spinnerTick() tea.Cmd {
 }
 
 func newModel(ctx context.Context, name string) *model {
-	in := textarea.New()
-	in.Prompt = ""
-	in.ShowLineNumbers = false
-	in.DynamicHeight = true
-	in.MinHeight = 1
-	in.MaxHeight = 6
-	in.MaxContentHeight = 10000
-	in.SetVirtualCursor(false)
-	in.SetStyles(inputStyles())
-	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-	in.Focus()
-
 	return &model{
-		ctx:   ctx,
-		name:  name,
-		dir:   workingDirName(),
-		input: in,
-		vp:    newViewport(),
+		ctx:      ctx,
+		name:     name,
+		dir:      workingDirName(),
+		composer: newComposer(),
+		vp:       newViewport(),
+		out:      newOutputPane(),
 	}
 }
 
 // newViewport scrolls the transcript. Only the keys tau documents are bound:
 // the default map also takes space, f, b, j, k, d and u, which the prompt
 // needs for typing.
+//
+// The viewport scrolls vertically only. Its content is wrapped to the width, so
+// a row never exceeds it, and a zero horizontal step means no input — not the
+// arrow keys, not a tilted wheel, not the horizontal component of a trackpad
+// gesture — can pan the view sideways and hide the left edge of a row.
 func newViewport() viewport.Model {
 	vp := viewport.New()
-	vp.SoftWrap = true
+	vp.SoftWrap = false
+	vp.SetHorizontalStep(0)
 	vp.MouseWheelDelta = 1
 	vp.KeyMap = viewport.KeyMap{
 		PageUp:       key.NewBinding(key.WithKeys("pgup")),
@@ -182,8 +177,8 @@ func (m *model) Init() tea.Cmd { return nil }
 // applied, so the file picker refresh that follows an edit is batched once,
 // with whatever command the message produced.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	before := m.input.Value()
-	_, wasMention := m.mention()
+	before := m.composer.value()
+	_, wasMention := m.composer.mention()
 
 	cmd, refresh := m.handle(msg, before)
 	if !refresh {
@@ -199,7 +194,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.input.SetWidth(max(1, m.width))
+		m.composer.setWidth(max(1, m.width))
 		return nil, false
 
 	case eventMsg:
@@ -210,8 +205,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return nil, false
 
 	case textFlushMsg:
-		m.textFlushArmed = false
-		m.flushText()
+		m.transcript.flushTick()
 		return nil, false
 
 	case runDoneMsg:
@@ -222,11 +216,8 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return nil, false
 
 	case filesListedMsg:
-		if !m.quitting && m.filesPhase == filesLoading && msg.request == m.filesRequest {
-			m.files = msg.files
-			m.filesPhase = filesLoaded
-			m.filesCancel = nil
-			m.comp = 0
+		if !m.quitting {
+			m.composer.acceptFiles(msg)
 		}
 		return nil, false
 
@@ -243,8 +234,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		if m.busy() {
 			return nil, false
 		}
-		m.input.InsertString(msg.Content)
-		m.comp = 0
+		m.composer.insert(msg.Content)
 		return nil, true
 
 	case tea.PasteStartMsg, tea.PasteEndMsg:
@@ -257,13 +247,16 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		if m.busy() {
 			return nil, false
 		}
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
 		// Editing the name reopens the menu from the top.
-		m.comp = 0
-		return cmd, true
+		m.composer.resetHighlight()
+		return m.composer.update(msg), true
 
 	case tea.MouseWheelMsg:
+		// The wheel drives whichever view is on screen.
+		if m.out.open {
+			m.out.vp, _ = m.out.vp.Update(msg)
+			return nil, false
+		}
 		m.vp, _ = m.vp.Update(msg)
 		return nil, false
 	}
@@ -272,18 +265,83 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return nil, false
 	}
 
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
+	cmd := m.composer.update(msg)
 	// Textarea clipboard commands deliver their own messages, not PasteMsg.
-	if m.input.Value() != before {
-		m.comp = 0
+	if m.composer.value() != before {
+		m.composer.resetHighlight()
 		return cmd, true
 	}
 
 	return cmd, false
 }
 
+// refreshFileList schedules discovery for the picker. Discovery only matters
+// while the prompt is editable, so a live run or a quit closes the picker
+// instead of scanning.
+func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
+	if m.busy() || m.quitting {
+		m.composer.cancelFiles()
+		return nil
+	}
+
+	return m.composer.refreshFiles(m.ctx, previousValue, wasMention)
+}
+
+// completions is the menu's contents, or nothing while a run owns the screen.
+func (m *model) completions() []completion {
+	if m.busy() {
+		return nil
+	}
+
+	return m.composer.completions(m.skills, m.readOnlySuggestion())
+}
+
+// readOnlySuggestion is the /ro sub-command the menu offers: the mode that is
+// not current, so accepting it always changes something. Without a sandbox
+// there is nothing to offer, since /ro refuses either way.
+func (m *model) readOnlySuggestion() completion {
+	switch {
+	case m.mode == nil:
+		return completion{}
+	case m.readOnly():
+		return completion{name: "ro:off", desc: "turn read-only mode off", kind: completionCommand}
+	default:
+		return completion{name: "ro:on", desc: "turn read-only mode on", kind: completionCommand}
+	}
+}
+
+func (m *model) selectedCompletion() (completion, bool) {
+	return m.composer.selectedCompletion(m.completions())
+}
+
+func (m *model) acceptCompletion() bool {
+	return m.composer.acceptCompletion(m.completions())
+}
+
+func (m *model) moveCompletion(delta int) bool {
+	return m.composer.moveCompletion(delta, len(m.completions()))
+}
+
+// completionLines renders the menu; it is empty while a run is live, since
+// completions closes it.
+func (m *model) completionLines(width int) []string {
+	return m.composer.menuLines(width, m.completions())
+}
+
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	// The result pane owns the keys that scroll and close it, and it sees them
+	// first: esc must close the pane rather than cancel the run behind it.
+	if m.out.open {
+		if cmd, handled := m.outputKey(msg); handled {
+			return cmd, true
+		}
+	}
+	if msg.String() == "ctrl+o" {
+		m.showOutput()
+
+		return nil, true
+	}
+
 	switch msg.String() {
 	case "ctrl+c":
 		return m.ctrlCKey(), true
@@ -293,8 +351,8 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 			m.interrupt()
 			return nil, true
 		}
-		if m.input.Value() != "" {
-			m.input.Reset()
+		if m.composer.value() != "" {
+			m.composer.reset()
 		}
 		return nil, true
 
@@ -310,40 +368,46 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		// run) the prompt's kill-to-line-start and delete-forward are no-ops,
 		// so the half-page jump wins. Once there is text to edit, the keys
 		// belong to the prompt.
-		if !m.busy() && m.input.Value() != "" {
+		if !m.busy() && m.composer.value() != "" {
 			return nil, false
 		}
 		m.vp, _ = m.vp.Update(msg)
 		return nil, true
 
 	case "enter":
-		if m.busy() || m.filePickerLoading() {
+		if m.busy() {
 			return nil, true
 		}
-		value := m.input.Value()
+		value := m.composer.value()
 		if strings.TrimSpace(value) == "" {
 			return nil, true
 		}
-		// Enter takes the highlighted completion as what was meant, so a
-		// partial name runs the command it names, and a skill name runs that
-		// skill. A file mention stays in the prompt for the user to finish
-		// writing around.
-		if item, ok := m.acceptCompletion(); ok && item.kind == completionFile {
-			return nil, true
-		}
-		value = m.input.Value()
-		if cmd, ok := parseCommand(value); ok {
-			if run, handled := m.runCommand(cmd); handled {
+		if parsed, ok := cmd.Parse(value); ok {
+			if run, handled := m.runCommand(parsed); handled {
 				return run, true
 			}
 		}
 		return m.startRun(value), true
 
+	case "ctrl+r":
+		// A running call keeps the sandbox it was spawned with, so a flip mid-run
+		// applies to the next call. The prompt does not use ctrl+r.
+		m.setReadOnly(!m.readOnly())
+		return nil, true
+
+	case "shift+tab":
+		// The next request carries the new level; a live run keeps the one it
+		// started with.
+		if m.busy() {
+			return nil, true
+		}
+		m.cycleThinking()
+		return nil, true
+
 	case "tab":
 		// Tab completes the highlighted row. Without a menu there is nothing
 		// to complete, and the prompt has no use for the key either.
-		_, ok := m.acceptCompletion()
-		return nil, ok
+		return nil, m.acceptCompletion()
 
 	case "up", "down":
 		// The menu owns the arrows while it is open, so the highlight cannot
@@ -358,11 +422,30 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		if m.busy() {
 			return nil, true
 		}
-		m.input.InsertString("\n")
+		m.composer.insert("\n")
 		return nil, true
 	}
 
 	return nil, false
+}
+
+// cycleThinking moves to the next thinking level and passes it to the agent.
+// The level is a session property like the mode: /new keeps it and a restart
+// clears it.
+func (m *model) cycleThinking() {
+	next := thinkingLevels[0]
+	for i, level := range thinkingLevels {
+		if level == m.thinking {
+			next = thinkingLevels[(i+1)%len(thinkingLevels)]
+
+			break
+		}
+	}
+
+	m.thinking = next
+	if m.agent != nil {
+		m.agent.SetReasoningEffort(next)
+	}
 }
 
 func (m *model) ctrlCKey() tea.Cmd {
@@ -395,6 +478,7 @@ func (m *model) quit() tea.Cmd {
 	}
 	m.quitting = true
 	m.flushText()
+	m.hideOutput()
 
 	if m.cancelRun != nil {
 		m.cancelRun()
@@ -406,11 +490,11 @@ func (m *model) quit() tea.Cmd {
 // startRun sends input to the model. The transcript takes the same text, so
 // what is on screen, in the session log and in the request stay identical.
 func (m *model) startRun(input string) tea.Cmd {
-	m.addBlock(block{kind: blockUserText, text: input})
-	m.input.Reset()
-	m.input.Blur()
-	m.runPhase = runStreaming
-	m.input.Placeholder = ""
+	m.transcript.add(block{kind: blockUserText, text: input})
+	m.hideOutput()
+	m.composer.reset()
+	m.composer.blur()
+	m.runPhase = runThinking
 	m.spinner = 0
 
 	runCtx, cancel := context.WithCancel(m.ctx)
@@ -431,20 +515,20 @@ func (m *model) startRun(input string) tea.Cmd {
 
 // completeRun runs once the loop has returned; every event is already applied.
 func (m *model) completeRun(err error) {
-	m.flushText()
+	m.transcript.complete()
 	if m.cancelRun != nil {
 		m.cancelRun()
 		m.cancelRun = nil
 	}
 	m.runPhase = runIdle
 	if m.quitting {
-		m.input.Blur()
+		m.composer.blur()
 	} else {
-		m.input.Focus()
+		m.composer.focus()
 	}
 
 	if errors.Is(err, context.Canceled) {
-		m.addBlock(block{kind: blockNotice, text: agent.ErrorText(err)})
+		m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(err)})
 	}
 }
 
@@ -460,17 +544,35 @@ func (m *model) handleEvent(e agent.Event) {
 			return
 		}
 		m.runPhase = runTool
-		m.addBlock(block{
+		m.callAt = time.Now()
+		m.transcript.add(block{
 			kind: blockToolCall,
+			id:   e.Call.ID,
 			name: e.Call.Name,
 			text: tool.Summary(e.Call.Name, e.Call.Args),
 		})
 
 	case agent.EventCallEnd:
-		m.runPhase = runStreaming
-		if e.IsError {
-			m.addToolError()
+		// The tool result goes back to the model, so the loop's next request
+		// thinks again before it produces anything.
+		m.runPhase = runThinking
+		var (
+			res tool.Result
+			dur time.Duration
+		)
+		name := ""
+		if e.Call != nil {
+			name = e.Call.Name
 		}
+		res = tool.Summarise(name, e.Text, e.IsError)
+		if !m.callAt.IsZero() {
+			dur = time.Since(m.callAt)
+		}
+		id := ""
+		if e.Call != nil {
+			id = e.Call.ID
+		}
+		m.transcript.finishCall(id, e.IsError, res, dur)
 
 	case agent.EventUsage:
 		if e.Usage != nil {
@@ -479,7 +581,7 @@ func (m *model) handleEvent(e agent.Event) {
 
 	case agent.EventError:
 		if e.Err != nil {
-			m.addBlock(block{kind: blockNotice, text: agent.ErrorText(e.Err)})
+			m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(e.Err)})
 		}
 	}
 }
@@ -493,7 +595,7 @@ func (m *model) View() tea.View {
 	rows, inputTop := m.layout()
 	v := tea.NewView(strings.Join(rows, "\n"))
 	v.AltScreen = true
-	// The terminal's own colours are the theme's base and text (D11), so the
+	// The terminal's own colours are the theme's base and text, so the
 	// cells the app never paints — the alt-screen clear and everything the
 	// terminal erases with the default background instead of the pen colour —
 	// match the rows instead of showing the terminal's scheme. Both are reset
@@ -504,7 +606,7 @@ func (m *model) View() tea.View {
 	// which most terminals keep on shift+drag.
 	v.MouseMode = tea.MouseModeCellMotion
 
-	if c := m.input.Cursor(); c != nil {
+	if c := m.composer.cursor(); c != nil {
 		c.X = clamp(c.X, 0, max(0, m.width-1))
 		c.Y += inputTop
 		if c.Y >= 0 && c.Y < m.height {
@@ -515,26 +617,41 @@ func (m *model) View() tea.View {
 	return v
 }
 
+// renderLines is the transcript at the current width and phase.
+func (m *model) renderLines() ([]string, bool) {
+	return m.transcript.lines(max(1, m.width), m.streaming())
+}
+
+// streaming reports whether the run is producing text. The reply it is writing
+// is shown literally until the run ends.
+func (m *model) streaming() bool {
+	return m.runPhase == runStreaming
+}
+
 func (m *model) layout() ([]string, int) {
-	inputLines := m.inputLines()
+	inputLines := m.composer.lines()
 	menu := m.completionLines(max(1, m.width))
 	contentH := m.contentHFor(len(inputLines) + len(menu))
 
-	// Following the tail is a decision made before the content is replaced, so
-	// streaming output scrolls and a user who scrolled away stays put.
-	atBottom := m.vp.AtBottom()
-	m.vp.SetWidth(max(1, m.width))
-	m.vp.SetHeight(contentH)
-	lines, changed := m.renderLines()
-	if changed {
-		m.vp.SetContentLines(lines)
-	}
-	if atBottom || m.vp.PastBottom() {
-		m.vp.GotoBottom()
-	}
-
 	rows := make([]string, 0, m.height)
-	if contentH > 0 {
+	if m.out.open {
+		// The pane takes the transcript's rows rather than covering the prompt:
+		// the prompt keeps its place, and the run keeps going behind it.
+		rows = append(rows, m.outputRows(contentH)...)
+	} else if contentH > 0 {
+		// Following the tail is a decision made before the content is
+		// replaced, so streaming output scrolls and a user who scrolled away
+		// stays put.
+		atBottom := m.vp.AtBottom()
+		m.vp.SetWidth(max(1, m.width))
+		m.vp.SetHeight(contentH)
+		lines, changed := m.renderLines()
+		if changed {
+			m.vp.SetContentLines(lines)
+		}
+		if atBottom || m.vp.PastBottom() {
+			m.vp.GotoBottom()
+		}
 		for _, line := range strings.Split(m.vp.View(), "\n") {
 			rows = append(rows, padLine(line, m.width))
 		}
@@ -569,19 +686,19 @@ func (m *model) layout() ([]string, int) {
 
 // indicatorLine is the busy indicator: an animated frame plus what the run is
 // currently doing, drawn into the rule above the input, so it never scrolls
-// away and never touches the transcript.
+// away and never touches the transcript. The label names the phase, which is
+// what makes a reasoning model's silence legible: a run that has produced no
+// output yet is thinking, one that is producing text is working.
 func (m *model) indicatorLine() string {
 	frame := spinnerFrames[m.spinner%len(spinnerFrames)]
 
 	label := "Working"
 	activity := ""
-	if m.runPhase == runTool {
-		for i := len(m.blocks) - 1; i >= 0; i-- {
-			if m.blocks[i].kind == blockToolCall {
-				activity = m.blocks[i].name
-				break
-			}
-		}
+	switch m.runPhase {
+	case runThinking:
+		label = "Thinking"
+	case runTool:
+		activity = m.transcript.lastToolName()
 	}
 
 	line := styleSpinner.Render(frame) + styleIndicator.Render(" "+label)
@@ -658,54 +775,6 @@ func joinStatus(width int, left, right string) string {
 	}
 
 	return left + styleStatusBar.Render(strings.Repeat(" ", width-ansi.StringWidth(left)-rightW)) + right
-}
-
-// maxBlocks bounds the number of retained blocks, not their byte size. The
-// alt screen has no scrollback, and the oldest blocks are the least likely to
-// be read again, so they are dropped. Individual replies remain untruncated.
-const maxBlocks = 500
-
-// addToolError marks the last call as failed instead of raising an alert
-// notice: a command that exits nonzero is ordinary traffic. Only run-level
-// failures get the alert mark. The call marker alone carries the failure; the
-// output stays in the tool result the model receives and is not echoed into the
-// transcript.
-func (m *model) addToolError() {
-	if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == blockToolCall {
-		m.blocks[n-1].failed = true
-	}
-}
-
-// addBlock appends a block and bounds the transcript.
-func (m *model) addBlock(b block) {
-	m.blocks = append(m.blocks, b)
-	if drop := len(m.blocks) - maxBlocks; drop > 0 {
-		n := copy(m.blocks, m.blocks[drop:])
-		clear(m.blocks[n:]) // Release discarded text and rendered lines.
-		m.blocks = m.blocks[:n]
-	}
-}
-
-// blockGap is the number of blank rows before block i. A run of tool calls
-// stays tight so a burst of tools reads as one group, and every other
-// boundary gets a single blank row.
-func (m *model) blockGap(i int) int {
-	if i == 0 {
-		return 0
-	}
-
-	prev, next := m.blocks[i-1].kind, m.blocks[i].kind
-	if prev == blockToolCall && next == blockToolCall {
-		return 0
-	}
-
-	return 1
-}
-
-// inputLines is the prompt as it will be drawn, which is what layout spends
-// rows on. The textarea's own Height() is not the same thing.
-func (m *model) inputLines() []string {
-	return strings.Split(m.input.View(), "\n")
 }
 
 // chromeRows is the rows layout spends outside the transcript and the prompt:

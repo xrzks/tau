@@ -313,6 +313,26 @@ func TestTaububbleDryRun(t *testing.T) {
 	}
 }
 
+func TestTaububbleRefusesRootWorkdir(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The root workdir must be refused too: the containment pattern there has
+	// to be "/*", not "//*", which would never match $HOME.
+	for _, cwd := range []string{"/", "//"} {
+		cmd := exec.Command("bash", bubbleLauncher(t))
+		cmd.Dir = cwd
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TAUBUBBLE_DRYRUN=1"}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("%s: expected refusal, got %q", cwd, out)
+		} else if !strings.Contains(string(out), "workdir contains $HOME") {
+			t.Errorf("%s: unexpected output: %q", cwd, out)
+		}
+	}
+}
+
 func TestTaububblePodman(t *testing.T) {
 	if os.Getenv("TAUBUBBLE_TEST_PODMAN") != "1" {
 		t.Skip("set TAUBUBBLE_TEST_PODMAN=1 with a usable local localhost/taububble:latest image")
@@ -434,3 +454,99 @@ test -s .env.template
 test ! -e "$secret"
 if [ "$nested" = true ]; then test ! -e "$parent"; fi
 `
+
+// dryBubbleArgs runs the launcher in dry-run mode with explicit arguments and
+// decodes the command it would have run.
+func dryBubbleArgs(t *testing.T, f *bubbleFixture, args ...string) []string {
+	t.Helper()
+	env := append(append([]string{}, f.env...), "TAUBUBBLE_DRYRUN=1")
+	out := runBubbleCommand(t, f.cwd, env, "bash", append([]string{bubbleLauncher(t)}, args...)...)
+	decoded := runBubbleCommand(t, f.cwd, env, "bash", "-c",
+		`eval "set -- $1"; printf '%s\0' "$@"`, "decode", string(out))
+	if len(decoded) == 0 || decoded[len(decoded)-1] != 0 {
+		t.Fatalf("invalid decoded command: %q", decoded)
+	}
+
+	return strings.Split(string(decoded[:len(decoded)-1]), "\x00")
+}
+
+// afterImage returns the arguments the launcher passes to tau: everything after
+// the image name.
+func afterImage(t *testing.T, args []string) []string {
+	t.Helper()
+	for i, a := range args {
+		if a == bubbleImage {
+			return args[i+1:]
+		}
+	}
+	t.Fatalf("no image name in %q", args)
+
+	return nil
+}
+
+func TestTaububbleForwardsOnlyDeepSeekCredentialByDefault(t *testing.T) {
+	f := newBubbleFixture(t, bubbleCase{name: "ordinary root"}, false)
+	f.env = append(f.env, "DEEPSEEK_API_KEY=deepseek-test-key",
+		"OPENAI_API_KEY=unrelated-key", "OPENROUTER_API_KEY=unrelated-key")
+
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			fixture := *f
+			if explicit {
+				fixture.env = append(append([]string{}, f.env...), "TAUBUBBLE_ENV=OPENAI_API_KEY OPENROUTER_API_KEY")
+			}
+			args := dryBubbleArgs(t, &fixture)
+			forwarded := make(map[string]bool)
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "-e" {
+					forwarded[args[i+1]] = true
+				}
+			}
+			if !forwarded["DEEPSEEK_API_KEY"] {
+				t.Fatal("DeepSeek credential not forwarded")
+			}
+			for _, key := range []string{"OPENAI_API_KEY", "OPENROUTER_API_KEY"} {
+				if forwarded[key] != explicit {
+					t.Fatalf("%s forwarded = %t, want %t", key, forwarded[key], explicit)
+				}
+			}
+		})
+	}
+}
+
+func TestTaububbleDoesNotPublishPortsOrRewriteTauArguments(t *testing.T) {
+	f := newBubbleFixture(t, bubbleCase{name: "ordinary root"}, false)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "interactive"},
+		{name: "headless", args: []string{"-p", "hi", "-model", "x"}, want: []string{"-p", "hi", "-model", "x"}},
+		{name: "build flag", args: []string{"--build", "-p", "hi"}, want: []string{"-p", "hi"}},
+		// Removed launcher flags are passed to tau like any unknown flag; tau
+		// rejects them rather than the launcher turning them into a web server.
+		{name: "removed serve flag", args: []string{"--serve"}, want: []string{"--serve"}},
+		{name: "removed port argument", args: []string{"--serve", "9100"}, want: []string{"--serve", "9100"}},
+		{name: "removed equals flag", args: []string{"--serve=9101"}, want: []string{"--serve=9101"}},
+		{name: "removed subcommand", args: []string{"serve"}, want: []string{"serve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := dryBubbleArgs(t, f, tc.args...)
+			for _, a := range args {
+				// Only Podman's arguments matter; tau's -p is a prompt.
+				if a == bubbleImage {
+					break
+				}
+				if a == "--publish" || a == "--publish-all" || a == "-P" || a == "-p" ||
+					strings.HasPrefix(a, "--publish=") {
+					t.Fatalf("unexpected port publishing: %q", args)
+				}
+			}
+			if got := afterImage(t, args); strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+				t.Fatalf("tau argv = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

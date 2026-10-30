@@ -8,17 +8,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
+	cmd "github.com/xrzks/tau/internal/command"
 	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // withCommands replaces the command table for one test.
-func withCommands(t *testing.T, list []commandSpec) {
+func withCommands(t *testing.T, list []cmd.Spec) {
 	t.Helper()
 
-	old := commandList
-	commandList = list
-	t.Cleanup(func() { commandList = old })
+	old := cmd.List
+	cmd.List = list
+	t.Cleanup(func() { cmd.List = old })
 }
 
 func keyPress(code rune) tea.KeyPressMsg {
@@ -30,23 +31,23 @@ func tab() tea.Key { return tea.Key{Code: tea.KeyTab} }
 func TestParseCommand(t *testing.T) {
 	tests := []struct {
 		input  string
-		want   command
+		want   cmd.Command
 		wantOK bool
 	}{
-		{"/new", command{name: "new"}, true},
-		{"  /new  ", command{name: "new"}, true},
-		{"/new extra", command{name: "new", args: "extra"}, true},
-		{"hello", command{}, false},
-		{"say /new", command{}, false},
-		{"", command{}, false},
+		{"/new", cmd.Command{Name: "new"}, true},
+		{"  /new  ", cmd.Command{Name: "new"}, true},
+		{"/new extra", cmd.Command{Name: "new", Args: "extra"}, true},
+		{"hello", cmd.Command{}, false},
+		{"say /new", cmd.Command{}, false},
+		{"", cmd.Command{}, false},
 		// A leading slash in a multi-line prompt is text, not a command.
-		{"/new\nthen explain", command{}, false},
+		{"/new\nthen explain", cmd.Command{}, false},
 	}
 
 	for _, tt := range tests {
-		got, ok := parseCommand(tt.input)
+		got, ok := cmd.Parse(tt.input)
 		if ok != tt.wantOK || got != tt.want {
-			t.Errorf("parseCommand(%q) = %+v, %v; want %+v, %v", tt.input, got, ok, tt.want, tt.wantOK)
+			t.Errorf("Parse(%q) = %+v, %v; want %+v, %v", tt.input, got, ok, tt.want, tt.wantOK)
 		}
 	}
 }
@@ -68,21 +69,21 @@ func TestCommandPrefix(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got, ok := commandPrefix(tt.input)
+		got, ok := cmd.Prefix(tt.input)
 		if ok != tt.wantOK || got != tt.want {
-			t.Errorf("commandPrefix(%q) = %q, %v; want %q, %v", tt.input, got, ok, tt.want, tt.wantOK)
+			t.Errorf("cmd.Prefix(%q) = %q, %v; want %q, %v", tt.input, got, ok, tt.want, tt.wantOK)
 		}
 	}
 }
 
 func TestMatchCommandsFiltersByPrefix(t *testing.T) {
-	list := []commandSpec{{name: "new"}, {name: "note"}, {name: "help"}}
+	list := []cmd.Spec{{Name: "new"}, {Name: "note"}, {Name: "help"}}
 
-	got := matchCommands("n", list)
-	if len(got) != 2 || got[0].name != "new" || got[1].name != "note" {
+	got := cmd.Match("n", list)
+	if len(got) != 2 || got[0].Name != "new" || got[1].Name != "note" {
 		t.Fatalf("matches = %+v, want new and note", got)
 	}
-	if got := matchCommands("x", list); len(got) != 0 {
+	if got := cmd.Match("x", list); len(got) != 0 {
 		t.Fatalf("matches = %+v, want none", got)
 	}
 }
@@ -92,18 +93,18 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	for _, input := range []string{"/n"} {
-		m.input.SetValue(input)
+		m.composer.input.SetValue(input)
 		if got := m.completions(); len(got) != 1 || got[0].name != "new" {
 			t.Errorf("%q: completions = %+v, want /new", input, got)
 		}
 	}
-	m.input.SetValue("/")
+	m.composer.input.SetValue("/")
 	if got := m.completions(); len(got) != 3 || got[0].name != "new" || got[1].name != "ro" || got[2].name != "skill" {
 		t.Errorf("/: completions = %+v, want every command", got)
 	}
 
 	for _, input := range []string{"", "hello", "/new", "/new extra", "/x"} {
-		m.input.SetValue(input)
+		m.composer.input.SetValue(input)
 		if got := m.completions(); len(got) != 0 {
 			t.Errorf("%q: completions = %+v, want the menu closed", input, got)
 		}
@@ -113,11 +114,11 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 func TestTabCompletesTheName(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.input.SetValue("/ne")
+	m.composer.input.SetValue("/ne")
 
 	m.Update(tea.KeyPressMsg(tab()))
 
-	if got := m.input.Value(); got != "/new" {
+	if got := m.composer.input.Value(); got != "/new" {
 		t.Fatalf("input = %q, want /new", got)
 	}
 	if got := m.completions(); len(got) != 0 {
@@ -129,34 +130,34 @@ func TestTabCompletesTheName(t *testing.T) {
 }
 
 func TestArrowsMoveTheHighlight(t *testing.T) {
-	withCommands(t, []commandSpec{{name: "new"}, {name: "help"}})
+	withCommands(t, []cmd.Spec{{Name: "new"}, {Name: "help"}})
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.input.SetValue("/")
+	m.composer.input.SetValue("/")
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg(tab()))
-	if got := m.input.Value(); got != "/help" {
+	if got := m.composer.input.Value(); got != "/help" {
 		t.Fatalf("input = %q, want the second match", got)
 	}
 
-	m.input.SetValue("/")
+	m.composer.input.SetValue("/")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.comp != 1 {
-		t.Fatalf("comp = %d, want up to wrap to the last match", m.comp)
+	if m.composer.comp != 1 {
+		t.Fatalf("comp = %d, want up to wrap to the last match", m.composer.comp)
 	}
 
 	// Typing is an edit, so the highlight starts over at the first match.
 	m.Update(keyPress('n'))
-	if m.comp != 0 {
-		t.Fatalf("comp = %d, want the highlight reset after an edit", m.comp)
+	if m.composer.comp != 0 {
+		t.Fatalf("comp = %d, want the highlight reset after an edit", m.composer.comp)
 	}
 }
 
 func TestMenuTakesRowsFromTheTranscript(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.input.SetValue("/")
+	m.composer.input.SetValue("/")
 
 	lines := m.completionLines(80)
 	if len(lines) != 3 || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[2]), "/skill") {
@@ -173,20 +174,20 @@ func TestSlashNewClearsTheTranscript(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.addBlock(block{kind: blockUserText, text: "hello"})
-	m.addBlock(block{kind: blockAssistantText, text: "hi"})
+	m.transcript.add(block{kind: blockUserText, text: "hello"})
+	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 	m.usage = &core.Usage{In: 10, Out: 5}
 
-	m.input.SetValue("/new")
+	m.composer.input.SetValue("/new")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if len(m.blocks) != 0 {
-		t.Errorf("blocks = %d, want the transcript cleared", len(m.blocks))
+	if len(m.transcript.blocks) != 0 {
+		t.Errorf("blocks = %d, want the transcript cleared", len(m.transcript.blocks))
 	}
 	if m.usage != nil {
 		t.Errorf("usage = %+v, want the context readout cleared", m.usage)
 	}
-	if got := m.input.Value(); got != "" {
+	if got := m.composer.input.Value(); got != "" {
 		t.Errorf("input = %q, want the command consumed", got)
 	}
 	if m.busy() {
@@ -194,22 +195,47 @@ func TestSlashNewClearsTheTranscript(t *testing.T) {
 	}
 }
 
-// Enter on a partial name takes the highlighted completion rather than
-// reporting an unknown command.
-func TestEnterRunsTheCompletedName(t *testing.T) {
+// A prompt after /new runs in the fresh context.
+func TestSlashNewSendsTheRemainingPrompt(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.addBlock(block{kind: blockAssistantText, text: "hi"})
+	m.transcript.add(block{kind: blockUserText, text: "hello"})
 
-	m.input.SetValue("/ne")
+	m.composer.input.SetValue("/new summarize the last commit")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if len(m.blocks) != 0 {
-		t.Fatalf("blocks = %+v, want /new to have run", m.blocks)
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText {
+		t.Fatalf("blocks = %+v, want the new context and one user turn", m.transcript.blocks)
 	}
-	if got := m.input.Value(); got != "" {
-		t.Fatalf("input = %q, want the command consumed", got)
+	if got, want := m.transcript.blocks[0].text, "summarize the last commit"; got != want {
+		t.Fatalf("sent text = %q, want %q", got, want)
+	}
+	if !m.busy() {
+		t.Fatal("idle after a command with a prompt, want a run started")
+	}
+}
+
+func TestEnterSubmitsPartialCommandAsText(t *testing.T) {
+	for _, input := range []string{"/", "/ne", "/r", "/sk"} {
+		t.Run(input, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+			m.transcript.add(block{kind: blockAssistantText, text: "hi"})
+			m.composer.input.SetValue(input)
+			if _, ok := m.selectedCompletion(); !ok {
+				t.Fatal("expected a selected command completion")
+			}
+
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+			if len(m.transcript.blocks) != 2 || m.transcript.blocks[0].text != "hi" || m.transcript.blocks[1].kind != blockUserText || m.transcript.blocks[1].text != input {
+				t.Fatalf("blocks = %+v, want existing transcript followed by %q", m.transcript.blocks, input)
+			}
+			if !m.busy() || m.composer.input.Value() != "" {
+				t.Fatalf("busy=%v, input=%q; want the typed text submitted", m.busy(), m.composer.input.Value())
+			}
+		})
 	}
 }
 
@@ -220,13 +246,13 @@ func TestUnknownCommandIsSentAsText(t *testing.T) {
 	m.agent = agent.New(agent.Config{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
-	m.input.SetValue("/bogus")
+	m.composer.input.SetValue("/bogus")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if n := len(m.blocks); n != 1 || m.blocks[0].kind != blockUserText {
-		t.Fatalf("blocks = %+v, want one user block", m.blocks)
+	if n := len(m.transcript.blocks); n != 1 || m.transcript.blocks[0].kind != blockUserText {
+		t.Fatalf("blocks = %+v, want one user block", m.transcript.blocks)
 	}
-	if got, want := m.blocks[0].text, "/bogus"; got != want {
+	if got, want := m.transcript.blocks[0].text, "/bogus"; got != want {
 		t.Fatalf("sent text = %q, want %q", got, want)
 	}
 	if !m.busy() {
@@ -251,30 +277,242 @@ func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
 	}{
 		{"/ro", true},
 		{"/ro", false},
-		{"/ro on", true},
-		{"/ro off", false},
+		{"/ro:on", true},
+		{"/ro:on", true},
+		{"/ro:off", false},
+		{"/ro:off", false},
 	} {
-		m.input.SetValue(tc.in)
+		m.composer.input.SetValue(tc.in)
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 		got := ansi.Strip(m.statusLine())
 		if on := strings.Contains(got, "read-only"); on != tc.want {
 			t.Fatalf("%q: status = %q, want read-only=%v", tc.in, got, tc.want)
 		}
+		if m.busy() || len(m.transcript.blocks) != 0 {
+			t.Fatalf("%q: busy=%v, blocks=%+v; want only a mode change", tc.in, m.busy(), m.transcript.blocks)
+		}
+		if got := m.composer.input.Value(); got != "" {
+			t.Fatalf("input = %q, want the command consumed", got)
+		}
+	}
+}
+
+// The mode is named after a colon, so a task may start with any word. The old
+// space form is a notice rather than a task the model would not understand.
+func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
+	for _, input := range []string{"/ro on", "/ro off run the tests"} {
+		t.Run(input, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.agent = agent.New(agent.Config{})
+			m.mode = &tool.Mode{}
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+			m.composer.input.SetValue(input)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+			if m.readOnly() || m.busy() {
+				t.Fatal("changed mode or started a run for the space form")
+			}
+			if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNotice || !strings.Contains(m.transcript.blocks[0].text, "usage: /ro:") {
+				t.Fatalf("blocks = %+v, want a usage notice naming the colon form", m.transcript.blocks)
+			}
+		})
+	}
+}
+
+// A word that is neither a mode nor a task is a mistake about the mode, so it
+// does not go to the model as a prompt.
+func TestSlashReadOnlyRejectsAnUnknownSubCommand(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.mode = &tool.Mode{}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.composer.input.SetValue("/ro:sometimes review this")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.busy() || m.readOnly() {
+		t.Fatal("started a run or changed the mode for an unknown sub-command")
+	}
+	if len(m.transcript.blocks) != 1 || !strings.Contains(m.transcript.blocks[0].text, "usage: /ro") {
+		t.Fatalf("blocks = %+v, want a usage notice", m.transcript.blocks)
+	}
+}
+
+// The menu offers the mode that is not current, so accepting the row always
+// changes something.
+func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.mode = &tool.Mode{}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	for _, tc := range []struct {
+		readOnly bool
+		want     string
+	}{
+		{false, "ro:on"},
+		{true, "ro:off"},
+	} {
+		m.mode.SetReadOnly(tc.readOnly)
+		m.composer.input.SetValue("/ro:")
+		if got := m.completions(); len(got) != 1 || got[0].name != tc.want {
+			t.Fatalf("read-only=%v: completions = %+v, want %s", tc.readOnly, got, tc.want)
+		}
+
+		// The bare name offers it too, so the suggestion is reachable without
+		// already knowing the colon.
+		m.composer.input.SetValue("/ro")
+		if got := m.completions(); len(got) != 1 || got[0].name != tc.want {
+			t.Fatalf("/ro: completions = %+v, want %s", got, tc.want)
+		}
+
+		// The rest of the line is the prompt, so the menu closes.
+		m.composer.input.SetValue("/ro:" + tc.want[3:] + " review this")
+		if got := m.completions(); len(got) != 0 {
+			t.Fatalf("completions = %+v, want the menu closed after a prompt", got)
+		}
+	}
+
+	// Nothing to offer where the mode cannot be enforced.
+	m.mode = nil
+	m.composer.input.SetValue("/ro:")
+	if got := m.completions(); len(got) != 0 {
+		t.Fatalf("completions = %+v, want none without a sandbox", got)
+	}
+}
+
+// The suggested row is a completion like any other: Tab fills it in and Enter
+// runs it.
+func TestReadOnlySuggestionCompletesAndRuns(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.mode = &tool.Mode{}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m.composer.input.SetValue("/ro:")
+
+	m.Update(tea.KeyPressMsg(tab()))
+	if got := m.composer.input.Value(); got != "/ro:on" {
+		t.Fatalf("input = %q, want the suggested mode", got)
+	}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.readOnly() {
+		t.Fatal("the completed suggestion did not switch the mode")
+	}
+}
+
+// Without a sandbox the mode cannot be set, so the task that came with it is
+// dropped too: running it writable is the opposite of the request.
+func TestSlashReadOnlyDropsThePromptWithoutASandbox(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.composer.input.SetValue("/ro:on review this")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.busy() {
+		t.Fatal("started a run without the mode it asked for")
+	}
+	if len(m.transcript.blocks) != 1 || !strings.Contains(m.transcript.blocks[0].text, "bwrap") {
+		t.Fatalf("blocks = %+v, want one notice naming bwrap", m.transcript.blocks)
+	}
+}
+
+func TestSlashReadOnlySendsTheRemainingPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  bool
+		task  string
+	}{
+		{"/ro explore the repo", true, "explore the repo"},
+		{"/ro:on review this", true, "review this"},
+		{"/ro:off review this", false, "review this"},
+		{"/ro invalid", true, "invalid"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.agent = agent.New(agent.Config{})
+			m.mode = &tool.Mode{}
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+			m.composer.input.SetValue(tc.input)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+			if m.readOnly() != tc.want {
+				t.Fatalf("read-only = %v, want %v", m.readOnly(), tc.want)
+			}
+			if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText {
+				t.Fatalf("blocks = %+v, want one user turn", m.transcript.blocks)
+			}
+			if got := m.transcript.blocks[0].text; got != tc.task {
+				t.Fatalf("sent text = %q, want %q", got, tc.task)
+			}
+			if !m.busy() {
+				t.Fatal("idle after a command with a prompt, want a run started")
+			}
+			if got := m.composer.input.Value(); got != "" {
+				t.Fatalf("input = %q, want the command consumed", got)
+			}
+		})
+	}
+}
+
+// A task sent separately runs in the mode /ro set.
+func TestSlashReadOnlyTaskIsSentSeparately(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.mode = &tool.Mode{}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.composer.input.SetValue("/ro:on")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.readOnly() {
+		t.Fatal("read-only not switched on")
+	}
+	if m.busy() || len(m.transcript.blocks) != 0 {
+		t.Fatalf("busy=%v, blocks=%+v; want only a mode change", m.busy(), m.transcript.blocks)
+	}
+
+	m.composer.input.SetValue("explore the repo")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if n := len(m.transcript.blocks); n != 1 || m.transcript.blocks[0].kind != blockUserText {
+		t.Fatalf("blocks = %+v, want one user block", m.transcript.blocks)
+	}
+	if got, want := m.transcript.blocks[0].text, "explore the repo"; got != want {
+		t.Fatalf("sent text = %q, want %q", got, want)
+	}
+	if got := m.composer.input.Value(); got != "" {
+		t.Fatalf("input = %q, want the line consumed", got)
+	}
+	if !m.busy() {
+		t.Fatal("idle after a separate task, want a run started")
 	}
 }
 
 // Without a sandbox there is nothing to enforce read-only mode with, so /ro says
 // so instead of switching.
 func TestSlashReadOnlyRefusesWithoutASandbox(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	for _, input := range []string{"/ro", "/ro:on", "/ro:off"} {
+		t.Run(input, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
-	m.input.SetValue("/ro")
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m.composer.input.SetValue(input)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if n := len(m.blocks); n != 1 || m.blocks[0].kind != blockNotice || !strings.Contains(m.blocks[0].text, "bwrap") {
-		t.Fatalf("blocks = %+v, want one notice naming bwrap", m.blocks)
+			if n := len(m.transcript.blocks); n != 1 || m.transcript.blocks[0].kind != blockNotice || !strings.Contains(m.transcript.blocks[0].text, "bwrap") {
+				t.Fatalf("blocks = %+v, want one notice naming bwrap", m.transcript.blocks)
+			}
+			if m.readOnly() || m.busy() {
+				t.Fatal("changed mode or started a run after /ro was refused")
+			}
+			if got := m.composer.input.Value(); got != "" {
+				t.Fatalf("input = %q, want the command consumed", got)
+			}
+		})
 	}
 }
 
@@ -286,7 +524,7 @@ func TestSlashNewKeepsReadOnly(t *testing.T) {
 	m.mode.SetReadOnly(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
-	m.input.SetValue("/new")
+	m.composer.input.SetValue("/new")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	if !m.readOnly() {

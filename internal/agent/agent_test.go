@@ -154,6 +154,24 @@ func TestReasoningEffortReachesTheProvider(t *testing.T) {
 	}
 }
 
+func TestSetReasoningEffortAppliesToTheNextRun(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	a := New(Config{
+		Provider:        p,
+		Model:           "test",
+		System:          "system",
+		ReasoningEffort: "low",
+	})
+	a.SetReasoningEffort("max")
+
+	if err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(p.reqs) != 1 || p.reqs[0].ReasoningEffort != "max" {
+		t.Fatalf("requests = %+v, want reasoning effort max", p.reqs)
+	}
+}
+
 func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 	system := func(mode *tool.Mode) string {
 		p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
@@ -173,6 +191,69 @@ func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 	mode.SetReadOnly(true)
 	if got := system(mode); !strings.Contains(got, "# Read-only mode") {
 		t.Fatalf("read-only system prompt = %q, want the read-only section", got)
+	}
+}
+
+func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []core.Chunk{{Text: "ok"}}},
+	}}
+	mode := &tool.Mode{}
+	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
+
+	if err := a.Run(context.Background(), "first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := p.reqs[0].Messages; len(got) != 1 {
+		t.Fatalf("first request = %+v, want only the user turn: the system prompt already states the mode", got)
+	}
+
+	mode.SetReadOnly(true)
+	if err := a.Run(context.Background(), "plan"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs := p.reqs[1].Messages
+	if note := msgs[len(msgs)-2]; note.Role != core.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now on") {
+		t.Fatalf("flip on = %+v, want a system message before the prompt", note)
+	}
+
+	mode.SetReadOnly(false)
+	if err := a.Run(context.Background(), "edit"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	msgs = p.reqs[2].Messages
+	if note := msgs[len(msgs)-2]; note.Role != core.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now off") {
+		t.Fatalf("flip off = %+v, want a system message before the prompt", note)
+	}
+	if last := msgs[len(msgs)-1]; last.Role != core.RoleUser || last.Text != "edit" {
+		t.Fatalf("last message = %+v, want the user turn after the note", last)
+	}
+}
+
+func TestResetForgetsTheModeFlip(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []core.Chunk{{Text: "ok"}}},
+	}}
+	mode := &tool.Mode{}
+	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
+
+	if err := a.Run(context.Background(), "first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// /new keeps the mode but drops the history, so the fresh system prompt is
+	// the only place the posture has to be stated.
+	mode.SetReadOnly(true)
+	a.Reset()
+	if err := a.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, m := range p.reqs[1].Messages {
+		if m.Role == core.RoleSystem {
+			t.Fatalf("message after reset = %+v, want no mode note", m)
+		}
 	}
 }
 

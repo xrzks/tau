@@ -2,7 +2,7 @@ package agent
 
 import "github.com/xrzks/tau/internal/core"
 
-// EventKind is one of the event kinds the loop emits (D4).
+// EventKind is one of the event kinds the loop emits.
 type EventKind string
 
 const (
@@ -17,6 +17,10 @@ const (
 type Event struct {
 	Kind EventKind
 	Text string
+	// Call is set on EventCallStart and EventCallEnd. It carries the call, not
+	// just its arguments, so a sink can pair a result with its call by id:
+	// closeCalls emits a start and an end for calls that never ran, so starts
+	// and ends do not alternate and ordering alone is not enough.
 	Call *core.CallPart
 	Err  error
 	// IsError marks an EventCallEnd whose tool call failed. Text then holds

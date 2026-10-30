@@ -14,10 +14,10 @@ func TestTranscriptIsBounded(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	for i := 0; i < maxBlocks+10; i++ {
-		m.addBlock(block{kind: blockNotice, text: "x"})
+		m.transcript.add(block{kind: blockNotice, text: "x"})
 	}
 
-	if got := len(m.blocks); got != maxBlocks {
+	if got := len(m.transcript.blocks); got != maxBlocks {
 		t.Fatalf("blocks = %d, want the transcript capped at %d", got, maxBlocks)
 	}
 }
@@ -25,10 +25,10 @@ func TestTranscriptIsBounded(t *testing.T) {
 func TestBlocksAreSpacedExceptToolCalls(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.addBlock(block{kind: blockAssistantText, text: "before"})
-	m.addBlock(block{kind: blockToolCall, name: "read", text: "a.go"})
-	m.addBlock(block{kind: blockToolCall, name: "grep", text: "tau"})
-	m.addBlock(block{kind: blockAssistantText, text: "after"})
+	m.transcript.add(block{kind: blockAssistantText, text: "before"})
+	m.transcript.add(block{kind: blockToolCall, name: "read", text: "a.go"})
+	m.transcript.add(block{kind: blockToolCall, name: "grep", text: "tau"})
+	m.transcript.add(block{kind: blockAssistantText, text: "after"})
 
 	lines, _ := m.renderLines()
 	var got []string
@@ -45,9 +45,9 @@ func TestBlocksAreSpacedExceptToolCalls(t *testing.T) {
 func TestUserMessageSpacedLikeOtherBlocks(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.addBlock(block{kind: blockAssistantText, text: "before"})
-	m.addBlock(block{kind: blockUserText, text: "question"})
-	m.addBlock(block{kind: blockAssistantText, text: "answer"})
+	m.transcript.add(block{kind: blockAssistantText, text: "before"})
+	m.transcript.add(block{kind: blockUserText, text: "question"})
+	m.transcript.add(block{kind: blockAssistantText, text: "answer"})
 
 	lines, _ := m.renderLines()
 	var got []string
@@ -64,7 +64,7 @@ func TestUserMessageSpacedLikeOtherBlocks(t *testing.T) {
 func TestUserMessageKeepsInnerBlankLines(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
-	m.addBlock(block{kind: blockUserText, text: "first\n\n  \nsecond\n\n"})
+	m.transcript.add(block{kind: blockUserText, text: "first\n\n  \nsecond\n\n"})
 
 	lines, _ := m.renderLines()
 	var got []string
@@ -81,8 +81,8 @@ func TestUserMessageKeepsInnerBlankLines(t *testing.T) {
 func TestUserMessageFillsItsRow(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
-	m.addBlock(block{kind: blockUserText, text: "question"})
-	m.addBlock(block{kind: blockAssistantText, text: "answer"})
+	m.transcript.add(block{kind: blockUserText, text: "question"})
+	m.transcript.add(block{kind: blockAssistantText, text: "answer"})
 
 	lines, _ := m.renderLines()
 	for i, line := range lines[:3] {

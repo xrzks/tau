@@ -85,3 +85,62 @@ func TestBuildSystemAppendsSkills(t *testing.T) {
 		t.Fatalf("buildSystem without skills mentions skills")
 	}
 }
+
+// skillFixture writes one SKILL.md and returns the loaded skill.
+func skillFixture(t *testing.T, body string) Skill {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+
+	skills := LoadSkills(dir)
+	if len(skills) != 1 {
+		t.Fatalf("loaded %d skills, want one", len(skills))
+	}
+
+	return skills[0]
+}
+
+func TestSkillTurnResolvesTheCommandArgument(t *testing.T) {
+	skill := skillFixture(t, "---\nname: review\n---\n\nReview the diff.\n")
+
+	prompt, notice, ok := SkillTurn([]Skill{skill}, "review", "the last commit")
+	if !ok || notice != "" {
+		t.Fatalf("SkillTurn = %q, %q, %v; want a turn", prompt, notice, ok)
+	}
+	for _, want := range []string{"Skill: review", "File: " + skill.Path, "Review the diff.", "Task: the last commit"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+
+	// A name alone is a turn with no task.
+	if prompt, _, ok := SkillTurn([]Skill{skill}, "REVIEW", ""); !ok || strings.Contains(prompt, "Task:") {
+		t.Fatalf("SkillTurn(name only) = %q, %v; want the instructions without a task", prompt, ok)
+	}
+
+	// No argument is the caller's cue to list the skills.
+	if _, notice, ok := SkillTurn([]Skill{skill}, "  ", "  "); ok || notice != "" {
+		t.Fatalf("SkillTurn(empty) = %q, %v; want it left to the caller", notice, ok)
+	}
+
+	// An unknown name reports the ones that exist.
+	if _, notice, ok := SkillTurn([]Skill{skill}, "nope", ""); ok || !strings.Contains(notice, "unknown skill: nope (skills: review)") {
+		t.Fatalf("SkillTurn(unknown) = %q, %v", notice, ok)
+	}
+	if _, notice, ok := SkillTurn(nil, "nope", ""); ok || !strings.Contains(notice, "no skills in") {
+		t.Fatalf("SkillTurn(no skills) = %q, %v", notice, ok)
+	}
+
+	// An unreadable SKILL.md is a notice, not a failed run.
+	missing := Skill{Name: "gone", Path: filepath.Join(t.TempDir(), "missing.md")}
+	if _, notice, ok := SkillTurn([]Skill{missing}, "gone", ""); ok || !strings.Contains(notice, "skill gone:") {
+		t.Fatalf("SkillTurn(unreadable) = %q, %v", notice, ok)
+	}
+}

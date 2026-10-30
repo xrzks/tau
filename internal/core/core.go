@@ -8,7 +8,7 @@ import (
 )
 
 // ErrContext means the provider rejected the request because the conversation
-// is too long. v1 has no compaction (D10).
+// is too long. v1 has no compaction.
 var ErrContext = errors.New("context length exceeded")
 
 // Role identifies who produced a Message.
@@ -18,6 +18,9 @@ const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
 	RoleTool      Role = "tool"
+	// RoleSystem is a mid-transcript message from the harness, not the user:
+	// today only a /ro flip, which the model must see where it happened.
+	RoleSystem Role = "system"
 )
 
 // Message is one turn in the transcript. Text holds user and assistant text,

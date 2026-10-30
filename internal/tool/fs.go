@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -50,6 +51,13 @@ func readFileBounded(path string) ([]byte, os.FileInfo, error) {
 	}
 
 	return data, info, nil
+}
+
+// allCRLF reports whether every line in data ends in CRLF, including the last.
+func allCRLF(data []byte) bool {
+	n := bytes.Count(data, []byte("\n"))
+
+	return n > 0 && n == bytes.Count(data, []byte("\r\n"))
 }
 
 // writeAtomic writes data via a temp file in the destination directory so a

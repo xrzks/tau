@@ -116,7 +116,7 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 		msg, _ := io.ReadAll(io.LimitReader(rc, 64<<10))
 		_ = rc.Close()
 
-		return nil, &ProviderError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
+		return nil, &ProviderError{StatusError: httpx.StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}}
 	}
 
 	return newSSEStream(c.bounded(resp.Body)), nil
@@ -134,17 +134,11 @@ func (c *Client) bounded(body io.ReadCloser) io.ReadCloser {
 
 // ProviderError is a non-2xx response.
 type ProviderError struct {
-	Status int
-	Body   string
+	httpx.StatusError
 }
 
 func (e *ProviderError) Error() string {
-	msg := e.Body
-	if msg == "" {
-		msg = http.StatusText(e.Status)
-	}
-
-	return fmt.Sprintf("provider: %d: %s", e.Status, msg)
+	return "provider: " + e.StatusError.Error()
 }
 
 // Unwrap reports core.ErrContext for a context-length rejection, so the agent
@@ -245,6 +239,10 @@ func newWireRequest(req core.Request) wireRequest {
 			}
 			if wm.Content != nil || len(wm.ToolCalls) > 0 {
 				out.Messages = append(out.Messages, wm)
+			}
+		case core.RoleSystem:
+			if m.Text != "" {
+				out.Messages = append(out.Messages, wireMessage{Role: "system", Content: &m.Text})
 			}
 		case core.RoleTool:
 			for _, result := range m.Results {

@@ -20,7 +20,7 @@ func TestStylesKeepWidth(t *testing.T) {
 	}
 
 	for _, b := range blocks {
-		raw := b.rawLines()
+		raw := b.rawLines(80)
 		styled := renderLines(raw, 0)
 		if len(styled) != len(raw) {
 			t.Fatalf("kind %d: styled %d lines, plain %d", b.kind, len(styled), len(raw))
@@ -47,7 +47,7 @@ func TestStylingNeverMovesABreak(t *testing.T) {
 	}
 
 	for _, b := range blocks {
-		raw := b.rawLines()
+		raw := b.rawLines(80)
 		plain := make([]string, 0, len(raw))
 		for _, l := range raw {
 			plain = append(plain, l.String())
@@ -69,7 +69,7 @@ func TestStylingNeverMovesABreak(t *testing.T) {
 // it belongs to: the continuation rows carry no marker but the same width.
 func TestWrappedLineKeepsItsMarker(t *testing.T) {
 	b := block{kind: blockToolCall, name: "bash", text: "echo a long enough command line"}
-	lines := renderLines(b.rawLines(), 12)
+	lines := renderLines(b.rawLines(80), 12)
 	if len(lines) < 2 {
 		t.Fatalf("lines = %d, want the command wrapped", len(lines))
 	}
@@ -83,18 +83,31 @@ func TestWrappedLineKeepsItsMarker(t *testing.T) {
 	}
 }
 
+// Wrap does not always fit: a hyphen at the limit, or a pending space flushed
+// past it, leaves the row a cell too wide, which is all the viewport needs to
+// offer horizontal scrolling.
+func TestWrappedRowStaysWithinWidth(t *testing.T) {
+	for _, text := range []string{"abcd efg-", "abcd efgh ", strings.Repeat("hyphen-", 20)} {
+		for _, width := range []int{4, 8, 9, 40} {
+			for _, line := range wrapLines([]string{text}, width) {
+				if got := ansi.StringWidth(line); got > width {
+					t.Errorf("%q at width %d: row is %d cells", text, width, got)
+				}
+			}
+		}
+	}
+}
+
 // The theme paints a background behind every cell, so a row that underfills
 // the terminal would show the terminal's own background as a stripe.
 func TestLayoutFillsEveryRow(t *testing.T) {
 	m := scrollModel(t, 20)
-	m.blocks = append(m.blocks,
-		block{kind: blockUserText, text: "hi"},
-		block{kind: blockToolCall, name: "bash", text: "exit 1\nboom"},
-		block{kind: blockNotice, text: "interrupted"},
-	)
-	m.input.SetValue("hello\nworld")
+	m.transcript.add(block{kind: blockUserText, text: "hi"})
+	m.transcript.add(block{kind: blockToolCall, name: "bash", text: "exit 1\nboom"})
+	m.transcript.add(block{kind: blockNotice, text: "interrupted"})
+	m.composer.input.SetValue("hello\nworld")
 
-	for _, phase := range []runPhase{runIdle, runStreaming, runTool} {
+	for _, phase := range []runPhase{runIdle, runThinking, runStreaming, runTool} {
 		m.runPhase = phase
 		rows, _ := m.layout()
 		for i, row := range rows {
@@ -117,5 +130,29 @@ func TestViewSetsTerminalColours(t *testing.T) {
 	}
 	if v.ForegroundColor != colText {
 		t.Errorf("foreground = %v, want %v", v.ForegroundColor, colText)
+	}
+}
+
+// A tab, a carriage return and an escape sequence have no cell width, but the
+// terminal acts on all three: the row they land in is drawn wider than it was
+// measured, or its start is overwritten by the padding that follows the
+// carriage return. Text is made drawable before anything measures it.
+func TestDrawableTextExpandsTabsAndDropsControls(t *testing.T) {
+	got := drawableText("a\tb\r\nc\x1b[2Kd\x7f")
+	if want := "a    b\ncd"; got != want {
+		t.Fatalf("drawableText = %q, want %q", got, want)
+	}
+}
+
+func TestRowsCarryNoTabsOrCarriageReturns(t *testing.T) {
+	for _, text := range []string{"a\tb", "one\r\ntwo", "col\tcol\tcol"} {
+		for _, kind := range []blockKind{blockUserText, blockAssistantText, blockToolCall, blockNotice} {
+			b := block{kind: kind, text: text, name: "bash"}
+			for i, row := range b.lines(20, true) {
+				if plain := ansi.Strip(row); strings.ContainsAny(plain, "\t\r") {
+					t.Errorf("kind %d: row %d = %q holds a tab or a carriage return", kind, i, plain)
+				}
+			}
+		}
 	}
 }

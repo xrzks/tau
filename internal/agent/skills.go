@@ -139,3 +139,77 @@ func skillSection(skills []Skill) string {
 
 	return b.String()
 }
+
+// FindSkill matches a name exactly, or in another case: a skill named review is
+// easier to reach than to spell.
+func FindSkill(skills []Skill, name string) (Skill, bool) {
+	for _, s := range skills {
+		if strings.EqualFold(s.Name, name) {
+			return s, true
+		}
+	}
+
+	return Skill{}, false
+}
+
+// SkillPrompt is the turn a skill sends: where the skill lives, its
+// instructions, and the user's own task when one followed the name. Every front
+// end builds the same turn, so /skill means one thing.
+func SkillPrompt(s Skill, body, task string) string {
+	var b strings.Builder
+	b.WriteString("Skill: " + s.Name + "\n")
+	b.WriteString("File: " + s.Path + "\n")
+	b.WriteString("Follow these instructions. Files they name sit next to that SKILL.md.\n\n")
+	b.WriteString(strings.TrimSpace(body))
+	if task != "" {
+		b.WriteString("\n\nTask: " + task)
+	}
+
+	return b.String()
+}
+
+// SkillNames returns the names of skills, for an error hint that costs a typo
+// one turn rather than a trip to the filesystem.
+func SkillNames(skills []Skill) []string {
+	names := make([]string, len(skills))
+	for i, s := range skills {
+		names[i] = s.Name
+	}
+
+	return names
+}
+
+// SkillHint names the skills that do exist, so a typo costs one turn rather
+// than a trip to the filesystem.
+func SkillHint(skills []Skill) string {
+	if len(skills) == 0 {
+		return " (no skills in " + SkillsDir() + ")"
+	}
+
+	return " (skills: " + strings.Join(SkillNames(skills), ", ") + ")"
+}
+
+// SkillTurn resolves a skill name and its task into the turn to send. A name
+// that does not exist or cannot be read yields a notice instead, so the front
+// ends report the same thing and neither is a turn. ok is false when there is
+// nothing to run; an empty notice means the caller should list the skills,
+// which is what a bare /skill does.
+func SkillTurn(skills []Skill, name, task string) (prompt, notice string, ok bool) {
+	name = strings.TrimSpace(name)
+	task = strings.TrimSpace(task)
+	if name == "" {
+		return "", "", false
+	}
+
+	s, found := FindSkill(skills, name)
+	if !found {
+		return "", "unknown skill: " + name + SkillHint(skills), false
+	}
+
+	body, err := os.ReadFile(s.Path)
+	if err != nil {
+		return "", "skill " + s.Name + ": " + err.Error(), false
+	}
+
+	return SkillPrompt(s, string(body), task), "", true
+}

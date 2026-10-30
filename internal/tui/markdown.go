@@ -98,7 +98,12 @@ func renderMarkdown(text string, width int) []string {
 		}
 	}
 
-	return lines
+	// Glamour wraps to the width it is given, but not every block respects it:
+	// a list's level indent and a block quote's indent token are written after
+	// the wrap, and a code block is indented without being wrapped at all. A
+	// row wider than the width gives the viewport something to scroll to
+	// horizontally, so the overflow is wrapped here.
+	return wrapLines(lines, width)
 }
 
 // trimStyledRight drops glamour's trailing padding, including the escape

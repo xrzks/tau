@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/xrzks/tau/internal/core"
 )
@@ -24,7 +25,7 @@ func (Write) Name() string { return "write" }
 func (r Write) Schema() core.Schema {
 	return core.Schema{
 		Name:        r.Name(),
-		Description: "Write a complete file, creating parent directories. Overwrites existing content.",
+		Description: "Write a complete file, creating parent directories. Overwrites existing content. An existing CRLF file keeps its CRLF line endings; new files are written with LF.",
 		Params: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -58,16 +59,35 @@ func (w Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	}
 
 	mode := os.FileMode(0o644)
+	content := *a.Content
 	if info, err := os.Stat(a.Path); err == nil {
 		if info.IsDir() {
 			return "", fmt.Errorf("write: %s is a directory", a.Path)
 		}
 		mode = info.Mode().Perm()
+		content = keepCRLF(a.Path, content)
 	}
 
-	if err := writeAtomic(a.Path, []byte(*a.Content), mode); err != nil {
+	if err := writeAtomic(a.Path, []byte(content), mode); err != nil {
 		return "", fmt.Errorf("write: %w", err)
 	}
 
-	return fmt.Sprintf("wrote %d bytes to %s", len(*a.Content), a.Path), nil
+	return fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path), nil
+}
+
+// keepCRLF restores the line endings of an existing CRLF file. read strips \r,
+// so a model that reads and rewrites a CRLF checkout would otherwise turn the
+// whole file into LF and produce a file-wide diff. New files, content that
+// already carries carriage returns, and files with LF or mixed endings are
+// written unchanged.
+func keepCRLF(path, content string) string {
+	if strings.Contains(content, "\r") {
+		return content
+	}
+	data, _, err := readFileBounded(path)
+	if err != nil || isBinary(data) || !allCRLF(data) {
+		return content
+	}
+
+	return strings.ReplaceAll(content, "\n", "\r\n")
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/xrzks/tau/internal/files"
 )
 
 // pickerRepository creates only the metadata needed for an empty repository;
@@ -79,7 +81,7 @@ func TestListFilesRespectsGitIgnores(t *testing.T) {
 
 	want := []string{".env.example", ".gitignore", "README.md", "café.go", "dist/keep.txt", "line\nbreak.txt", "space name.txt", "src/.gitignore", "src/main.go", "tracked.generated"}
 	slices.Sort(want)
-	if got := listFiles(context.Background(), root); !slices.Equal(got, want) {
+	if got := files.List(context.Background(), root); !slices.Equal(got, want) {
 		t.Fatalf("listFiles = %q, want %q", got, want)
 	}
 }
@@ -96,7 +98,7 @@ func TestListFilesScopesGitPathsToWorkingDirectory(t *testing.T) {
 		t.Fatalf("stage fixture: %v\n%s", err, out)
 	}
 	want := []string{"new.go", "src/main.go"}
-	if got := listFiles(context.Background(), filepath.Join(root, "nested")); !slices.Equal(got, want) {
+	if got := files.List(context.Background(), filepath.Join(root, "nested")); !slices.Equal(got, want) {
 		t.Fatalf("nested listFiles = %q, want %q", got, want)
 	}
 }
@@ -112,7 +114,7 @@ func TestListFilesSupportsGitDirectoryPointer(t *testing.T) {
 	writePickerFile(t, root, "main.go", "")
 	writePickerFile(t, root, "target/app", "")
 	want := []string{".gitignore", "main.go"}
-	if got := listFiles(context.Background(), root); !slices.Equal(got, want) {
+	if got := files.List(context.Background(), root); !slices.Equal(got, want) {
 		t.Fatalf("pointer listFiles = %q, want %q", got, want)
 	}
 }
@@ -121,7 +123,7 @@ func TestListFilesDoesNotWalkAnEmptyGitListing(t *testing.T) {
 	root := pickerRepository(t)
 	writePickerFile(t, root, ".gitignore", "*\n")
 	writePickerFile(t, root, "ignored.go", "")
-	if got := listFiles(context.Background(), root); len(got) != 0 {
+	if got := files.List(context.Background(), root); len(got) != 0 {
 		t.Fatalf("empty Git listing fell back to a walk: %q", got)
 	}
 }
@@ -134,7 +136,7 @@ func TestListFilesFallsBackWithoutGit(t *testing.T) {
 	writePickerFile(t, root, "node_modules/pkg/lib.js", "")
 	t.Setenv("PATH", t.TempDir())
 	want := []string{"main.go", "vendor/pkg.go"}
-	if got := listFiles(context.Background(), root); !slices.Equal(got, want) {
+	if got := files.List(context.Background(), root); !slices.Equal(got, want) {
 		t.Fatalf("fallback listFiles = %q, want %q", got, want)
 	}
 }
@@ -144,10 +146,10 @@ func TestListFilesHonorsCancellation(t *testing.T) {
 	writePickerFile(t, root, "main.go", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := listFiles(ctx, root); len(got) != 0 {
+	if got := files.List(ctx, root); len(got) != 0 {
 		t.Fatalf("canceled listFiles = %q", got)
 	}
-	if got := walkFiles(ctx, root); len(got) != 0 {
+	if got := files.Walk(ctx, root); len(got) != 0 {
 		t.Fatalf("canceled walkFiles = %q", got)
 	}
 }

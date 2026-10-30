@@ -196,3 +196,37 @@ func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
 		t.Fatal("meta record carries a role; readers distinguish it by type")
 	}
 }
+
+// A run that never messages is not a session: meta stays staged and nothing
+// reaches the writer.
+func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+
+	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
+		t.Fatalf("RecordMeta: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("meta alone wrote %q, want nothing", buf.String())
+	}
+
+	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d lines, want meta and the message:\n%s", len(lines), buf.String())
+	}
+
+	var meta, msg map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+		t.Fatalf("meta line is not JSON: %v (%q)", err, lines[0])
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &msg); err != nil {
+		t.Fatalf("message line is not JSON: %v (%q)", err, lines[1])
+	}
+	if meta["type"] != "meta" || meta["seq"] != float64(1) || msg["role"] != "user" || msg["seq"] != float64(2) {
+		t.Fatalf("meta = %v, message = %v", meta, msg)
+	}
+}

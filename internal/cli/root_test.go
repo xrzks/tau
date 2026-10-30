@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,30 +16,101 @@ import (
 	"github.com/xrzks/tau/internal/agent"
 )
 
-func TestPromptGiven(t *testing.T) {
-	cases := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{name: "absent", args: nil, want: false},
-		{name: "empty value", args: []string{"-p", ""}, want: true},
-		{name: "value", args: []string{"-p", "fix the tests"}, want: true},
-		{name: "other flag only", args: []string{"--debug"}, want: false},
+func TestMainHelpDescribesDeepSeek(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
 	}
+	for _, want := range []string{
+		"DeepSeek coding agent; requires DEEPSEEK_API_KEY",
+		"DeepSeek model (default deepseek-flash; overrides TAU_MODEL)",
+		"advanced: override the DeepSeek API base URL for chat, search and fetch",
+		"default https://api.deepseek.com; overrides TAU_BASE_URL",
+	} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("usage missing %q:\n%s", want, stderr.String())
+		}
+	}
+}
 
-	for _, tc := range cases {
+func TestMainRequiresDeepSeekAPIKey(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "not-a-deepseek-key")
+	t.Setenv("OPENROUTER_API_KEY", "not-a-deepseek-key")
+	t.Setenv("TAU_REASONING_EFFORT", "high")
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		baseURL string
+	}{
+		{name: "defaults"},
+		{name: "custom endpoint flag", args: []string{"--model", "custom", "--base-url", "https://proxy.example.com"}},
+		{name: "custom endpoint environment", baseURL: "https://proxy.example.com"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fs := flag.NewFlagSet("tau", flag.ContinueOnError)
-			fs.SetOutput(&bytes.Buffer{})
-			fs.String("p", "", "")
-			fs.Bool("debug", false, "")
-
-			if err := fs.Parse(tc.args); err != nil {
-				t.Fatalf("Parse(%q): %v", tc.args, err)
+			t.Setenv("TAU_MODEL", "")
+			t.Setenv("TAU_BASE_URL", tc.baseURL)
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"-p", "hi"}, tc.args...)
+			if code := Main(args, &stdout, &stderr); code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 			}
-			if got := promptGiven(fs); got != tc.want {
-				t.Fatalf("promptGiven(%q) = %v, want %v", tc.args, got, tc.want)
+			if got := stderr.String(); got != "tau: DEEPSEEK_API_KEY is not set\n" {
+				t.Fatalf("stderr = %q, want the missing DeepSeek key error", got)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", stdout.String())
+			}
+		})
+	}
+}
+
+func TestMainCustomEndpointUsesDeepSeekKey(t *testing.T) {
+	for _, source := range []string{"environment", "flags"} {
+		t.Run(source, func(t *testing.T) {
+			var gotAuth, gotPath, gotModel string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
+				var body struct {
+					Model string `json:"model"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				gotModel = body.Model
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+			}))
+			t.Cleanup(srv.Close)
+
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+			t.Setenv("TAU_REASONING_EFFORT", "high")
+			t.Setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
+			t.Setenv("OPENAI_API_KEY", "wrong-key")
+			t.Setenv("OPENROUTER_API_KEY", "wrong-key")
+			t.Setenv("TAU_MODEL", "deepseek-custom")
+			t.Setenv("TAU_BASE_URL", srv.URL)
+			args := []string{"-p", "hi"}
+			if source == "flags" {
+				t.Setenv("TAU_MODEL", "wrong-model")
+				t.Setenv("TAU_BASE_URL", "https://unused.example.com")
+				args = append(args, "--model", "deepseek-custom", "--base-url", srv.URL)
+			}
+
+			var stdout, stderr bytes.Buffer
+			if code := Main(args, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
+			}
+			if gotAuth != "Bearer deepseek-test-key" || gotPath != "/chat/completions" || gotModel != "deepseek-custom" {
+				t.Fatalf("request auth = %q, path = %q, model = %q", gotAuth, gotPath, gotModel)
+			}
+			if got := stdout.String(); got != "ok\n" {
+				t.Fatalf("stdout = %q, want the headless answer", got)
 			}
 		})
 	}
@@ -241,7 +311,7 @@ func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeErr := errors.New("first output error")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
-			sink, finish := headlessSink(stdout, io.Discard)
+			sink, finish := headlessSink(stdout, io.Discard, nil)
 			sink(agent.Event{Kind: agent.EventTextDelta, Text: tc.text})
 			if err := finish(); !errors.Is(err, writeErr) {
 				t.Fatalf("finish() = %v, want %v", err, writeErr)
@@ -258,15 +328,62 @@ func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
 
 func TestHeadlessSinkReportsToolErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr)
+	sink, _ := headlessSink(&stdout, &stderr, nil)
 
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1", IsError: true})
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
 
-	if !strings.Contains(stderr.String(), "[tool] error: boom\nexit code 1\n") {
-		t.Fatalf("stderr = %q, want the tool error", stderr.String())
+	if got := stderr.String(); got != "[tool] error: boom\nexit code 1\n" {
+		t.Fatalf("stderr = %q, want only the tool error", got)
 	}
-	if !strings.Contains(stderr.String(), "[tool] done (2 bytes)") {
-		t.Fatalf("stderr = %q, want the done line", stderr.String())
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
+	}
+}
+
+func TestMainHelpOnlyListsTerminalModes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	for _, want := range []string{"USAGE:", "tau [flags]", "interactive TUI", "-p", "-model"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("usage missing %q:\n%s", want, stderr.String())
+		}
+	}
+	for _, removed := range []string{"serve", "-addr", "-token", "-allow-remote"} {
+		if strings.Contains(stderr.String(), removed) {
+			t.Fatalf("usage still advertises %q:\n%s", removed, stderr.String())
+		}
+	}
+}
+
+func TestMainRejectsWebInterfaceArguments(t *testing.T) {
+	// Removed entry points must fail before environment setup, even without a key.
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "subcommand", args: []string{"serve"}, want: `unexpected argument "serve"`},
+		{name: "subcommand help", args: []string{"serve", "-h"}, want: `unexpected argument "serve"`},
+		{name: "launcher flag", args: []string{"--serve"}, want: "flag provided but not defined"},
+		{name: "address", args: []string{"-addr", "127.0.0.1:0"}, want: "flag provided but not defined"},
+		{name: "token", args: []string{"-token", "secret"}, want: "flag provided but not defined"},
+		{name: "remote", args: []string{"-allow-remote"}, want: "flag provided but not defined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Main(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", stdout.String())
+			}
+		})
 	}
 }

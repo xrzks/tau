@@ -18,7 +18,7 @@ import (
 )
 
 // Provider is the model backend. Providers implement core.Stream and import
-// core only, never this package (D1).
+// core only, never this package.
 type Provider interface {
 	Stream(ctx context.Context, req core.Request) (core.Stream, error)
 }
@@ -59,12 +59,22 @@ const (
 
 // Agent is the loop. Messages persist across Run calls so the conversation
 // continues across turns.
+//
+// An Agent is not safe for concurrent use: Run mutates the transcript, the
+// call-id sequence and the posture, and Session appends from that goroutine
+// only. A front end must serialize Run, Reset and the mode flips it makes
+// between them. The TUI does this by refusing input while a run is live.
 type Agent struct {
 	cfg Config
 
 	messages []core.Message
 	idSeq    int
 	ids      map[string]bool
+	// readOnly and modeSeen hold the posture the transcript was last told
+	// about. modeSeen separates the first run, which the system prompt already
+	// covers, from a flip between turns, which needs a message of its own.
+	readOnly bool
+	modeSeen bool
 }
 
 // New returns an agent. Numeric knobs that are zero or negative take the
@@ -94,9 +104,32 @@ func New(cfg Config) *Agent {
 
 // Reset drops the conversation, so the next Run starts a new context. The
 // call-id sequence is kept: ids must stay unique across every Run, and the
-// history that used them is gone either way.
+// history that used them is gone either way. The posture is forgotten too: the
+// fresh system prompt states it, so no note has to.
 func (a *Agent) Reset() {
 	a.messages = nil
+	a.modeSeen = false
+}
+
+// SetReasoningEffort changes the thinking level that the next request carries.
+// The front end calls it between runs, so the level is not swapped underneath a
+// request that is already streaming.
+func (a *Agent) SetReasoningEffort(effort string) {
+	a.cfg.ReasoningEffort = effort
+}
+
+// noteMode tells the model when /ro flipped since the last run. The mode is a
+// session property the tool set enforces, so the model has to hear about it in
+// the transcript: the rebuilt system prompt is easy to miss mid-conversation,
+// and a model that was told to plan in write mode keeps planning writes.
+func (a *Agent) noteMode(readOnly bool) {
+	flipped := a.modeSeen && a.readOnly != readOnly
+	a.readOnly = readOnly
+	a.modeSeen = true
+
+	if flipped {
+		a.append(core.Message{Role: core.RoleSystem, Text: modeNote(readOnly)})
+	}
 }
 
 // Run executes one user turn to completion. Every return path leaves the
@@ -105,7 +138,10 @@ func (a *Agent) Reset() {
 // results can close them; a cancelled step keeps the partial generation.
 func (a *Agent) Run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
-	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, a.cfg.Mode.ReadOnly())
+	readOnly := a.cfg.Mode.ReadOnly()
+	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, readOnly)
+	// Before the user text: a /ro flip belongs to the turn that runs in it.
+	a.noteMode(readOnly)
 
 	if input != "" {
 		a.append(core.Message{Role: core.RoleUser, Text: input})
@@ -227,7 +263,7 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 }
 
 // runCalls executes calls in order. Every call gets exactly one result, even
-// when the run is cancelled partway through (D6).
+// when the run is cancelled partway through.
 func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 	for i, call := range calls {
 		if ctx.Err() != nil {
@@ -238,7 +274,7 @@ func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 		c := call
 		a.emit(Event{Kind: EventCallStart, Call: &c})
 		content, isErr := a.execCall(ctx, call)
-		a.emit(Event{Kind: EventCallEnd, Text: content, IsError: isErr})
+		a.emit(Event{Kind: EventCallEnd, Call: &c, Text: content, IsError: isErr})
 		a.appendResult(call, content, isErr)
 
 		if ctx.Err() != nil {
@@ -300,7 +336,7 @@ func (a *Agent) closeCalls(calls []core.CallPart, reason string) {
 	for _, call := range calls {
 		c := call
 		a.emit(Event{Kind: EventCallStart, Call: &c})
-		a.emit(Event{Kind: EventCallEnd, Text: reason, IsError: true})
+		a.emit(Event{Kind: EventCallEnd, Call: &c, Text: reason, IsError: true})
 		a.appendResult(call, reason, true)
 	}
 }

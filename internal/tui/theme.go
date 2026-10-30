@@ -11,7 +11,7 @@ import (
 // painted per style — so the app looks the same whatever scheme the terminal
 // itself runs. Bubble Tea downsamples the truecolor values for a narrower
 // colour profile and drops them for a terminal without colour, where the
-// layout and the spinner glyphs still read (D11).
+// layout and the spinner glyphs still read.
 const (
 	hexBase          = "#232136"
 	hexSurface       = "#2a273f"
@@ -59,6 +59,12 @@ var (
 	styleCallName     = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
 	styleCallArgs     = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
 
+	// The result rows sit under their call: a quiet status for what worked, the
+	// alert colour for what did not, and a muted hint for the rest.
+	styleCallOk   = lipgloss.NewStyle().Foreground(colFoam).Background(colBase)
+	styleCallErr  = lipgloss.NewStyle().Foreground(colRose).Background(colBase)
+	styleCallHint = lipgloss.NewStyle().Foreground(colMuted).Background(colBase)
+
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove).Background(colBase)
 	styleNoticeText = lipgloss.NewStyle().Foreground(colRose).Background(colBase)
 
@@ -81,7 +87,7 @@ var (
 	styleStatusThinking = lipgloss.NewStyle().Foreground(colRose).Background(colBase)
 	styleStatusStat     = lipgloss.NewStyle().Foreground(colGold).Background(colBase)
 	styleStatusPeak     = lipgloss.NewStyle().Foreground(colLove).Background(colBase)
-	styleSpinner        = lipgloss.NewStyle().Foreground(colLove).Background(colBase)
+	styleSpinner        = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleIndicator      = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
 	styleIndicatorTool  = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
 )

@@ -224,7 +224,7 @@ func checkURL(raw string) error {
 }
 
 // post sends one JSON request to the web API and decodes the JSON reply. A
-// non-200 status becomes a webError carrying the API's message.
+// non-200 status becomes an httpx.StatusError carrying the API's message.
 func (c Config) post(ctx context.Context, path string, body, out any) error {
 	if c.APIKey == "" {
 		return errors.New("no API key configured")
@@ -264,28 +264,13 @@ func (c Config) post(ctx context.Context, path string, body, out any) error {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return &webError{Status: resp.StatusCode, Message: errorMessage(data)}
+		return &httpx.StatusError{Status: resp.StatusCode, Body: errorMessage(data)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 
 	return nil
-}
-
-// webError is a non-200 response from the web API.
-type webError struct {
-	Status  int
-	Message string
-}
-
-func (e *webError) Error() string {
-	msg := e.Message
-	if msg == "" {
-		msg = http.StatusText(e.Status)
-	}
-
-	return fmt.Sprintf("%d: %s", e.Status, msg)
 }
 
 // errorMessage pulls the message out of the API's OpenAI-shaped error body,

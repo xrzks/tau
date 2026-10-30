@@ -133,6 +133,31 @@ func TestMarkdownRendersTable(t *testing.T) {
 	}
 }
 
+// A list's level indent and a quote's indent token are written after glamour
+// has wrapped, and a code block is indented without being wrapped at all, so a
+// row can come out past the width. The viewport scrolls horizontally as soon as
+// one does.
+func TestMarkdownStaysWithinWidth(t *testing.T) {
+	text := strings.Join([]string{
+		"> " + strings.Repeat("quoted ", 20),
+		"",
+		"- item",
+		"  - " + strings.Repeat("nested ", 20),
+		"",
+		"```",
+		strings.Repeat("x", 200),
+		"```",
+	}, "\n")
+
+	for _, width := range []int{20, 33, 40, 80, 120} {
+		for i, line := range renderMarkdown(text, width) {
+			if got := ansi.StringWidth(line); got > width {
+				t.Errorf("width %d: line %d is %d cells: %q", width, i, got, ansi.Strip(line))
+			}
+		}
+	}
+}
+
 func TestMarkdownSanitizesHTML(t *testing.T) {
 	got := plainMarkdown(t, "<b>bold</b>", 80)
 
@@ -162,7 +187,7 @@ func TestMarkdownLeavesLiteralTextAlone(t *testing.T) {
 func TestUserPromptStaysLiteral(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
-	m.addBlock(block{kind: blockUserText, text: "**not bold**"})
+	m.transcript.add(block{kind: blockUserText, text: "**not bold**"})
 
 	lines, _ := m.renderLines()
 	got := ansi.Strip(lines[1])
