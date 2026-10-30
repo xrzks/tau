@@ -69,6 +69,8 @@ type Meta struct {
 	BaseURL  string   `json:"base_url,omitempty"`
 	Argv     []string `json:"argv,omitempty"`
 	ReadOnly bool     `json:"read_only"`
+	// NoSandbox records a run that was started outside the container boundary.
+	NoSandbox bool `json:"no_sandbox,omitempty"`
 }
 
 // RecordMeta stages the meta record.

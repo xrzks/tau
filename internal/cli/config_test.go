@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,20 @@ import (
 
 	"github.com/xrzks/tau/internal/agent"
 )
+
+// parseFlags runs the command with a runner that records the resolved
+// configuration instead of starting an agent.
+func parseFlags(args []string, stderr io.Writer) (config, error) {
+	var parsed config
+	cmd := newCommand(&parsed, stderr, func(cfg config) int {
+		parsed = cfg
+
+		return 0
+	})
+	err := cmd.Run(context.Background(), append([]string{"tau"}, args...))
+
+	return parsed, err
+}
 
 func TestConfigResolution(t *testing.T) {
 	for _, tc := range []struct {
@@ -66,9 +82,6 @@ func TestConfigResolution(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseFlags: %v; stderr = %q", err, stderr.String())
 			}
-			if err := cfg.resolve(); err != nil {
-				t.Fatalf("resolve: %v", err)
-			}
 			want := tc.want
 			want.apiKey = "test-key"
 			if want.budget == 0 {
@@ -88,11 +101,9 @@ func TestConfigResolution(t *testing.T) {
 func TestEmptyPromptRejected(t *testing.T) {
 	for _, prompt := range []string{"", "  \n"} {
 		var stderr bytes.Buffer
-		if _, err := parseFlags([]string{"-p", prompt}, &stderr); err == nil {
-			t.Fatalf("parseFlags(-p %q) succeeded, want a rejection", prompt)
-		}
-		if !strings.Contains(stderr.String(), "needs a prompt") {
-			t.Fatalf("stderr = %q, want a diagnostic about the prompt", stderr.String())
+		_, err := parseFlags([]string{"-p", prompt}, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "needs a prompt") {
+			t.Fatalf("parseFlags(-p %q) = %v, want a rejection", prompt, err)
 		}
 	}
 }

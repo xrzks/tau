@@ -1,0 +1,318 @@
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	image = "localhost/tau:latest"
+	// noPodman is the one wording for the one problem, wherever it is noticed.
+	noPodman = "the sandbox needs podman on PATH; pass --no-sandbox to run without it"
+)
+
+type mount struct {
+	src, dst string
+	ro       bool
+}
+
+func (m mount) spec() string {
+	spec := "type=bind,src=" + m.src + ",dst=" + m.dst
+	if m.ro {
+		return spec + ",ro"
+	}
+
+	return spec
+}
+
+// launch is one resolved container launch: the paths it mounts, the environment
+// it forwards and the arguments tau receives inside.
+type launch struct {
+	WorkDir string
+	Home    string
+	State   string
+	// Binary is the prebuilt Linux companion, always mounted as the entrypoint.
+	Binary string
+	Mounts []mount
+	Env    []string
+	Extra  []string // TAU_SANDBOX_ARGS, raw Podman options
+	Args   []string
+
+	tty     bool
+	mounted map[string]bool
+}
+
+// newLaunch resolves everything the container needs. It creates the directories it
+// will mount but runs neither Go nor Podman.
+func newLaunch(opts Options, binary string) (*launch, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve $HOME: %w", err)
+	}
+	if home, err = filepath.EvalSymlinks(home); err != nil {
+		return nil, fmt.Errorf("cannot resolve $HOME: %w", err)
+	}
+
+	work := opts.Scratch
+	if work == "" {
+		if work, err = os.Getwd(); err != nil {
+			return nil, err
+		}
+	} else if err := os.MkdirAll(work, 0o755); err != nil {
+		return nil, fmt.Errorf("scratch directory: %w", err)
+	}
+	if work, err = filepath.Abs(work); err != nil {
+		return nil, err
+	}
+	if work, err = filepath.EvalSymlinks(work); err != nil {
+		return nil, err
+	}
+	if within(home, work) {
+		return nil, errors.New("workdir contains $HOME, cd into a project")
+	}
+
+	state := StateDir()
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
+	}
+	if state, err = filepath.EvalSymlinks(state); err != nil {
+		return nil, err
+	}
+
+	p := &launch{
+		WorkDir: work,
+		Home:    home,
+		State:   state,
+		Args:    opts.Args,
+		Binary:  binary,
+		tty:     tty(),
+		mounted: make(map[string]bool),
+	}
+	p.Extra = strings.Fields(os.Getenv("TAU_SANDBOX_ARGS"))
+
+	p.addMount(work, work, false)
+	p.addMount(state, state, false)
+
+	// The .env files are masked individually, on top of the workdir mount. The
+	// engine sorts mounts parent-first, so the mask is what hides the contents,
+	// not the order they are listed in.
+	for _, f := range envFiles(work) {
+		p.addMount("/dev/null", f, true)
+	}
+
+	// Git metadata is read-only as a whole, which is what keeps hooks, config
+	// and the index out of reach. A worktree's .git is a file, and a nested
+	// launch inherits only metadata.
+	g := gitRepo(work)
+	switch {
+	case g.dir != "":
+		if g.top != "" {
+			p.addMount(filepath.Join(g.top, ".git"), filepath.Join(g.top, ".git"), true)
+		}
+		p.addMount(g.common, g.common, true)
+		if !within(g.dir, g.common) {
+			p.addMount(g.dir, g.dir, true)
+		}
+	case exists(filepath.Join(work, ".git")):
+		// No usable host Git to resolve with; still never expose a writable .git.
+		p.addMount(filepath.Join(work, ".git"), filepath.Join(work, ".git"), true)
+	}
+
+	if gitconfig := filepath.Join(home, ".gitconfig"); exists(gitconfig) {
+		p.addMount(gitconfig, gitconfig, true)
+	}
+	if skills := filepath.Join(home, ".agents", "skills"); isDir(skills) {
+		p.addMount(skills, skills, true)
+	}
+	p.addMount(p.Binary, "/usr/local/bin/tau", true)
+
+	p.Env = environment(home, state)
+
+	return p, nil
+}
+
+func (p *launch) addMount(src, dst string, ro bool) {
+	if p.mounted[dst] {
+		return
+	}
+	p.mounted[dst] = true
+	p.Mounts = append(p.Mounts, mount{src: src, dst: dst, ro: ro})
+}
+
+// argv is the Podman command line, with this process's tau arguments at the end.
+func (p *launch) argv() []string {
+	argv := []string{"podman", "run", "--rm", "--init", "--pull=never"}
+	if p.tty {
+		argv = append(argv, "-it")
+	} else {
+		argv = append(argv, "-i")
+	}
+	argv = append(argv,
+		// The TUI owns ctrl-p; Podman's detach sequence would steal it.
+		"--detach-keys=",
+		"--userns=keep-id", "--cap-drop=all",
+		"--security-opt", "no-new-privileges",
+		"--security-opt", "label=disable",
+		"--read-only",
+		"--tmpfs=/tmp:rw,exec,mode=1777",
+		"--mount", "type=tmpfs,dst="+p.Home+",tmpfs-mode=0755,exec,U=true",
+		// Named volumes survive --rm.
+		"--mount", "type=volume,src=tau-go-mod,dst=/tmp/go/pkg/mod",
+		"--mount", "type=volume,src=tau-go-build,dst=/tmp/go-cache",
+		"-w", p.WorkDir,
+	)
+	for _, e := range p.Env {
+		argv = append(argv, "-e", e)
+	}
+	for _, m := range p.Mounts {
+		argv = append(argv, "--mount", m.spec())
+	}
+	argv = append(argv, p.Extra...)
+	argv = append(argv, image)
+	argv = append(argv, p.Args...)
+
+	return argv
+}
+
+// environment is a short allowlist, not a copy of the host's.
+func environment(home, state string) []string {
+	term := os.Getenv("TERM")
+	// The pty is Podman's and the image carries Debian's minimal terminfo, which
+	// has no entry for kitty, ghostty, wezterm or tmux-256color. Advertising a
+	// base the image knows lets COLORTERM carry the truecolor bit.
+	if term == "" || term == "dumb" {
+		term = "dumb"
+	} else {
+		term = "xterm-256color"
+	}
+
+	env := []string{
+		"HOME=" + home,
+		"GOPATH=/tmp/go",
+		"GOCACHE=/tmp/go-cache",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM=1",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=safe.directory",
+		"GIT_CONFIG_VALUE_0=*",
+		"TERM=" + term,
+		// The state directory's resolved path, not the host's spelling of it:
+		// inside, StateDir re-derives it from this and the ephemeral $HOME, and
+		// a symlinked parent on the host would otherwise name a different path.
+		"XDG_STATE_HOME=" + filepath.Dir(state),
+		// The container it launches is the one boundary tau can vouch for.
+		SandboxedEnv + "=1",
+	}
+	// A forwarded name cannot override a value set here: TAU_SANDBOX_ENV naming
+	// HOME or XDG_STATE_HOME would otherwise disagree with the mounts.
+	fixed := make(map[string]bool, len(env))
+	for _, entry := range env {
+		fixed[strings.SplitN(entry, "=", 2)[0]] = true
+	}
+	for _, name := range forwarded() {
+		if !fixed[name] {
+			env = append(env, name)
+		}
+	}
+
+	return env
+}
+
+// forwarded names the variables the container inherits from the host. Each is
+// passed by name, so Podman reads its value from this process.
+func forwarded() []string {
+	names := []string{
+		"COLORTERM", "NO_COLOR", "LANG", "LC_ALL", "TZ",
+		"TAU_MODEL", "TAU_BASE_URL", "TAU_REASONING_EFFORT", "TAU_SYSTEM_PROMPT_FILE",
+		"DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+	}
+	names = append(names, strings.Fields(os.Getenv("TAU_SANDBOX_ENV"))...)
+
+	var out []string
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := os.LookupEnv(name); ok {
+			out = append(out, name)
+		}
+	}
+
+	return out
+}
+
+// envFiles lists the .env files directly in dir; examples carry no secret.
+func envFiles(dir string) []string {
+	var out []string
+	for _, pattern := range []string{".env", ".env.*"} {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			continue
+		}
+		for _, f := range matches {
+			switch filepath.Ext(f) {
+			case ".example", ".sample", ".template":
+				continue
+			}
+			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
+				out = append(out, f)
+			}
+		}
+	}
+
+	return out
+}
+
+// gitInfo is the metadata discovery needs, resolved on the host.
+type gitInfo struct {
+	dir    string // --absolute-git-dir
+	common string // --git-common-dir
+	top    string // --show-toplevel
+}
+
+func gitRepo(work string) gitInfo {
+	if _, err := exec.LookPath("git"); err != nil {
+		return gitInfo{}
+	}
+	// One call answers all three, in this order, on a checkout that is a
+	// repository at all; anything else leaves the fields empty.
+	lines := strings.Split(strings.TrimRight(output("git", "-C", work, "rev-parse",
+		"--absolute-git-dir", "--git-common-dir", "--show-toplevel"), "\n"), "\n")
+	if len(lines) != 3 || lines[0] == "" {
+		return gitInfo{}
+	}
+	info := gitInfo{dir: lines[0], common: lines[1], top: lines[2]}
+	if !filepath.IsAbs(info.common) {
+		info.common = filepath.Join(work, info.common)
+	}
+	if resolved, err := filepath.EvalSymlinks(info.common); err == nil {
+		info.common = resolved
+	}
+
+	return info
+}
+
+// within reports whether path is dir or below it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+
+	return err == nil && (rel == "." || !strings.HasPrefix(rel, ".."))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
+}
+
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+
+	return err == nil && fi.IsDir()
+}

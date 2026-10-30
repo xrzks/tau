@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/sandbox"
 )
 
 // createStateFile makes dir and opens a new append-only state file in it.
@@ -85,15 +86,7 @@ func openSession(info agent.Info, meta agent.Meta) (*agent.Session, func()) {
 	return s, func() { _ = f.Close() }
 }
 
-// stateDir returns tau's state directory, honouring XDG_STATE_HOME.
+// stateDir returns tau's state directory, the same one the sandbox mounts.
 func stateDir() string {
-	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "tau")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
-
-	return filepath.Join(home, ".local", "state", "tau")
+	return sandbox.StateDir()
 }

@@ -1,5 +1,3 @@
-.git
-main
-tau
-*.log
-.taububble
+# The toolchain image needs no project files in its build context.
+**
+!Containerfile

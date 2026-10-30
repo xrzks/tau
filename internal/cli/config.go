@@ -21,9 +21,6 @@ const (
 	defaultReasoningEffort = "high"
 )
 
-// errHelp reports that the command printed its help instead of running.
-var errHelp = errors.New("help requested")
-
 type config struct {
 	prompt   string
 	model    string
@@ -36,11 +33,14 @@ type config struct {
 	budget   int
 }
 
-func newCommand(cfg *config, stderr io.Writer) *cli.Command {
+// newCommand builds the tau command. runner executes the resolved
+// configuration and returns the process exit code.
+func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Command {
 	return &cli.Command{
-		Name:      "tau",
-		Usage:     "DeepSeek coding agent; requires DEEPSEEK_API_KEY",
-		UsageText: "tau [flags]\n\n   DeepSeek coding agent; requires DEEPSEEK_API_KEY\n   with no -p, starts the interactive TUI",
+		Name:  "tau",
+		Usage: "DeepSeek coding agent; requires DEEPSEEK_API_KEY",
+		UsageText: "tau [flags]\n\n   DeepSeek coding agent; requires DEEPSEEK_API_KEY\n   with no -p, starts the interactive TUI\n" +
+			"   sandbox flags, before any other flag: --tmp [DIR], --no-sandbox, --dry-run",
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "p", Destination: &cfg.prompt, Usage: "run headless with this prompt"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
@@ -51,37 +51,39 @@ func newCommand(cfg *config, stderr io.Writer) *cli.Command {
 		},
 		Writer:    stderr,
 		ErrWriter: stderr,
-	}
-}
+		// The exit code belongs to Main, so the command must not print and
+		// exit on its own.
+		ExitErrHandler: func(context.Context, *cli.Command, error) {},
+		// One diagnostic, like every other usage error tau reports: urfave's
+		// own banner is followed by the full help and then by Main's copy of
+		// the same error, and the help is a flag away.
+		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+			fmt.Fprintf(stderr, "tau: %v\n", err)
 
-func parseFlags(args []string, stderr io.Writer) (config, error) {
-	var cfg config
-	cmd := newCommand(&cfg, stderr)
-	// Parsing only: Main runs the agent once the configuration is resolved.
-	cmd.Action = func(context.Context, *cli.Command) error { return nil }
-	err := cmd.Run(context.Background(), append([]string{"tau"}, args...))
-	// Positional arguments are rejected even when they came with -h, which
-	// would otherwise swallow them as a help topic.
-	if cmd.Args().Len() > 0 {
-		err := fmt.Errorf("unexpected argument %q", cmd.Args().First())
-		fmt.Fprintf(stderr, "tau: %v\n", err)
-		return cfg, err
-	}
-	if err != nil {
-		return cfg, err
-	}
-	if cmd.Bool("help") {
-		return cfg, errHelp
-	}
-	cfg.headless = cmd.IsSet("p")
-	if cfg.headless && strings.TrimSpace(cfg.prompt) == "" {
-		err := fmt.Errorf("-p needs a prompt; omit it to start the interactive TUI")
-		fmt.Fprintf(stderr, "tau: %v\n", err)
+			return cli.Exit("", 2)
+		},
+		ArgValidator: func(_ context.Context, cmd *cli.Command) error {
+			if args := cmd.Args(); args.Len() > 0 {
+				return fmt.Errorf("unexpected argument %q", args.First())
+			}
 
-		return cfg, err
-	}
+			return nil
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			cfg.headless = cmd.IsSet("p")
+			if cfg.headless && strings.TrimSpace(cfg.prompt) == "" {
+				return errors.New("-p needs a prompt; omit it to start the interactive TUI")
+			}
+			if err := cfg.resolve(); err != nil {
+				return err
+			}
+			if code := runner(*cfg); code != 0 {
+				return cli.Exit("", code)
+			}
 
-	return cfg, nil
+			return nil
+		},
+	}
 }
 
 func (cfg *config) resolve() error {

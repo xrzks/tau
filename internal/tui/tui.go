@@ -33,6 +33,8 @@ type Options struct {
 	// Mode is the session's read-only switch, shared with the tool set so /ro changes
 	// what the next call does.
 	Mode *tool.Mode
+	// Notice starts the transcript with a single notice, before any turn.
+	Notice string
 }
 
 // runPhase is the run's activity; its zero value is idle.
@@ -891,10 +893,18 @@ func Run(opts Options) error {
 	m.thinking = opts.ReasoningEffort
 	m.skills = opts.Skills
 	m.mode = opts.Mode
+	if opts.Notice != "" {
+		m.transcript.add(block{kind: blockNotice, text: opts.Notice})
+	}
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
 	m.prog = p
 	m.agent = opts.NewAgent(func(e agent.Event) { p.Send(eventMsg{event: e}) }, asker(p))
+
+	// A title escape becomes the tmux window name and turns automatic-rename off
+	// for that window; an empty title hands the naming back on exit.
+	fmt.Print("\x1b]2;τ\x07")
+	defer fmt.Print("\x1b]2;\x07")
 
 	_, err := p.Run()
 

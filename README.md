@@ -10,9 +10,25 @@ multi-provider client.
 
 ## Build
 
+Requires Go, [just](https://github.com/casey/just), and rootless Podman on the
+host. On macOS, start your Podman machine first.
+
+```sh
+just sandbox-image   # once; rebuild when container tools or the Go version change
+just build           # builds bin/tau and bin/tau-linux from the same source
+./bin/tau
 ```
-go build -o tau ./cmd/tau
-```
+
+After editing tau, run `just build` again. Startup never compiles code, builds an
+image, or falls back to another copy of tau. The image contains only the toolchain
+and tools; `bin/tau` mounts its Linux companion into it.
+
+To install, copy **both** `bin/tau` and `bin/tau-linux` into the same directory on
+`PATH`. The companion is located beside the actual executable, even if `tau` is
+invoked through a symlink or from another project. `go install` or `go run` alone
+does not provide the companion; use `--no-sandbox` for those workflows, or build
+and run the pair above. The Linux architecture defaults to the host's; override
+it at build time with `just arch=amd64 build` if your Podman machine needs it.
 
 ## Usage
 
@@ -25,6 +41,7 @@ tau -p "..." --debug     # also log under $XDG_STATE_HOME/tau/logs/
 ```
 
 Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort` and `-debug`.
+Launcher flags precede them and are described under "Container boundary".
 A failed tool call shows a status row — exit code, line count, duration — with
 the tail of its output; a successful call stays on its one call line, and
 `ctrl+o` shows a call's full output.
@@ -39,8 +56,19 @@ interrupted.
 
 ## Container boundary
 
-Run `./taububble` from a project directory to launch tau in rootless Podman. The
-launch directory and tau's state directory are writable; `~/.gitconfig` and
+tau runs its prebuilt Linux companion in rootless Podman. The process you start
+resolves the container command and runs Podman as its child, for both TUI and
+headless mode, so the pane stays named after tau rather than after the Podman
+client Podman re-executes. A missing companion, missing image or unavailable Podman is an
+error, never a reason to run unconfined. `--no-sandbox` is the one deliberate way out; it
+applies to that invocation only, and the session records it and says so once —
+in the transcript under the TUI, on stderr in headless mode. A tau started
+inside a container it did not launch — one carrying Podman's or Docker's
+marker — has no boundary of tau's own either, and says that instead of passing
+the container's for its own — unless `--no-sandbox` says so explicitly, which
+then names the reason the flag does.
+
+The launch directory and tau's state directory are writable; `~/.gitconfig` and
 `~/.agents/skills` are mounted read-only, and tau itself is the host-built
 binary bind-mounted at `/usr/local/bin/tau`. The rest of `$HOME` is an ephemeral
 tmpfs, and the rest of the host filesystem, host binaries, the SSH agent and the
@@ -51,11 +79,18 @@ survive `--rm`. Container paths equal host paths, so mounts reuse the paths the
 agent sees on the host. No ports are published: the container has outbound
 network only. A launch directory that contains `$HOME` is refused.
 
+The boundary protects the host, not the credential: `DEEPSEEK_API_KEY` is in the
+container's environment, so a prompt-injected `bash` command can print it.
+Keeping the key on the host and proxying the API would close that; it is not
+built.
+
 The environment is a short allowlist, not a copy of the host's: `COLORTERM`,
-`NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, `XDG_STATE_HOME`, the model settings
-(`TAU_MODEL`, `TAU_BASE_URL`, `TAU_REASONING_EFFORT`, `TAU_SYSTEM_PROMPT_FILE`),
-`DEEPSEEK_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, plus whatever `TAUBUBBLE_ENV`
-names. `TAU_SYSTEM_PROMPT_FILE` is forwarded unchanged, so the file is readable
+`NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, the model settings (`TAU_MODEL`,
+`TAU_BASE_URL`, `TAU_REASONING_EFFORT`, `TAU_SYSTEM_PROMPT_FILE`),
+`DEEPSEEK_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, plus whatever `TAU_SANDBOX_ENV`
+names. `XDG_STATE_HOME` is set, not forwarded, to the resolved parent of the
+mounted state directory, so transcripts and logs land in the mount even when the
+host path contains a symlink. `TAU_SYSTEM_PROMPT_FILE` is forwarded unchanged, so the file is readable
 only if it lies under a mounted path. `TERM` is rewritten to `xterm-256color`
 (or kept as `dumb`) because the pty belongs to Podman and the image carries
 Debian's minimal terminfo, which has no entry for kitty, ghostty, wezterm,
@@ -64,29 +99,20 @@ alacritty or `tmux-256color`; advertising a base the image knows lets
 cannot query.
 
 `--tmp [DIR]` runs tau from a scratch directory (default
-`${TMPDIR:-/tmp}/taububble-scratch`, also settable as `TAUBUBBLE_TMP_DIR`) and
-does not mount the host launch directory at all, which suits clean experiments.
-`TAUBUBBLE_DRYRUN=1 ./taububble` prints the planned command without building
-anything or contacting Podman. `TAUBUBBLE_ARGS` supplies raw Podman options, so
-it can weaken the boundary deliberately, e.g. `TAUBUBBLE_ARGS="--network=none"`.
+`${TMPDIR:-/tmp}/tau-scratch`) and does not mount the host launch directory at
+all, which suits clean experiments. `--dry-run` prints the planned Podman
+command without building anything or contacting the engine. `TAU_SANDBOX_ARGS`
+supplies raw Podman options, so it can weaken the boundary deliberately, e.g.
+`TAU_SANDBOX_ARGS="--network=none"`.
 
-Build the local image first with `./taububble --build`; the image holds only the
-toolchain and tools, so it needs rebuilding only when the Containerfile or the
-Go version changes. The Go version comes from `go.mod`; `TAUBUBBLE_GO_VERSION`
-overrides it. The launcher records that build in `.taububble/image-built` and
-trusts it on later launches instead of asking Podman, which would cost a second
-engine round trip before every run; if the image goes away behind its back
-(`podman rmi`, a reset Podman machine), Podman reports the missing image and
-`--build` restores it.
+`just sandbox-image` builds `localhost/tau:latest`, taking the Go version from
+`go.mod`. Rebuild it when the Containerfile or Go version changes; tau source
+changes need only `just build`. Every normal launch checks that the image exists.
+Running an installed pair needs neither Go nor a source checkout on the host.
 
-tau itself is compiled on the host (linux, host architecture, `CGO_ENABLED=0`)
-into `.taububble/tau-linux` and mounted read-only as the container's entrypoint,
-so editing the Go sources costs a recompile and never a `--build`. The launcher
-runs `go build` on every launch and lets Go's build cache decide what to
-recompile, which also covers the embedded system prompt and pricing calendar;
-a `find -newer` check instead rebuilt on unrelated edits like this README and
-still missed a restored tree whose mtimes had not moved. This needs Go on the
-host; `TAUBUBBLE_GOARCH` overrides the architecture.
+There is no runtime source discovery, binary cache, automatic build, or image-baked
+agent. The old `--build` flag and `TAUBUBBLE_*`, `TAU_SANDBOX_SRC`, and
+`TAU_SANDBOX_GOARCH` settings are no longer supported.
 
 Git metadata is resolved on the host before mounts are constructed and is
 mounted **read-only**: the repository's `.git`, and for a linked worktree or a
@@ -111,26 +137,26 @@ as empty read-only files, because they are secrets tau has no business reading.
 `.example`, `.sample`, and `.template` suffixes are left alone; nested and newly
 created files are not masked.
 
-### Launcher tests
+### Sandbox tests
 
-The default suite checks exact dry-run arguments using isolated Git fixtures; it
-requires Bash and Git but never invokes Podman or compiles anything:
+The default suite checks the exact Podman arguments using isolated Git fixtures;
+it requires Git but never invokes Podman or compiles anything:
 
 ```sh
 go test ./...
-go test ./tests -run TestTaububbleDryRun -v
+go test ./internal/sandbox -run TestPlan -v
 ```
 
 For actual mount isolation, run this **on the host** with a working rootless
-Podman installation and an already-built `localhost/taububble:latest` image:
+Podman installation and an already-built `localhost/tau:latest` image:
 
 ```sh
-TAUBUBBLE_TEST_PODMAN=1 go test ./tests -run TestTaububblePodman -count=1 -v
+TAU_SANDBOX_TEST_PODMAN=1 go test ./internal/sandbox -run TestPodman -count=1 -v
 ```
 
 The integration suite uses temporary repositories and an isolated home/state,
 replaces tau's entrypoint with a shell probe, and neither pulls nor builds an
-image; it builds the mounted tau binary if it is missing. It checks ordinary and
+image or binary. A fixture file stands in for the companion mount. It checks ordinary and
 linked checkouts at root and nested launch paths: Git metadata cannot be
 modified, removed, or added to, staging is refused, the read path still works,
 expected writable paths work, environment files are masked, and unrelated host
@@ -178,8 +204,8 @@ and refused, and every `bash` call is spawned inside
 `bwrap --ro-bind / / --dev /dev --die-with-parent`, so the working tree cannot be
 written from inside it (including `/tmp`, which means commands that need scratch
 space fail). The sandbox needs `bwrap` on `PATH`; without it `/ro` is refused,
-prompt included, rather than offering a weaker guarantee. The taububble image
-installs it.
+prompt included, rather than offering a weaker guarantee. The image installs
+it.
 
 Anything else beginning with a slash is sent to the model as ordinary text, so a
 path or a shell line is still a prompt.

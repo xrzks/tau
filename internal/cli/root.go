@@ -11,26 +11,36 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/urfave/cli/v3"
+
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/provider/openai"
+	"github.com/xrzks/tau/internal/sandbox"
 	"github.com/xrzks/tau/internal/tool"
 	"github.com/xrzks/tau/internal/tui"
 )
 
 // Main runs tau and returns the process exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
-	cfg, err := parseFlags(args, stderr)
-	if err != nil {
-		// parseFlags already printed the diagnostic or help to stderr.
-		if errors.Is(err, errHelp) {
-			return 0
-		}
-		return 2
-	}
-	if err := cfg.resolve(); err != nil {
+	var cfg config
+	cmd := newCommand(&cfg, stderr, func(cfg config) int { return run(cfg, stdout, stderr) })
+	// Parsing and running are one step: the command's action resolves the
+	// configuration and starts the agent, after help and usage errors have
+	// taken their leave.
+	err := cmd.Run(context.Background(), append([]string{"tau"}, args...))
+	var exit cli.ExitCoder
+	switch {
+	// Positional arguments are rejected even when they came with -h, which
+	// would otherwise swallow them as a help topic.
+	case cmd.Args().Len() > 0:
+		return fail(stderr, 2, fmt.Sprintf("unexpected argument %q", cmd.Args().First()))
+	case errors.As(err, &exit):
+		return exit.ExitCode()
+	case err != nil:
 		return fail(stderr, 2, err.Error())
 	}
-	return run(cfg, stdout, stderr)
+
+	return 0
 }
 
 func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
@@ -66,12 +76,18 @@ func run(cfg config, stdout, stderr io.Writer) int {
 		}
 	}()
 
+	// Leaving the boundary is per invocation: the session records it and the
+	// transcript says so once. Running inside somebody else's container is not
+	// the same kind of escape, so sandbox.Notice says something else.
+	notice := sandbox.Notice()
+
 	cwd, _ := os.Getwd()
 	session, closeSession := openSession(agent.Info{Cwd: cwd, Model: cfg.model}, agent.Meta{
-		Effort:   cfg.effort,
-		BaseURL:  cfg.baseURL,
-		Argv:     os.Args,
-		ReadOnly: mode.ReadOnly(),
+		Effort:    cfg.effort,
+		BaseURL:   cfg.baseURL,
+		Argv:      os.Args,
+		ReadOnly:  mode.ReadOnly(),
+		NoSandbox: notice != "",
 	})
 	defer closeSession()
 
@@ -92,12 +108,17 @@ func run(cfg config, stdout, stderr io.Writer) int {
 			ReasoningEffort: cfg.effort,
 			Skills:          skills,
 			Mode:            mode,
+			Notice:          notice,
 		})
 		if err != nil {
 			return fail(stderr, 1, err.Error())
 		}
 
 		return 0
+	}
+
+	if notice != "" {
+		fmt.Fprintf(stderr, "tau: %s\n", notice)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

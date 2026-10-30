@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/sandbox"
 )
 
 func TestMainHelpDescribesDeepSeek(t *testing.T) {
@@ -188,6 +189,50 @@ func TestMainListsSkillsInSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestMainAnnouncesNoSandbox(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct{ reason, want string }{
+		{sandbox.DisabledReason, "read and write anywhere"},
+		{sandbox.ForeignReason, "did not launch"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("DEEPSEEK_API_KEY", "test")
+			t.Setenv("TAU_MODEL", "")
+			t.Setenv("TAU_BASE_URL", "")
+			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+			state := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", state)
+			t.Setenv(sandbox.NoSandboxEnv, tc.reason)
+
+			var stdout, stderr bytes.Buffer
+			if code := Main([]string{"-p", "hi", "--base-url", srv.URL}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want a notice naming %q", stderr.String(), tc.want)
+			}
+			sessions, err := filepath.Glob(filepath.Join(state, "tau", "sessions", "*.jsonl"))
+			if err != nil || len(sessions) != 1 {
+				t.Fatalf("session files = %v, err = %v", sessions, err)
+			}
+			meta, err := os.ReadFile(sessions[0])
+			if err != nil {
+				t.Fatalf("read session: %v", err)
+			}
+			if !strings.Contains(string(meta), `"no_sandbox":true`) {
+				t.Fatalf("session meta does not record the missing boundary: %s", meta)
+			}
+		})
+	}
+}
+
 func TestInvalidReasoningEffortIsUsageError(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "test")
 	t.Setenv("TAU_REASONING_EFFORT", "")
@@ -336,6 +381,11 @@ func TestMainRejectsWebInterfaceArguments(t *testing.T) {
 			}
 			if stdout.Len() != 0 {
 				t.Fatalf("unexpected stdout: %q", stdout.String())
+			}
+			// One diagnostic: urfave's banner, its help dump and Main's copy of
+			// the same error must not stack up as three ways of saying it.
+			if got := strings.Count(stderr.String(), tc.want); got != 1 {
+				t.Fatalf("stderr says %q %d times, want once:\n%s", tc.want, got, stderr.String())
 			}
 		})
 	}
