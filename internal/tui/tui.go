@@ -23,9 +23,7 @@ import (
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// Options wires the TUI to the agent factory. The factory is called once the
-// program exists, so the TUI can hand the agent a sink that posts to it and an
-// asker that puts a question to the same screen.
+// Options wires the TUI to the agent factory.
 type Options struct {
 	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	Model    string
@@ -33,9 +31,8 @@ type Options struct {
 	ReasoningEffort string
 	// Skills are the user-level skills /skill can list and load.
 	Skills []agent.Skill
-	// Mode is the session's read-only switch, shared with the tool set so /ro
-	// changes what the next call does. Nil means this host cannot enforce
-	// read-only mode, and /ro refuses instead of pretending.
+	// Mode is the session's read-only switch, shared with the tool set so /ro changes
+	// what the next call does.
 	Mode *tool.Mode
 }
 
@@ -71,8 +68,7 @@ type model struct {
 	composer composer
 	// transcript owns the conversation and the cache that renders it.
 	transcript transcript
-	// vp shows the transcript. Output follows the tail while the viewport is
-	// at the bottom, and holds still once the user scrolls away.
+	// vp shows the transcript.
 	vp viewport.Model
 
 	// usage is the last step's token accounting, if the provider reported it.
@@ -81,18 +77,14 @@ type model struct {
 	// skills are the user-level skills /skill offers, loaded once at startup.
 	skills []agent.Skill
 
-	// mode is the session's write posture, shared with the tool set. Nil when
-	// read-only mode cannot be enforced on this host.
+	// mode is the session's write posture, shared with the tool set.
 	mode *tool.Mode
 
-	// callAt stamps the running call, for the duration on its result row.
-	callAt time.Time
 	// out is the pane ctrl+o opens on a result.
 	out outputPane
 
-	// askForm is the question form the run is blocked on, askGroups are its
-	// pages, and askReply is where the answer goes back. All are nil unless the
-	// ask tool is waiting.
+	// askForm is the question form the run is blocked on, askGroups are its pages,
+	// and askReply is where the answer goes back.
 	askForm      *huh.Form
 	askGroups    []*huh.Group
 	ask          *askAnswers
@@ -111,27 +103,24 @@ type model struct {
 }
 
 // eventMsg carries one loop event; runDoneMsg reports that the run goroutine
-// returned. The run goroutine sends it through the program, so it is ordered
-// after every event the same goroutine emitted.
+// returned.
 type eventMsg struct{ event agent.Event }
 
 type runDoneMsg struct{ err error }
 
 type spinnerTickMsg struct{}
 
-// spinnerFrames drive the busy indicator. Braille glyphs are plain text, so
-// the indicator survives a no-color terminal.
+// spinnerFrames drive the busy indicator.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const spinnerInterval = 100 * time.Millisecond
 
-// thinkingLevels are the effort levels --reasoning-effort accepts, in
-// increasing order. ctrl+t walks them and wraps.
+// thinkingLevels are the effort levels --reasoning-effort accepts, in increasing
+// order.
 var thinkingLevels = []string{"low", "high", "max"}
 
 // The transcript runs edge to edge: no blank rows above it or above the input
-// rule. Blocks are separated by a blank line, except inside a run of tool
-// calls, which stay tight so a burst of tools reads as one group.
+// rule.
 func spinnerTick() tea.Cmd {
 	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
 }
@@ -147,14 +136,7 @@ func newModel(ctx context.Context, name string) *model {
 	}
 }
 
-// newViewport scrolls the transcript. Only the keys tau documents are bound:
-// the default map also takes space, f, b, j, k, d and u, which the prompt
-// needs for typing.
-//
-// The viewport scrolls vertically only. Its content is wrapped to the width, so
-// a row never exceeds it, and a zero horizontal step means no input — not the
-// arrow keys, not a tilted wheel, not the horizontal component of a trackpad
-// gesture — can pan the view sideways and hide the left edge of a row.
+// newViewport scrolls the transcript.
 func newViewport() viewport.Model {
 	vp := viewport.New()
 	vp.SoftWrap = false
@@ -187,9 +169,7 @@ func (m *model) busy() bool {
 
 func (m *model) Init() tea.Cmd { return nil }
 
-// Update handles one message. The prompt is snapshotted before the message is
-// applied, so the file picker refresh that follows an edit is batched once,
-// with whatever command the message produced.
+// Update handles one message.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before := m.composer.value()
 	_, wasMention := m.composer.mention()
@@ -320,9 +300,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	return cmd, false
 }
 
-// refreshFileList schedules discovery for the picker. Discovery only matters
-// while the prompt is editable, so a live run or a quit closes the picker
-// instead of scanning.
+// refreshFileList schedules discovery for the picker.
 func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
 	if m.busy() || m.quitting {
 		m.composer.cancelFiles()
@@ -341,9 +319,8 @@ func (m *model) completions() []completion {
 	return m.composer.completions(m.skills, m.readOnlySuggestion())
 }
 
-// readOnlySuggestion is the /ro sub-command the menu offers: the mode that is
-// not current, so accepting it always changes something. Without a sandbox
-// there is nothing to offer, since /ro refuses either way.
+// readOnlySuggestion is the /ro sub-command the menu offers: the mode that is not
+// current, so accepting it always changes something.
 func (m *model) readOnlySuggestion() completion {
 	switch {
 	case m.mode == nil:
@@ -408,11 +385,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, true
 
 	case "ctrl+u", "ctrl+d":
-		// These only scroll when the prompt cannot use them. macOS terminals
-		// send ctrl+u for cmd+backspace, and with an empty prompt (or during a
-		// run) the prompt's kill-to-line-start and delete-forward are no-ops,
-		// so the half-page jump wins. Once there is text to edit, the keys
-		// belong to the prompt.
+		// These only scroll when the prompt cannot use them.
 		if !m.busy() && m.composer.value() != "" {
 			return nil, false
 		}
@@ -435,16 +408,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.startRun(value), true
 
 	case "ctrl+r":
-		// The prompt does not use ctrl+r. The mode only flips while idle: a
-		// live run keeps the sandbox its calls were spawned with, and the model
-		// has already planned against the posture the run started in.
 		m.setReadOnly(!m.readOnly())
 		return nil, true
 
 	case "ctrl+t":
-		// The next request carries the new level; a live run keeps the one it
-		// started with. shift+tab is left to the question form, which uses it
-		// to step back a page.
+		// The next request carries the new level; a live run keeps the one it started
+		// with.
 		if m.busy() {
 			return nil, true
 		}
@@ -452,8 +421,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, true
 
 	case "tab":
-		// Tab completes the highlighted row. Without a menu there is nothing
-		// to complete, and the prompt has no use for the key either.
+		// Tab completes the highlighted row.
 		return nil, m.acceptCompletion()
 
 	case "up", "down":
@@ -477,8 +445,6 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 }
 
 // cycleThinking moves to the next thinking level and passes it to the agent.
-// The level is a session property like the mode: /new keeps it and a restart
-// clears it.
 func (m *model) cycleThinking() {
 	next := thinkingLevels[0]
 	for i, level := range thinkingLevels {
@@ -534,8 +500,7 @@ func (m *model) quit() tea.Cmd {
 	return tea.Quit
 }
 
-// startRun sends input to the model. The transcript takes the same text, so
-// what is on screen, in the session log and in the request stay identical.
+// startRun sends input to the model.
 func (m *model) startRun(input string) tea.Cmd {
 	m.transcript.add(block{kind: blockUserText, text: input})
 	m.hideOutput()
@@ -582,10 +547,7 @@ func (m *model) completeRun(err error) {
 	}
 }
 
-// handleEvent applies one non-text event. Text deltas never reach it: Update
-// queues them with queueText and flushText appends the batch, so any text still
-// queued here is released first to keep provider ordering across tool, usage,
-// and error events.
+// handleEvent applies one non-text event.
 func (m *model) handleEvent(e agent.Event) {
 	m.flushText()
 	switch e.Kind {
@@ -594,7 +556,6 @@ func (m *model) handleEvent(e agent.Event) {
 			return
 		}
 		m.runPhase = runTool
-		m.callAt = time.Now()
 		m.transcript.add(block{
 			kind: blockToolCall,
 			id:   e.Call.ID,
@@ -606,23 +567,17 @@ func (m *model) handleEvent(e agent.Event) {
 		// The tool result goes back to the model, so the loop's next request
 		// thinks again before it produces anything.
 		m.runPhase = runThinking
-		var (
-			res tool.Result
-			dur time.Duration
-		)
+		var res tool.Result
 		name := ""
 		if e.Call != nil {
 			name = e.Call.Name
 		}
 		res = tool.Summarise(name, e.Text, e.IsError)
-		if !m.callAt.IsZero() {
-			dur = time.Since(m.callAt)
-		}
 		id := ""
 		if e.Call != nil {
 			id = e.Call.ID
 		}
-		m.transcript.finishCall(id, e.IsError, res, dur)
+		m.transcript.finishCall(id, e.IsError, res)
 
 	case agent.EventUsage:
 		if e.Usage != nil {
@@ -633,6 +588,9 @@ func (m *model) handleEvent(e agent.Event) {
 		if e.Compaction != nil {
 			m.transcript.add(block{kind: blockNotice, text: compactionText(*e.Compaction)})
 		}
+
+	case agent.EventRetry:
+		m.transcript.add(block{kind: blockNotice, text: e.Text})
 
 	case agent.EventError:
 		if e.Err != nil {
@@ -650,11 +608,10 @@ func (m *model) View() tea.View {
 	rows, inputTop := m.layout()
 	v := tea.NewView(strings.Join(rows, "\n"))
 	v.AltScreen = true
-	// The terminal's own colours are the theme's base and text, so the
-	// cells the app never paints — the alt-screen clear and everything the
-	// terminal erases with the default background instead of the pen colour —
-	// match the rows instead of showing the terminal's scheme. Both are reset
-	// when the alt screen exits.
+	// The terminal's own colours are the theme's base and text, so the cells the app
+	// never paints — the alt-screen clear and everything the terminal erases with the
+	// default background instead of the pen colour — match the rows instead of
+	// showing the terminal's scheme.
 	v.BackgroundColor = colBase
 	v.ForegroundColor = colText
 	// Cell motion enables the wheel; the cost is native click-drag selection,
@@ -677,8 +634,7 @@ func (m *model) renderLines() ([]string, bool) {
 	return m.transcript.lines(max(1, m.width), m.streaming())
 }
 
-// streaming reports whether the run is producing text. The reply it is writing
-// is shown literally until the run ends.
+// streaming reports whether the run is producing text.
 func (m *model) streaming() bool {
 	return m.runPhase == runStreaming
 }
@@ -755,10 +711,8 @@ func (m *model) inputLines() []string {
 }
 
 // indicatorLine is the busy indicator: an animated frame plus what the run is
-// currently doing, drawn into the rule above the input, so it never scrolls
-// away and never touches the transcript. The label names the phase, which is
-// what makes a reasoning model's silence legible: a run that has produced no
-// output yet is thinking, one that is producing text is working.
+// currently doing, drawn into the rule above the input, so it never scrolls away
+// and never touches the transcript.
 func (m *model) indicatorLine() string {
 	frame := spinnerFrames[m.spinner%len(spinnerFrames)]
 
@@ -815,7 +769,7 @@ func (m *model) statusLineAt(now time.Time) string {
 
 // formatTokens abbreviates a token count to at most six cells: exact below a
 // thousand, then one decimal for the thousands and millions the status line
-// actually sees. The ones digit of a large count is noise.
+// actually sees.
 func formatTokens(n int) string {
 	switch {
 	case n < 1000:
@@ -857,9 +811,8 @@ func (m *model) contentHFor(inputLines int) int {
 	return max(0, m.height-inputLines-chromeRows)
 }
 
-// ruleWithLabel draws a full-width rule with the label pinned to the left,
-// one dash in from the edge. Labels that do not fit are truncated, never
-// allowed to eat the rule.
+// ruleWithLabel draws a full-width rule with the label pinned to the left, one
+// dash in from the edge.
 func ruleWithLabel(width int, label string) string {
 	if width <= 0 {
 		return label
@@ -905,14 +858,7 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-// colorProfile picks the profile the renderer downsamples to. Bubble Tea's own
-// detection trusts terminfo, and under tmux shells out to `tmux info` for the
-// Tc/RGB caps. Run behind a pty that is not the terminal the user is looking at
-// — taububble's container, an ssh hop — neither answer describes the screen:
-// the query goes unanswered and a truecolor theme silently drops to ANSI256,
-// landing the Rose Pine values on unrelated palette entries. COLORTERM is the
-// one bit the host terminal still states plainly, so it outranks the guess.
-// NO_COLOR still wins: Detect caps at ASCII before the upgrade is considered.
+// colorProfile picks the profile the renderer downsamples to.
 func colorProfile(env []string) colorprofile.Profile {
 	p := colorprofile.Detect(os.Stdout, env)
 	if p < colorprofile.ANSI {

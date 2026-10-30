@@ -98,7 +98,7 @@ func TestRenderCacheEmptyToolErrorInvalidatesMarker(t *testing.T) {
 	if !changed || slices.Equal(before, got) {
 		t.Fatal("empty error did not invalidate the transcript")
 	}
-	want := failedMark + "bash false\n  error"
+	want := failedMark + "bash false\n    … ctrl+o for the full output"
 	if plain := ansi.Strip(strings.Join(got, "\n")); plain != want {
 		t.Fatalf("failed output = %q, want %q", plain, want)
 	}

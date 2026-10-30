@@ -1,22 +1,17 @@
 package tui
 
 // A content snapshot is a block's version: it also catches replacements with
-// equal-length text and changes to a tool's failure marker. Strings are not
-// copied, and unchanged snapshots compare without scanning the text.
+// equal-length text and changes to a tool's failure marker.
 type blockRenderKey struct {
 	width  int
 	kind   blockKind
 	text   string
 	name   string
 	failed bool
-	// meta and preview are the result rows under a call, and more is the count
-	// the preview left out, so a call that gains a result re-renders.
-	meta    string
-	preview string
-	more    int
-	// plain marks a reply that is still streaming. Its literal text stands in
-	// for Markdown until the generation ends, so the key changes — and the
-	// block re-renders — when the run settles.
+	// hasOutput says the call carries something ctrl+o can show, so a call that
+	// gains a result re-renders its hint.
+	hasOutput bool
+	// plain marks a reply that is still streaming.
 	plain bool
 }
 
@@ -28,13 +23,12 @@ type blockCache struct {
 func (b *block) renderKey(width int, plain bool) blockRenderKey {
 	return blockRenderKey{
 		width: width, kind: b.kind, text: b.text, name: b.name, failed: b.failed,
-		meta: b.meta, preview: b.preview, more: b.more, plain: plain,
+		hasOutput: b.output != "", plain: plain,
 	}
 }
 
 // cachedLines returns b's styled lines at width, re-rendering only when its
-// content or width changed. plain renders the block as literal wrapped text
-// instead of Markdown.
+// content or width changed.
 func (b *block) cachedLines(width int, plain bool) []string {
 	key := b.renderKey(width, plain)
 	if b.rendered.key != key {
@@ -44,9 +38,7 @@ func (b *block) cachedLines(width int, plain bool) []string {
 	return b.rendered.lines
 }
 
-// transcriptCache is the transcript joined into the viewport's lines. Each
-// block caches its own rendered lines, so a rebuild only re-joins them; the
-// transcript's mutations set dirty, and width catches a resize.
+// transcriptCache is the transcript joined into the viewport's lines.
 type transcriptCache struct {
 	lines []string
 	width int
@@ -54,8 +46,7 @@ type transcriptCache struct {
 }
 
 // lines returns the transcript's viewport lines and whether it had to rebuild
-// them. streaming marks the reply that is still being generated, which renders
-// as literal text until the run ends.
+// them.
 func (t *transcript) lines(width int, streaming bool) ([]string, bool) {
 	if !t.cache.dirty && t.cache.width == width {
 		return t.cache.lines, false
@@ -73,16 +64,12 @@ func (t *transcript) lines(width int, streaming bool) ([]string, bool) {
 	return lines, true
 }
 
-// plain reports whether block i is the reply that is still streaming. Only the
-// newest block can be live, and only a reply renders literally: the rest are
-// settled and keep their Markdown.
+// plain reports whether block i is the reply that is still streaming.
 func (t *transcript) plain(i int, streaming bool) bool {
 	return streaming && i == len(t.blocks)-1 && t.blocks[i].kind == blockAssistantText
 }
 
-// gap is the number of blank rows before block i. A run of tool calls stays
-// tight so a burst of tools reads as one group, and every other boundary gets
-// a single blank row.
+// gap is the number of blank rows before block i.
 func (t *transcript) gap(i int) int {
 	if i == 0 {
 		return 0

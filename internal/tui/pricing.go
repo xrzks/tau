@@ -11,10 +11,9 @@ func lastSunday(year int, month time.Month) time.Time {
 	return last.AddDate(0, 0, -int(last.Weekday()))
 }
 
-// swissOffset is Switzerland's UTC offset in hours: CEST (UTC+2) from 01:00 UTC
-// on the last Sunday of March to 01:00 UTC on the last Sunday of October, CET
-// (UTC+1) otherwise. Computed rather than looked up, so the indicator does not
-// depend on the image shipping a zoneinfo database.
+// swissOffset is Switzerland's UTC offset in hours: CEST (UTC+2) from 01:00 UTC on
+// the last Sunday of March to 01:00 UTC on the last Sunday of October, CET (UTC+1)
+// otherwise.
 func swissOffset(t time.Time) int {
 	u := t.UTC()
 	start := lastSunday(u.Year(), time.March).Add(time.Hour)

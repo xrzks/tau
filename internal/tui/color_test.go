@@ -6,10 +6,9 @@ import (
 	"github.com/charmbracelet/colorprofile"
 )
 
-// A pty that cannot answer for the user's terminal — taububble's container, an
-// ssh hop — makes Bubble Tea's terminfo guess land on ANSI256 while COLORTERM
-// still says truecolor. The override must follow COLORTERM, and must not
-// override anything when there is nothing better to go on.
+// A pty that cannot answer for the user's terminal — taububble's container, an ssh
+// hop — makes Bubble Tea's terminfo guess land on ANSI256 while COLORTERM still
+// says truecolor.
 func TestColorProfile(t *testing.T) {
 	// TTY_FORCE makes Detect treat the (non-tty) test stdout as a terminal, so
 	// the env-based half of the decision is exercised.

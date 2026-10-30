@@ -10,8 +10,7 @@ import (
 	"github.com/xrzks/tau/internal/agent"
 )
 
-// createStateFile makes dir and opens a new append-only state file in it. Both
-// callers treat the file as best effort, so a failure is returned, not fatal.
+// createStateFile makes dir and opens a new append-only state file in it.
 func createStateFile(dir, name string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -43,7 +42,7 @@ func sessionDir() string {
 }
 
 // lazyFile opens its state file on the first write, so a run that records no
-// messages leaves no file behind. Close is safe on a file that never opened.
+// messages leaves no file behind.
 type lazyFile struct {
 	dir, name string
 	f         *os.File
@@ -70,10 +69,7 @@ func (l *lazyFile) Close() error {
 }
 
 // openSession starts the JSONL transcript for this process, staging meta as its
-// first record. It mirrors openLog: a failure to create the file is not fatal,
-// and the run continues without a transcript. Nothing is written until the
-// first message arrives, so an idle run leaves no file. The close function is
-// always safe to call.
+// first record.
 func openSession(info agent.Info, meta agent.Meta) (*agent.Session, func()) {
 	// The timestamp orders sessions; the pid keeps two processes started in
 	// the same instant out of one file.

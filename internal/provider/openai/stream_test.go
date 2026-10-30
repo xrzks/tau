@@ -57,8 +57,7 @@ func TestSSEPreservesReadErrorAfterFinalData(t *testing.T) {
 	}
 }
 
-// onceErrorReader reports a transport failure once, then EOF. The parser must
-// not lose the failure when ReadString also returns buffered data.
+// onceErrorReader reports a transport failure once, then EOF.
 type onceErrorReader struct {
 	err error
 }

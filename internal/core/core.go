@@ -1,16 +1,27 @@
-// Package core holds the types shared by the agent loop, its providers and
-// its tools. It imports nothing from tau.
+// Package core holds the types shared by the agent loop, its providers and its
+// tools.
 package core
 
 import (
 	"encoding/json"
 	"errors"
+	"time"
 )
 
-// ErrContext means the provider rejected the request because the conversation
-// is too long. The agent compacts the transcript and retries the step once
-// before it reports this.
+// ErrContext means the provider rejected the request because the conversation is
+// too long.
 var ErrContext = errors.New("context length exceeded")
+
+// TransientError marks a provider failure worth another request: a rate limit, a
+// server error, or a connection that failed before the response produced anything.
+type TransientError struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *TransientError) Error() string { return e.Err.Error() }
+
+func (e *TransientError) Unwrap() error { return e.Err }
 
 // Role identifies who produced a Message.
 type Role string
@@ -24,18 +35,13 @@ const (
 	RoleSystem Role = "system"
 )
 
-// Message is one turn in the transcript. Text holds user and assistant text,
-// Calls the tool calls an assistant step issued, and Results the outcome of
-// those calls (one message per result).
-// The JSON tags are the on-disk transcript format. Providers build their own
-// wire types, so these do not leak into a completion request.
+// Message is one turn in the transcript.
 type Message struct {
 	Role    Role         `json:"role"`
 	Text    string       `json:"text,omitempty"`
 	Calls   []CallPart   `json:"calls,omitempty"`
 	Results []ResultPart `json:"results,omitempty"`
-	// Usage is the token accounting for the step that produced an assistant
-	// message. It is transcript-only: providers ignore it.
+	// Usage is the token accounting for the step that produced an assistant message.
 	Usage *Usage `json:"usage,omitempty"`
 }
 
@@ -53,8 +59,7 @@ type ResultPart struct {
 	IsError bool   `json:"is_error,omitempty"`
 }
 
-// Usage is token accounting for one step. In counts the whole prompt, so
-// values from different steps are not additive.
+// Usage is token accounting for one step.
 type Usage struct {
 	In        int `json:"in"`
 	Out       int `json:"out"`
@@ -74,20 +79,17 @@ type Request struct {
 	System   string
 	Messages []Message
 	Tools    []Schema
-	// ReasoningEffort is the provider's thinking level ("low", "high" or
-	// "max"). An empty value leaves the field out and takes the server default.
+	// ReasoningEffort is the provider's thinking level ("low", "high" or "max").
 	ReasoningEffort string
 }
 
-// Stream is one in-flight completion. Recv returns io.EOF at a clean end; any
-// other error is fatal. Close is required and idempotent.
+// Stream is one in-flight completion.
 type Stream interface {
 	Recv() (Chunk, error)
 	Close() error
 }
 
-// Chunk is one increment of a completion. Text is a delta; Call is a fully
-// assembled tool call; Usage appears on the final chunk.
+// Chunk is one increment of a completion.
 type Chunk struct {
 	Text  string
 	Call  *CallPart

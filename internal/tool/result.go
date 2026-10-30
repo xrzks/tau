@@ -9,11 +9,6 @@ import (
 )
 
 // Result is one call's outcome condensed for a front end that shows output.
-// Meta is the status that follows the call line. Lines is the whole sanitized
-// output, and Preview is the part worth showing unasked: a failure's tail, or a
-// success short enough to be cheaper to read than a line count. The preview is a
-// window onto Lines, empty for a tool whose output only restates its call, which
-// is what keeps a read from echoing a file.
 type Result struct {
 	Meta    string
 	Lines   []string
@@ -46,14 +41,12 @@ const (
 // status row can carry the code instead of repeating it in the preview.
 var exitCodeNote = regexp.MustCompile(`^exit code (-?\d+)$`)
 
-// Summarise condenses one result. text is the content the model received, which
-// the agent has already truncated to the output budget.
+// Summarise condenses one result.
 func Summarise(name, text string, isErr bool) Result {
 	lines := outputLines(text)
 
-	// The exit code is the one fact a failed command has to state, and it is
-	// the last line the agent appends. Lifting it out of the preview keeps the
-	// tail to the output the command actually wrote.
+	// The exit code is the one fact a failed command has to state, and it is the last
+	// line the agent appends.
 	code, hasCode := "", false
 	if name == "bash" {
 		if code, hasCode = exitCode(lines); hasCode {
@@ -72,10 +65,11 @@ func Summarise(name, text string, isErr bool) Result {
 	}
 
 	res := Result{Meta: meta, Lines: lines}
-	switch name {
-	case "read":
-		// The content is the file the call line already names.
-	case "write", "edit":
+	// A successful read shows nothing: the content is the file the call line already
+	// names.
+	switch {
+	case name == "read" && !isErr:
+	case name == "write" || name == "edit":
 		// The confirmation is one line and says all there is to say.
 		if n := len(lines); n > 0 {
 			res.Meta = lines[n-1]
@@ -96,9 +90,7 @@ func Summarise(name, text string, isErr bool) Result {
 	return res
 }
 
-// previewLines decides what a call shows unasked. A failure shows its tail: the
-// output is the answer, and the exit code alone rarely says why. A success stays
-// quiet unless it is short enough to read at a glance.
+// previewLines decides what a call shows unasked.
 func previewLines(lines []string, isErr bool) []string {
 	switch {
 	case isErr:
@@ -143,8 +135,7 @@ func exitCode(lines []string) (string, bool) {
 
 // outputLines splits a result into rows fit to draw: escapes and control
 // characters gone, each carriage return keeping only the frame it finished, and
-// trailing blank rows dropped. A progress bar writing \r frames would otherwise
-// leave every frame in the transcript.
+// trailing blank rows dropped.
 func outputLines(text string) []string {
 	raw := strings.Split(ansi.Strip(text), "\n")
 	out := make([]string, 0, len(raw))

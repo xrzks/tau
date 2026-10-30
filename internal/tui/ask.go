@@ -12,9 +12,7 @@ import (
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// askMsg carries one form from the run goroutine to the model. reply is where
-// the answer goes back; it is buffered, so a run that is cancelled while the
-// form is open leaves nothing blocked.
+// askMsg carries one form from the run goroutine to the model.
 type askMsg struct {
 	questions []tool.Question
 	reply     chan askReply
@@ -26,8 +24,7 @@ type askReply struct {
 	err  error
 }
 
-// asker returns the function the ask tool calls. It runs on the run goroutine,
-// so it only posts to the program and waits.
+// asker returns the function the ask tool calls.
 func asker(prog *tea.Program) tool.Asker {
 	return func(ctx context.Context, questions []tool.Question) (string, error) {
 		reply := make(chan askReply, 1)
@@ -45,11 +42,7 @@ func asker(prog *tea.Program) tool.Asker {
 // askVisibleOptions is how many options a long list shows before it scrolls.
 const askVisibleOptions = 8
 
-// askAnswers binds the form's fields. The slices are one per question and
-// allocated up front, because a field holds a pointer into them. lists holds
-// the questions that render as a list, whose height has to be set by hand, and
-// width is the width they draw in — what tells a heading how many rows it wraps
-// to.
+// askAnswers binds the form's fields.
 type askAnswers struct {
 	single    []string
 	multi     [][]string
@@ -75,9 +68,7 @@ func newAskAnswers(questions []tool.Question, width int) *askAnswers {
 	}
 }
 
-// startAsk builds the form and takes over the input area. The run is blocked in
-// the tool call while this is open, so the phase is what keeps everything but
-// the form from acting on a key.
+// startAsk builds the form and takes over the input area.
 func (m *model) startAsk(msg askMsg) tea.Cmd {
 	m.flushText()
 	m.composer.blur()
@@ -119,11 +110,7 @@ func (m *model) buildAsk() *huh.Form {
 	return form
 }
 
-// fitAsk sizes the form to the terminal. huh sizes a form only on a window
-// message, which the embedded form never sees, and it draws the pages at their
-// unmeasured height until it gets one. List heights are re-applied first,
-// because a heading that wraps to more rows at a narrower width takes those
-// rows off the list.
+// fitAsk sizes the form to the terminal.
 func (m *model) fitAsk() {
 	m.ask.fit(m.askWidth())
 	m.askForm.Update(tea.WindowSizeMsg{Width: m.askWidth(), Height: m.height})
@@ -142,8 +129,7 @@ func (a *askAnswers) fit(width int) {
 	}
 }
 
-// askWidth is the width the form may draw in. It is the terminal's, less one
-// cell so a full-width row never wraps.
+// askWidth is the width the form may draw in.
 func (m *model) askWidth() int {
 	return max(1, m.width-1)
 }
@@ -215,10 +201,7 @@ func (a *askAnswers) field(i int, q tool.Question) huh.Field {
 	}
 }
 
-// fieldHeight is the height that shows a list whole. huh sizes a list's
-// viewport from the options alone and then takes the title and the description
-// off that, so a field left to size itself hides one option for every row its
-// heading takes. Long lists stop at askVisibleOptions and scroll.
+// fieldHeight is the height that shows a list whole.
 func (a *askAnswers) fieldHeight(q tool.Question) int {
 	options := len(q.Options)
 	if q.AllowOther {
@@ -238,9 +221,7 @@ func (a *askAnswers) headingLines(s string) int {
 	return lipgloss.Height(lipgloss.NewStyle().Width(a.width).Render(s))
 }
 
-// otherGroup is the page that takes the free text behind Other…. It is hidden
-// until that choice is made, and hidden again if the user goes back and picks
-// something else.
+// otherGroup is the page that takes the free text behind Other….
 func (a *askAnswers) otherGroup(i int, q tool.Question) *huh.Group {
 	return huh.NewGroup(
 		huh.NewInput().
@@ -279,9 +260,7 @@ func contains(values []string, want string) bool {
 	return false
 }
 
-// askKey routes one key. ctrl+c keeps its session meaning — it cancels the run,
-// which is what ends the wait — and esc dismisses the questions so the model
-// gets a refusal rather than a dead run.
+// askKey routes one key.
 func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "ctrl+c":
@@ -295,8 +274,7 @@ func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // updateAsk feeds one message to the form and finishes it when huh reports an
-// outcome. Every message has to reach the form: its own next/submit messages
-// arrive that way, and a dropped one leaves the form one key short of done.
+// outcome.
 func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
 	form, cmd := m.askForm.Update(msg)
 	if f, ok := form.(*huh.Form); ok {
@@ -316,8 +294,8 @@ func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// finishAsk hands the outcome back to the run goroutine and gives the input
-// area back. It is the one place a form ends, so the reply is sent once.
+// finishAsk hands the outcome back to the run goroutine and gives the input area
+// back.
 func (m *model) finishAsk(text string, err error) {
 	if m.askReply != nil {
 		m.askReply <- askReply{text: text, err: err}
@@ -330,8 +308,7 @@ func (m *model) finishAsk(text string, err error) {
 	}
 }
 
-// clearAsk drops the form. A run that ended on its own — cancelled, or failed —
-// never sees a finish, so completeRun clears here too.
+// clearAsk drops the form.
 func (m *model) clearAsk() {
 	m.askForm = nil
 	m.askGroups = nil
@@ -341,7 +318,7 @@ func (m *model) clearAsk() {
 }
 
 // answerText is the block the model reads: one line per question, nothing to
-// parse. Unanswered optional questions are left out.
+// parse.
 func (m *model) answerText() string {
 	var b strings.Builder
 	for i, q := range m.askQuestions {
@@ -406,8 +383,7 @@ func otherText(s string) string {
 }
 
 // askProgress names the page being answered, which is what a multi-page form
-// otherwise leaves the reader guessing at. The focused field's key names the
-// question; the Other… page shares its question's index.
+// otherwise leaves the reader guessing at.
 func (m *model) askProgress() string {
 	if m.askForm == nil {
 		return ""
@@ -426,9 +402,7 @@ func (m *model) askProgress() string {
 	return ""
 }
 
-// askLabel is the rule label that opens the form. The run is waiting rather
-// than working, so the spinner gives way to the mode's name and, on a form of
-// more than one page, where the reader is in it.
+// askLabel is the rule label that opens the form.
 func (m *model) askLabel() string {
 	label := styleAskLabel.Render("Questions")
 	if p := m.askProgress(); p != "" {
@@ -439,8 +413,7 @@ func (m *model) askLabel() string {
 }
 
 // askKeyMap is huh's map with Quit taken off ctrl+c: in tau ctrl+c cancels the
-// run, which is also what closes the form. esc stays unbound so it can mean
-// "dismiss the questions".
+// run, which is also what closes the form.
 func askKeyMap() *huh.KeyMap {
 	km := huh.NewDefaultKeyMap()
 	km.Quit = key.NewBinding(key.WithDisabled())

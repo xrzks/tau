@@ -9,24 +9,18 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
-// SessionVersion is the layout version of a transcript. Every record carries
-// it, so a reader can tell formats apart without guessing.
+// SessionVersion is the layout version of a transcript.
 const SessionVersion = 1
 
-// Info is the context stamped on every record. It is repeated rather than
-// written once so that any single line is self-describing: a tail, or a line
-// read out of a concatenated file, still says which run, model and directory
-// produced it.
+// Info is the context stamped on every record.
 type Info struct {
 	Session string // transcript file stem, also the sid field
 	Model   string
 	Cwd     string
 }
 
-// Session is the transcript on disk: every message the loop adds is written as
-// one JSON object per line, preceded by the run's context. It is write-only;
-// tau never replays a session. The loop appends from the run goroutine only, so
-// Session needs no lock.
+// Session is the transcript on disk: every message the loop adds is written as one
+// JSON object per line, preceded by the run's context.
 type Session struct {
 	w    io.Writer
 	enc  *json.Encoder
@@ -45,8 +39,7 @@ func NewSession(w io.Writer, info Info) *Session {
 // as strings and parse anywhere.
 const timestampLayout = "2006-01-02T15:04:05.000Z07:00"
 
-// envelope opens every record, meta and message alike. Fields are declared in
-// the order they appear on disk, which is why it is embedded first.
+// envelope opens every record, meta and message alike.
 type envelope struct {
 	V     int    `json:"v"`
 	Seq   int    `json:"seq"`
@@ -56,8 +49,7 @@ type envelope struct {
 	Cwd   string `json:"cwd,omitempty"`
 }
 
-// next stamps one record. seq counts every record in the file, meta included,
-// so a gap means lines were lost.
+// next stamps one record.
 func (s *Session) next() envelope {
 	s.seq++
 
@@ -79,9 +71,7 @@ type Meta struct {
 	ReadOnly bool     `json:"read_only"`
 }
 
-// RecordMeta stages the meta record. Readers tell it apart from messages by its
-// "type"; message records carry a "role" instead. The line is held back until
-// the first message is recorded, so a run that never messages writes nothing.
+// RecordMeta stages the meta record.
 func (s *Session) RecordMeta(m Meta) error {
 	var buf bytes.Buffer
 	err := json.NewEncoder(&buf).Encode(struct {
@@ -97,8 +87,7 @@ func (s *Session) RecordMeta(m Meta) error {
 	return nil
 }
 
-// Record writes one message. The record is tau's own format: core.Message's
-// JSON tags define it, and providers never marshal these types onto the wire.
+// Record writes one message.
 func (s *Session) Record(m core.Message) error {
 	if err := s.flushMeta(); err != nil {
 		return err
@@ -116,9 +105,7 @@ type SessionCompaction struct {
 	Kept    int `json:"kept"`
 }
 
-// RecordCompaction writes the marker a compaction leaves behind. The file keeps
-// every message — a compaction only rewrites what the model sees next — so this
-// record is what explains the jump when the transcript is read back.
+// RecordCompaction writes the marker a compaction leaves behind.
 func (s *Session) RecordCompaction(c SessionCompaction) error {
 	if err := s.flushMeta(); err != nil {
 		return err

@@ -29,9 +29,12 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 
 	lines := m.transcript.blocks[0].lines(80, false)
 	got := ansi.Strip(strings.Join(lines, "|"))
-	want := "✗ bash exit 1|  exit 1 · 1 line|    boom"
+	want := "✗ bash exit 1|    … ctrl+o for the full output"
 	if got != want {
 		t.Fatalf("lines = %q, want %q", got, want)
+	}
+	if out := m.transcript.blocks[0].output; !strings.Contains(out, "boom") {
+		t.Fatalf("output = %q, want the whole result kept for ctrl+o", out)
 	}
 
 	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
@@ -40,9 +43,9 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 	}
 }
 
-// A failure with no output of its own carries the exit code in its status row
-// rather than in a preview row.
-func TestBareExitCodeShowsOnlyTheStatus(t *testing.T) {
+// A failure with no output of its own has only its exit code to show, and it
+// shows it behind ctrl+o rather than in a row of its own.
+func TestBareExitCodeIsBehindCtrlO(t *testing.T) {
 	var m model
 	call := &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
 	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: call})
@@ -55,8 +58,8 @@ func TestBareExitCodeShowsOnlyTheStatus(t *testing.T) {
 	if got, want := ansi.Strip(lines[0]), "✗ bash false"; got != want {
 		t.Fatalf("line = %q, want %q", got, want)
 	}
-	if got, want := ansi.Strip(lines[1]), "  exit 1"; got != want {
-		t.Fatalf("status = %q, want %q", got, want)
+	if got, want := m.transcript.blocks[0].output, "exit 1"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
 	}
 }
 

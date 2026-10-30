@@ -135,8 +135,8 @@ func TestViewSetsTerminalColours(t *testing.T) {
 
 // A tab, a carriage return and an escape sequence have no cell width, but the
 // terminal acts on all three: the row they land in is drawn wider than it was
-// measured, or its start is overwritten by the padding that follows the
-// carriage return. Text is made drawable before anything measures it.
+// measured, or its start is overwritten by the padding that follows the carriage
+// return.
 func TestDrawableTextExpandsTabsAndDropsControls(t *testing.T) {
 	got := drawableText("a\tb\r\nc\x1b[2Kd\x7f")
 	if want := "a    b\ncd"; got != want {

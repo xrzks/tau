@@ -14,16 +14,13 @@ import (
 )
 
 // Mention is the @token the cursor sits in: a path being typed at the prompt.
-// Start and End are rune offsets into Line, End exclusive.
 type Mention struct {
 	Line       int
 	Start, End int
 	Query      string
 }
 
-// At finds the @token around col on line. A token starts at the beginning of
-// the line or after whitespace, so an address like a@b is left alone, and the
-// query is what has been typed after the @ up to the cursor.
+// At finds the @token around col on line.
 func At(value string, line, col int) (Mention, bool) {
 	lines := strings.Split(value, "\n")
 	if line < 0 || line >= len(lines) {
@@ -54,8 +51,7 @@ func At(value string, line, col int) (Mention, bool) {
 }
 
 // Replace puts text in place of a mention and returns the new value plus the
-// cursor, as a line and a rune column. A mention at the end of the line gains a
-// space, so typing continues in prose instead of extending the path.
+// cursor, as a line and a rune column.
 func Replace(value string, mt Mention, text string) (string, int, int) {
 	lines := strings.Split(value, "\n")
 	if mt.Line < 0 || mt.Line >= len(lines) {
@@ -74,12 +70,11 @@ func Replace(value string, mt Mention, text string) (string, int, int) {
 	return strings.Join(lines, "\n"), mt.Line, mt.Start + len([]rune(text))
 }
 
-// List returns existing regular files as sorted, working-directory-relative
-// slash paths. Git supplies tracked and untracked paths with standard ignore
-// rules; a failed or unavailable Git command falls back to a filesystem walk.
+// List returns existing regular files as sorted, working-directory-relative slash
+// paths.
 func List(ctx context.Context, root string) []string {
-	// Prune noisy untracked trees inside Git too, rather than enumerating them
-	// only to discard their paths below. Tracked paths are filtered below.
+	// Prune noisy untracked trees inside Git too, rather than enumerating them only
+	// to discard their paths below.
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files",
 		"--cached", "--others", "--exclude-standard",
 		"--exclude=.*/", "--exclude=node_modules/", "-z", "--", ".")
@@ -128,8 +123,7 @@ func excludedPath(path string) bool {
 	}
 }
 
-// Walk is the non-Git fallback. Hidden directories and node_modules are still
-// pruned; ignore rules are left to Git rather than approximated here.
+// Walk is the non-Git fallback.
 func Walk(ctx context.Context, root string) []string {
 	root = filepath.Clean(root)
 	var out []string
@@ -163,10 +157,7 @@ func Walk(ctx context.Context, root string) []string {
 	return out
 }
 
-// Match ranks files against a fuzzy query. files must be sorted, as List and
-// Walk return them. An empty query lists every file in that order; otherwise
-// only subsequence matches survive, ordered by how tightly and where the query
-// matched.
+// Match ranks files against a fuzzy query.
 func Match(query string, files []string) []string {
 	if query == "" {
 		return files
@@ -201,11 +192,8 @@ func Match(query string, files []string) []string {
 	return out
 }
 
-// Score matches query against target as an ordered subsequence,
-// case-insensitively. Matches at a path boundary and consecutive matches score
-// higher, and a match in the file name outranks one scattered through the
-// directories, which puts tui.go ahead of a path that merely contains the
-// letters.
+// Score matches query against target as an ordered subsequence, case-
+// insensitively.
 func Score(query, target string) (int, bool) {
 	return scoreRunes([]rune(strings.ToLower(query)), target)
 }

@@ -11,21 +11,17 @@ import (
 )
 
 const (
-	// maxAskQuestions bounds one form. A form is a blocking wait on a person,
-	// so it stays short enough to read on one screen.
+	// maxAskQuestions bounds one form.
 	maxAskQuestions = 6
 	// maxAskOptions bounds the choices one question offers.
 	maxAskOptions = 10
-	// AskOtherKey is the value behind the Other… choice. The model supplies
-	// plain strings, so a NUL cannot collide with one.
+	// AskOtherKey is the value behind the Other… choice.
 	AskOtherKey = "\x00other"
 	// AskOtherLabel is how the Other… choice reads on screen.
 	AskOtherLabel = "Other…"
 )
 
-// Question is one thing to ask the user. Type is "single", "multi", "text" or
-// "confirm"; Options are the choices for the first two, and AllowOther appends a
-// choice that takes a free-text answer instead.
+// Question is one thing to ask the user.
 type Question struct {
 	ID          string   `json:"id,omitempty"`
 	Question    string   `json:"question"`
@@ -37,18 +33,15 @@ type Question struct {
 	AllowOther  bool     `json:"allow_other,omitempty"`
 }
 
-// Asker puts one form to the user and blocks until they submit or the context
-// is cancelled. It returns the answer block the model reads, one line per
-// question. A nil Asker withholds the tool: nobody would see the question.
+// Asker puts one form to the user and blocks until they submit or the context is
+// cancelled.
 type Asker func(ctx context.Context, questions []Question) (string, error)
 
 // ErrDismissed is what an Asker returns when the user closed the form without
-// answering. The run continues: the model gets an error result and decides.
+// answering.
 var ErrDismissed = errors.New("ask: the user dismissed the questions without answering")
 
-// Ask puts questions to the user and returns the answers. It is the one tool
-// whose call waits on a person, so it is unbounded: the per-call timeout would
-// hang up on a user who is still reading.
+// Ask puts questions to the user and returns the answers.
 type Ask struct{ ask Asker }
 
 // Name implements Tool.

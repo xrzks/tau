@@ -12,9 +12,7 @@ import (
 )
 
 // composer is the prompt and the menu above it: the text, the highlighted
-// completion row, and the file snapshot the @picker shows. It knows nothing
-// about the run, so a run's lifecycle cannot change the prompt behind its
-// back.
+// completion row, and the file snapshot the @picker shows.
 type composer struct {
 	input textarea.Model
 	// comp is the highlighted row of the completion menu.
@@ -73,8 +71,7 @@ func (c *composer) focus() { c.input.Focus() }
 
 func (c *composer) blur() { c.input.Blur() }
 
-// lines is the prompt as it will be drawn, which is what layout spends rows
-// on. The textarea's own Height() is not the same thing.
+// lines is the prompt as it will be drawn, which is what layout spends rows on.
 func (c *composer) lines() []string { return strings.Split(c.input.View(), "\n") }
 
 func (c *composer) cursor() *tea.Cursor { return c.input.Cursor() }
@@ -127,9 +124,7 @@ func (c *composer) completions(skills []agent.Skill, ro completion) []completion
 	return out
 }
 
-// selectedCompletion is the highlighted match, or false when the menu is
-// closed. The index is clamped so a shorter match list never drops the
-// highlight.
+// selectedCompletion is the highlighted match, or false when the menu is closed.
 func (c *composer) selectedCompletion(matches []completion) (completion, bool) {
 	if len(matches) == 0 {
 		return completion{}, false
@@ -139,8 +134,8 @@ func (c *composer) selectedCompletion(matches []completion) (completion, bool) {
 }
 
 // acceptCompletion replaces what the menu completed with the selected item: a
-// partial command or skill name becomes the exact name, and an @mention
-// becomes the file's path. It reports whether a completion was accepted.
+// partial command or skill name becomes the exact name, and an @mention becomes
+// the file's path.
 func (c *composer) acceptCompletion(matches []completion) bool {
 	item, ok := c.selectedCompletion(matches)
 	if !ok {
@@ -174,14 +169,12 @@ func (c *composer) moveCompletion(delta, n int) bool {
 	return true
 }
 
-// maxCompletionRows bounds the menu so a broad @ query cannot push the prompt
-// off the screen. The window follows the highlight.
+// maxCompletionRows bounds the menu so a broad @ query cannot push the prompt off
+// the screen.
 const maxCompletionRows = 8
 
-// menuLines renders the menu directly under the rule that opens the input
-// area, above the prompt. The highlighted row
-// takes a marker, which keeps the selection readable without colour; the name
-// and description carry the rest.
+// menuLines renders the menu directly under the rule that opens the input area,
+// above the prompt.
 func (c *composer) menuLines(width int, matches []completion) []string {
 	if c.filesLoading() {
 		return []string{padWith(styleCompletionDesc.Render("  Loading files..."), width, styleBase)}

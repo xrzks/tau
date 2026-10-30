@@ -16,36 +16,28 @@ import (
 // an assistant call from its result.
 var ErrNothingToCompact = errors.New("nothing to compact")
 
-// Compaction defaults. The budget is the provider's context window in tokens;
-// the trigger is the fraction of it that compacts before the next request, so
-// the provider's own rejection stays the exception rather than the mechanism.
+// Compaction defaults.
 const (
-	DefaultContextBudget = 128_000
+	DefaultContextBudget = 512_000
 	DefaultKeepMessages  = 8
 	compactNumerator     = 3
 	compactDenominator   = 4
 
 	// maxContextRetries is how often one step is re-streamed after the provider
-	// rejected the prompt. One is enough: the retry either fits or the summary
-	// bought nothing, and a second attempt would only cost another request.
+	// rejected the prompt.
 	maxContextRetries = 1
 
-	// maxSummaryInput caps the characters one summarization request receives. A
-	// larger head is folded in windows, so the summarizer never runs into the
-	// limit it was called to relieve.
+	// maxSummaryInput caps the characters one summarization request receives.
 	maxSummaryInput    = 120_000
 	summaryTextLimit   = 2_000
 	summaryResultLimit = 500
 	summaryArgsLimit   = 300
 )
 
-// summarySystem instructs the summarizer. It has to survive repeated
-// compactions, hence the instruction to merge an earlier summary rather than
-// repeat it: the second compaction summarizes the first one's output.
+// summarySystem instructs the summarizer.
 const summarySystem = `You summarize a conversation between a user and a coding agent so the agent can carry on with less context. Keep the user's goals and constraints, the decisions made and why, files and paths read or changed, commands run and their outcomes, failing tests and open errors, and work still pending. If the transcript starts with an earlier summary, merge its facts into yours instead of repeating them. Drop pleasantries, repeated tool output, and anything the transcript does not say. Reply with the summary alone.`
 
-// Compaction reports what one compaction did. Before is the prompt size the
-// provider last reported, or zero when it never reported one.
+// Compaction reports what one compaction did.
 type Compaction struct {
 	Removed int
 	Kept    int
@@ -53,10 +45,8 @@ type Compaction struct {
 }
 
 // Compact summarizes the older part of the transcript and keeps the recent
-// messages verbatim, so a long session continues in the same conversation
-// instead of ending at the context limit. It is atomic: a failed summary leaves
-// the transcript exactly as it was. Errors are reported as an event too,
-// because the caller is a command with nowhere else to show them.
+// messages verbatim, so a long session continues in the same conversation instead
+// of ending at the context limit.
 func (a *Agent) Compact(ctx context.Context) (Compaction, error) {
 	c, err := a.compact(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -99,10 +89,7 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 }
 
 // cutIndex picks where a compaction may split the transcript, and reports false
-// when it may not split it at all. The cut lands on a user message at or before
-// the point that keeps keep messages: a user message starts a turn, so the kept
-// tail never opens with an assistant half-answer, and callsPaired is what stops
-// a cut from landing between an assistant call and its result.
+// when it may not split it at all.
 func cutIndex(msgs []core.Message, keep int) (int, bool) {
 	for i := len(msgs) - keep; i > 0; i-- {
 		if msgs[i].Role == core.RoleUser && callsPaired(msgs[:i]) {
@@ -113,9 +100,7 @@ func cutIndex(msgs []core.Message, keep int) (int, bool) {
 	return 0, false
 }
 
-// callsPaired reports whether every call in msgs got its result inside msgs. The
-// transcript as a whole holds that property (invariant 5), so checking the part
-// that stays behind is what makes a cut safe.
+// callsPaired reports whether every call in msgs got its result inside msgs.
 func callsPaired(msgs []core.Message) bool {
 	open := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
@@ -130,15 +115,12 @@ func callsPaired(msgs []core.Message) bool {
 	return len(open) == 0
 }
 
-// summaryNote is how the model meets a compaction. It is a system message: the
-// text is the harness's, neither the user's words nor the model's own, and the
-// next real turn must not read as a second consecutive user message.
+// summaryNote is how the model meets a compaction.
 func summaryNote(summary string, removed int) string {
 	return fmt.Sprintf("Summary of the %d messages compacted to make room (tau wrote this; the messages themselves are gone):\n\n%s", removed, summary)
 }
 
-// summarise folds the head into one summary. A head too large for a single
-// request is folded in windows, each one updating the summary before it.
+// summarise folds the head into one summary.
 func (a *Agent) summarise(ctx context.Context, head []core.Message) (string, error) {
 	var summary string
 
@@ -169,9 +151,7 @@ func (a *Agent) summariseWindow(ctx context.Context, before, window string) (str
 		Model:    a.cfg.Model,
 		System:   summarySystem,
 		Messages: []core.Message{{Role: core.RoleUser, Text: b.String()}},
-		// Summarizing is not a reasoning task, and a tool-calling summarizer
-		// could loop. Both are pinned here rather than inherited from the
-		// session.
+		// Summarizing is not a reasoning task, and a tool-calling summarizer could loop.
 		ReasoningEffort: "low",
 	})
 	if err != nil {
@@ -212,9 +192,7 @@ func summaryWindows(msgs []core.Message, max int) []string {
 	return windows
 }
 
-// renderForSummary is one message as the summarizer reads it. Every part is
-// capped: the point is to keep what happened and what was decided, not to hand
-// the summarizer the same wall of output that filled the context.
+// renderForSummary is one message as the summarizer reads it.
 func renderForSummary(m core.Message) string {
 	var b strings.Builder
 

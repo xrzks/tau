@@ -16,11 +16,8 @@ const maxFileBytes = 8 << 20
 // binary.
 const sniffBytes = 8000
 
-// readFileBounded reads a regular file, refusing anything over maxFileBytes,
-// and returns its FileInfo. The check runs before the open because opening a
-// FIFO blocks until a writer appears. The LimitReader also covers files whose
-// stat size is misleading, such as device-backed regular files that report
-// zero.
+// readFileBounded reads a regular file, refusing anything over maxFileBytes, and
+// returns its FileInfo.
 func readFileBounded(path string) ([]byte, os.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -60,10 +57,8 @@ func allCRLF(data []byte) bool {
 	return n > 0 && n == bytes.Count(data, []byte("\r\n"))
 }
 
-// writeAtomic writes data via a temp file in the destination directory so a
-// crash cannot leave a half-written file. Symlinks are resolved first, so a
-// link keeps pointing at its target instead of being replaced by a regular
-// file.
+// writeAtomic writes data via a temp file in the destination directory so a crash
+// cannot leave a half-written file.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	if len(data) > maxFileBytes {
 		return fmt.Errorf("content is %d bytes; the limit is %d bytes", len(data), maxFileBytes)

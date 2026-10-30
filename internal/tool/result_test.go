@@ -33,6 +33,22 @@ func TestSummariseReadPreviewsNothing(t *testing.T) {
 	}
 }
 
+// A failed read has no file content behind it: its message is the only thing
+// that says why, so it is shown without the reader opening the pane.
+func TestSummariseReadFailureShowsTheReason(t *testing.T) {
+	const text = "read: open foo.go: no such file or directory\n"
+	res := Summarise("read", text, true)
+	if !slices.Equal(res.Preview, []string{strings.TrimSpace(text)}) {
+		t.Fatalf("preview = %q, want the failure text", res.Preview)
+	}
+	if got, want := res.Meta, "1 line"; got != want {
+		t.Fatalf("meta = %q, want %q", got, want)
+	}
+	if res.More != 0 {
+		t.Fatalf("more = %d, want 0", res.More)
+	}
+}
+
 // A failure is the case the reader cannot predict, so its output is shown
 // without being asked, tail first.
 func TestSummariseFailureShowsTheTail(t *testing.T) {

@@ -39,7 +39,6 @@ func (c *composer) fileCompletions(query string) []completion {
 }
 
 // filesListedMsg is applied only if it belongs to the current picker request.
-// A closed or reopened picker must not receive an older scan's results.
 type filesListedMsg struct {
 	request uint64
 	files   []string
@@ -57,9 +56,8 @@ func (c *composer) acceptFiles(msg filesListedMsg) {
 	c.comp = 0
 }
 
-// refreshFiles schedules discovery when entering a mention or editing it
-// back to a bare @. Query edits reuse the in-flight request or loaded snapshot.
-// No filesystem work happens here or while rendering the menu.
+// refreshFiles schedules discovery when entering a mention or editing it back to a
+// bare @.
 func (c *composer) refreshFiles(parent context.Context, previousValue string, wasMention bool) tea.Cmd {
 	mt, ok := c.mention()
 	if !ok {
@@ -114,8 +112,6 @@ func (c *composer) replaceMention(mt mention, text string) {
 }
 
 // setValue replaces the prompt's value and puts the cursor at line and column.
-// SetValue leaves the cursor at the end, and the textarea only moves it by
-// line, so the position is restored from the top.
 func (c *composer) setValue(value string, line, col int) {
 	c.input.SetValue(value)
 	for c.input.Line() > 0 {

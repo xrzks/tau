@@ -1,5 +1,4 @@
-// Package tool implements tau's tools. Truncation lives in the agent loop, not
-// here.
+// Package tool implements tau's tools.
 package tool
 
 import (
@@ -25,11 +24,7 @@ type Tools []Tool
 // gated is implemented by a tool the session's mode can withhold.
 type gated interface{ Offered() bool }
 
-// Default returns the built-in tools. The web tools call the DeepSeek Search and
-// Fetch APIs with the configured key. The mode is the session's write posture:
-// it decides whether bash is sandboxed and whether the tools that write the
-// working tree are offered at all. Ask is offered only when the front end
-// supplied a way to reach the user.
+// Default returns the built-in tools.
 func Default(cfg Config) Tools {
 	return Tools{
 		Read{},
@@ -56,8 +51,7 @@ func (ts Tools) Schemas() []core.Schema {
 	return out
 }
 
-// Run dispatches one call. Unknown tool names are errors for the model, not
-// for the run.
+// Run dispatches one call.
 func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	for _, t := range ts {
 		if t.Name() == name {
@@ -78,8 +72,8 @@ type timedTool interface {
 // on the clock, so the agent's per-call timeout does not apply to it.
 type unbounded interface{ Unbounded() bool }
 
-// Timeout returns the effective timeout for a call: the default unless the
-// call carries an override. Bash is the one tool with one.
+// Timeout returns the effective timeout for a call: the default unless the call
+// carries an override.
 func (ts Tools) Timeout(name string, args json.RawMessage, def time.Duration) time.Duration {
 	for _, t := range ts {
 		if t.Name() != name {
@@ -111,8 +105,7 @@ func (ts Tools) Unbounded(name string) bool {
 	return false
 }
 
-// decode unmarshals one tool's arguments, naming the tool when they are
-// malformed. Each tool validates its own required fields.
+// decode unmarshals one tool's arguments, naming the tool when they are malformed.
 func decode[T any](name string, args json.RawMessage) (T, error) {
 	var a T
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -128,7 +121,7 @@ func required(name, field string) error {
 }
 
 // Summary is the one-line description of a call, shared by the TUI and the
-// headless sink. Values that are not paths are collapsed onto one line.
+// headless sink.
 func Summary(name string, args json.RawMessage) string {
 	switch name {
 	case "read", "write", "edit":

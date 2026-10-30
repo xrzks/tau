@@ -10,16 +10,13 @@ import (
 )
 
 // compactedMsg reports that a /compact finished and carries the prompt that was
-// waiting behind it. ok is false when the transcript was not rewritten, so the
-// prompt is dropped rather than run against the context the user wanted gone.
+// waiting behind it.
 type compactedMsg struct {
 	input string
 	ok    bool
 }
 
-// compactCommand handles /compact. The summary is built off the update
-// goroutine, the way a run is, and a prompt on the same line waits for it: the
-// two would otherwise write the transcript at the same time.
+// compactCommand handles /compact.
 func (m *model) compactCommand(next string) tea.Cmd {
 	if m.agent == nil {
 		return nil
@@ -45,8 +42,7 @@ func (m *model) compactCommand(next string) tea.Cmd {
 	})
 }
 
-// compactionText is the notice a compaction leaves behind. The scrollback keeps
-// what the user watched; only the context the model sees shrinks.
+// compactionText is the notice a compaction leaves behind.
 func compactionText(c agent.Compaction) string {
 	text := fmt.Sprintf("compacted %d messages into a summary, %d kept", c.Removed, c.Kept)
 	if c.Before > 0 {

@@ -24,7 +24,7 @@ func writePickerFile(t *testing.T, root, path, content string) {
 }
 
 // fileListResult executes a returned command (including a batch with textarea
-// commands) without delivering its result. Tests control when Update sees it.
+// commands) without delivering its result.
 func fileListResult(t *testing.T, cmd tea.Cmd) filesListedMsg {
 	t.Helper()
 	var find func(tea.Cmd) (filesListedMsg, bool)

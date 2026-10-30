@@ -84,8 +84,7 @@ func TestHalfPageKeys(t *testing.T) {
 	}
 }
 
-// cmd+backspace reaches tau as ctrl+u on macOS terminals. With text in the
-// prompt it must edit the line instead of scrolling the transcript.
+// cmd+backspace reaches tau as ctrl+u on macOS terminals.
 func TestEditKeysBeatScrollingWhileTyping(t *testing.T) {
 	m := scrollModel(t, 200)
 	m.layout()
@@ -216,9 +215,9 @@ func TestTinyTerminalFillsItsHeight(t *testing.T) {
 	}
 }
 
-// tau never offers horizontal scrolling: nothing may pan a viewport sideways,
-// not a tilted wheel, not the horizontal component of a trackpad gesture, not
-// an arrow key. Only the vertical offsets move.
+// tau never offers horizontal scrolling: nothing may pan a viewport sideways, not
+// a tilted wheel, not the horizontal component of a trackpad gesture, not an arrow
+// key.
 func TestViewportsNeverScrollHorizontally(t *testing.T) {
 	wide := []string{strings.Repeat("x", 60)}
 

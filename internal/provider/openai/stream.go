@@ -2,16 +2,18 @@ package openai
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 
 	"github.com/xrzks/tau/internal/core"
 )
 
 // Bound model-controlled buffers independently of the stream's idle timeout.
-// Line bytes include the line ending; event bytes include joined data newlines.
 const (
 	maxSSELineBytes       = 1 << 20
 	maxSSEEventBytes      = 4 << 20
@@ -51,8 +53,7 @@ func newSSEStream(body io.ReadCloser) *sseStream {
 	}
 }
 
-// Recv implements core.Stream. Completion requires [DONE] or a successful
-// finish reason followed by EOF. Calls are validated before any are emitted.
+// Recv implements core.Stream.
 func (s *sseStream) Recv() (core.Chunk, error) {
 	for {
 		if len(s.pending) > 0 {
@@ -71,19 +72,19 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 		frame, err := s.nextData()
 		if err == io.EOF {
 			if s.finishReason == "" {
-				s.err = fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)
+				s.err = &core.TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
 			} else {
 				s.pending, s.err = s.finalize()
 			}
 			continue
 		}
 		if err != nil {
-			s.err = fmt.Errorf("provider: read stream: %w", err)
+			s.err = readError(err)
 			continue
 		}
 		if strings.TrimSpace(frame) == "[DONE]" {
 			if s.readErr != nil && s.readErr != io.EOF {
-				s.err = fmt.Errorf("provider: read stream: %w", s.readErr)
+				s.err = readError(s.readErr)
 			} else {
 				s.pending, s.err = s.finalize()
 			}
@@ -101,6 +102,27 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 	}
 }
 
+// readError wraps a failed body read and marks connection trouble as
+// transient, so the agent can ask again instead of ending the run.
+func readError(err error) error {
+	werr := fmt.Errorf("provider: read stream: %w", err)
+	if transientRead(err) {
+		return &core.TransientError{Err: werr}
+	}
+
+	return werr
+}
+
+// transientRead reports whether a failed body read says nothing about the request:
+// the connection dropped or went quiet.
+func transientRead(err error) bool {
+	var ne net.Error
+
+	return errors.As(err, &ne) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 // nextData returns one SSE data payload. Comments and blank lines are skipped.
 func (s *sseStream) nextData() (string, error) {
 	if s.readErr != nil {
@@ -114,8 +136,7 @@ func (s *sseStream) nextData() (string, error) {
 			s.readErr = err
 			return "", err
 		}
-		// A read may return both data and an error. Deliver the data first,
-		// but retain the error so a failed read cannot later look like clean EOF.
+		// A read may return both data and an error.
 		if err != nil {
 			s.readErr = err
 		}
@@ -158,8 +179,7 @@ func (s *sseStream) nextData() (string, error) {
 }
 
 // readLine uses bounded fragments rather than ReadString, which can allocate
-// indefinitely while a peer sends bytes without a newline. Discard an oversized
-// line entirely so it cannot be mistaken for a valid final event.
+// indefinitely while a peer sends bytes without a newline.
 func (s *sseStream) readLine() (string, error) {
 	var line strings.Builder
 	for {
@@ -272,8 +292,6 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 }
 
 // finalize validates and assembles all calls before publishing any of them.
-// It runs at [DONE] or at EOF after a successful finish reason. IDs are
-// preserved as supplied; the agent assigns non-empty, unique execution IDs.
 func (s *sseStream) finalize() ([]core.Chunk, error) {
 	chunks := make([]core.Chunk, 0, len(s.order)+1)
 	for _, index := range s.order {

@@ -14,14 +14,19 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
-// maxBashBytes bounds the memory one bash call spends buffering output. The
-// agent truncates to tool_budget_bytes afterwards; this cap exists so a
-// runaway command cannot exhaust memory before the call returns.
+// maxBashBytes bounds the memory one bash call spends buffering output.
 const maxBashBytes = 4 << 20
 
-// backgroundGrace is how long a command may leave its output pipes open after
-// the shell itself exits. Without it a call like `npm run dev &` blocks until
-// the background child dies or the call times out.
+// The cap splits between the start and the end of the output, because the
+// failure is in the last lines: a command that floods stdout and then errors
+// would otherwise hand the model the flood and nothing else.
+const (
+	bashHeadBytes = maxBashBytes / 2
+	bashTailBytes = maxBashBytes - bashHeadBytes
+)
+
+// backgroundGrace is how long a command may leave its output pipes open after the
+// shell itself exits.
 const backgroundGrace = time.Second
 
 // Bash runs one non-interactive shell command.
@@ -41,46 +46,78 @@ func (b Bash) argv(command string) []string {
 	return append(argv, Shell(), "-c", command)
 }
 
-// outputBuffer keeps the head of a command's output and counts the bytes it
-// drops, so a runaway command cannot exhaust memory. stdout and stderr share
-// it, so writes are serialized. The output budget is applied later, by
-// Truncate.
+// outputBuffer keeps the start and the end of a command's output, and counts the
+// bytes in between so a runaway command cannot exhaust memory.
 type outputBuffer struct {
 	mu   sync.Mutex
 	head []byte
-	drop int
+	// tail holds the newest bytes past the head, wrapping once it is full.
+	tail  []byte
+	pos   int
+	total int
 }
 
-// Write implements io.Writer. It never fails and never blocks, so a command
-// cannot be stalled by the buffer.
+// Write implements io.Writer.
 func (b *outputBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	take := max(0, min(len(p), maxBashBytes-len(b.head)))
-	b.head = append(b.head, p[:take]...)
-	b.drop += len(p) - take
+	n := len(p)
+	b.total += n
 
-	return len(p), nil
+	if take := min(n, bashHeadBytes-len(b.head)); take > 0 {
+		b.head = append(b.head, p[:take]...)
+		p = p[take:]
+	}
+	// The tail fills before it wraps, so the ring costs one copy per byte
+	// written and no shifting.
+	if room := bashTailBytes - len(b.tail); room > 0 {
+		take := min(room, len(p))
+		b.tail = append(b.tail, p[:take]...)
+		p = p[take:]
+	}
+	for len(p) > 0 {
+		copied := copy(b.tail[b.pos:], p)
+		b.pos = (b.pos + copied) % bashTailBytes
+		p = p[copied:]
+	}
+
+	return n, nil
 }
 
-// text returns the head, ending at a line boundary so a note the caller appends
-// starts on a line of its own. Truncate applies the output budget to it, but the
-// budget cannot know about bytes the cap already refused, so they get one note
-// of their own.
+// text returns the head and the tail, with the bytes the cap refused replaced by
+// one note.
 func (b *outputBuffer) text() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	out := string(b.head)
+	tail := b.tail
+	if len(tail) == bashTailBytes && b.pos > 0 {
+		// Reassemble the ring in write order: the newest bytes wrap to the
+		// front.
+		ordered := make([]byte, 0, len(tail))
+		tail = append(append(ordered, tail[b.pos:]...), tail[:b.pos]...)
+	}
+
+	out := string(b.head) + string(tail)
+	if b.total > len(out) {
+		head, rest := out[:len(b.head)], out[len(b.head):]
+		// Cut to line boundaries so the note stands on a line of its own.
+		if i := strings.LastIndexByte(head, '\n'); i >= 0 {
+			head = head[:i+1]
+		} else if head != "" {
+			head += "\n"
+		}
+		if i := strings.IndexByte(rest, '\n'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		out = head + fmt.Sprintf("[tau: %d bytes elided]\n\n", b.total-len(head)-len(rest)) + rest
+	}
 	if out != "" && !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
-	if b.drop == 0 {
-		return out
-	}
 
-	return out + fmt.Sprintf("[tau: %d more bytes of output dropped]\n", b.drop)
+	return out
 }
 
 // Name implements Tool.
@@ -186,9 +223,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	}
 }
 
-// ExitError reports a command that ran and exited nonzero. The output is
-// returned alongside it; the code travels as a field so no caller has to parse
-// it back out of the text.
+// ExitError reports a command that ran and exited nonzero.
 type ExitError struct {
 	Code int
 }

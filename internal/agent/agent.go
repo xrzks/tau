@@ -1,6 +1,5 @@
-// Package agent contains the synchronous run loop and the interfaces it
-// depends on. It imports core and tool, never a provider or a terminal
-// package.
+// Package agent contains the synchronous run loop and the interfaces it depends
+// on.
 package agent
 
 import (
@@ -17,8 +16,7 @@ import (
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// Provider is the model backend. Providers implement core.Stream and import
-// core only, never this package.
+// Provider is the model backend.
 type Provider interface {
 	Stream(ctx context.Context, req core.Request) (core.Stream, error)
 }
@@ -32,8 +30,7 @@ type Config struct {
 	// Skills are the user-level skills listed in the system prompt, so the
 	// model can read one when a task matches it.
 	Skills []Skill
-	// Mode is the session's write posture. When it reports read-only, the
-	// system prompt says so; the tool set is what enforces it.
+	// Mode is the session's write posture.
 	Mode *tool.Mode
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
@@ -41,13 +38,17 @@ type Config struct {
 	MaxSteps        int
 	ToolBudget      int
 	ToolTimeout     time.Duration
-	// ContextBudget is the model's context window in tokens. Compaction
-	// triggers automatically at three quarters of it.
+	// MaxRetries is how often one request is sent again after a transient provider
+	// failure: a rate limit, a server fault, or a connection that dropped before
+	// producing output.
+	MaxRetries int
+	// RetryWait is the first backoff step; each further attempt doubles it.
+	RetryWait time.Duration
+	// ContextBudget is the model's context window in tokens.
 	ContextBudget int
 	// KeepMessages is how many recent messages a compaction keeps verbatim.
 	KeepMessages int
-	// CompactAt overrides the trigger in tokens. Zero derives it from
-	// ContextBudget.
+	// CompactAt overrides the trigger in tokens.
 	CompactAt int
 	Events    Events
 	Log       *log.Logger
@@ -55,43 +56,30 @@ type Config struct {
 	Session *Session
 }
 
-// Defaults for the numeric knobs. New applies them whenever a knob is zero or
-// negative, because the zero values are hostile: a zero ToolTimeout expires
-// every call immediately, a zero MaxSteps fails before the first step, and a
-// zero ToolBudget disables truncation.
+// Defaults for the numeric knobs.
 const (
 	DefaultMaxSteps    = 200
 	DefaultToolBudget  = 65536
 	DefaultToolTimeout = 120 * time.Second
+	DefaultMaxRetries  = 3
+	DefaultRetryWait   = 500 * time.Millisecond
 )
 
-// Agent is the loop. Messages persist across Run calls so the conversation
-// continues across turns.
-//
-// An Agent is not safe for concurrent use: Run mutates the transcript, the
-// call-id sequence and the posture, and Session appends from that goroutine
-// only. A front end must serialize Run, Compact, Reset and the mode flips it
-// makes between them. The TUI does this by refusing input while a run is live.
+// Agent is the loop.
 type Agent struct {
 	cfg Config
 
 	messages []core.Message
 	idSeq    int
 	ids      map[string]bool
-	// readOnly and modeSeen hold the posture the transcript was last told
-	// about. modeSeen separates the first run, which the system prompt already
-	// covers, from a flip between turns, which needs a message of its own.
+	// readOnly and modeSeen hold the posture the transcript was last told about.
 	readOnly bool
 	modeSeen bool
-	// promptTokens is the size of the last prompt the provider reported. It
-	// lives here rather than on a message because compaction leaves the kept
-	// messages carrying their pre-compaction counts, which would keep tripping
-	// the threshold. Zero means unknown, and unknown never compacts.
+	// promptTokens is the size of the last prompt the provider reported.
 	promptTokens int
 }
 
-// New returns an agent. Numeric knobs that are zero or negative take the
-// package defaults.
+// New returns an agent.
 func New(cfg Config) *Agent {
 	if cfg.Events == nil {
 		cfg.Events = func(Event) {}
@@ -108,6 +96,12 @@ func New(cfg Config) *Agent {
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = DefaultToolTimeout
 	}
+	if cfg.MaxRetries <= 0 {
+		cfg.MaxRetries = DefaultMaxRetries
+	}
+	if cfg.RetryWait <= 0 {
+		cfg.RetryWait = DefaultRetryWait
+	}
 	if cfg.ContextBudget <= 0 {
 		cfg.ContextBudget = DefaultContextBudget
 	}
@@ -121,10 +115,7 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context. The
-// call-id sequence is kept: ids must stay unique across every Run, and the
-// history that used them is gone either way. The posture is forgotten too: the
-// fresh system prompt states it, so no note has to.
+// Reset drops the conversation, so the next Run starts a new context.
 func (a *Agent) Reset() {
 	a.messages = nil
 	a.modeSeen = false
@@ -132,16 +123,11 @@ func (a *Agent) Reset() {
 }
 
 // SetReasoningEffort changes the thinking level that the next request carries.
-// The front end calls it between runs, so the level is not swapped underneath a
-// request that is already streaming.
 func (a *Agent) SetReasoningEffort(effort string) {
 	a.cfg.ReasoningEffort = effort
 }
 
-// noteMode tells the model when /ro flipped since the last run. The mode is a
-// session property the tool set enforces, so the model has to hear about it in
-// the transcript: the rebuilt system prompt is easy to miss mid-conversation,
-// and a model that was told to plan in write mode keeps planning writes.
+// noteMode tells the model when /ro flipped since the last run.
 func (a *Agent) noteMode(readOnly bool) {
 	flipped := a.modeSeen && a.readOnly != readOnly
 	a.readOnly = readOnly
@@ -152,11 +138,7 @@ func (a *Agent) noteMode(readOnly bool) {
 	}
 }
 
-// Run executes one user turn to completion. Every return path leaves the
-// transcript with no open call set (invariant 5). A failed step keeps no
-// partial assistant text, but keeps calls it already assembled so their
-// results can close them; a cancelled step keeps the partial generation. A step
-// the provider rejects as too long is compacted and retried once.
+// Run executes one user turn to completion.
 func (a *Agent) Run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
 	readOnly := a.cfg.Mode.ReadOnly()
@@ -188,13 +170,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 				a.closeCalls(calls, "interrupted")
 				return ctx.Err()
 			}
-			// A failed step keeps the generation only when calls were
-			// assembled. Invariant 5 gives every call exactly one result, and
-			// the assistant message carrying the calls is what pairs them, so
-			// that message must stay. Calls arrive fully assembled, never with
-			// partial arguments. With no calls the text is a truncated
-			// fragment, so it is dropped: otherwise the next turn would send
-			// half an answer as history.
+			// A failed step keeps the generation only when calls were assembled.
 			if len(calls) > 0 {
 				a.appendAssistant(text, calls, usage)
 				a.closeCalls(calls, "provider error: "+err.Error())
@@ -224,9 +200,8 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 	}
 }
 
-// normalizeCallIDs enforces invariant 2 for the whole agent, not just one
-// stream: ids are non-empty and unique across every Run. Providers preserve
-// supplied IDs; missing or duplicate IDs are assigned here before execution.
+// normalizeCallIDs enforces invariant 2 for the whole agent, not just one stream:
+// ids are non-empty and unique across every Run.
 func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 	for i := range calls {
 		base := calls[i].ID
@@ -243,10 +218,8 @@ func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 	}
 }
 
-// step performs one assistant generation, compacting first when the last
-// prompt crossed the threshold. A provider that still rejects the prompt as too
-// long gets the same step again over a compacted history: a failed step with no
-// calls leaves nothing behind, so the retry is free and does not spend a step.
+// step performs one assistant generation, compacting first when the last prompt
+// crossed the threshold.
 func (a *Agent) step(ctx context.Context, system string, compactions *int) (string, []core.CallPart, *core.Usage, error) {
 	a.compactIfFull(ctx)
 
@@ -272,8 +245,7 @@ func (a *Agent) step(ctx context.Context, system string, compactions *int) (stri
 }
 
 // compactIfFull compacts before a request once the last prompt the provider
-// reported crossed the threshold. It is best effort: a failure leaves the
-// transcript intact, and the provider's own rejection is the retry in step.
+// reported crossed the threshold.
 func (a *Agent) compactIfFull(ctx context.Context) {
 	if a.promptTokens < a.compactAt() {
 		return
@@ -292,8 +264,7 @@ func (a *Agent) compactAt() int {
 	return a.cfg.ContextBudget * compactNumerator / compactDenominator
 }
 
-// streamStep performs one assistant generation. It returns the step's usage so
-// the transcript can carry the token counts on the message they paid for.
+// streamStep performs one assistant generation.
 func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.CallPart, *core.Usage, error) {
 	return a.read(ctx, core.Request{
 		Model:           a.cfg.Model,
@@ -304,17 +275,38 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 	}, true)
 }
 
-// collect performs one completion for the harness. Its text is not streamed to
-// the UI: a summary is not an answer the user is reading.
+// collect performs one completion for the harness.
 func (a *Agent) collect(ctx context.Context, req core.Request) (string, error) {
 	text, _, _, err := a.read(ctx, req, false)
 
 	return text, err
 }
 
-// read runs one request to its end. report is what separates a step, which the
-// user watches, from a harness call, which they should not.
+// read runs one request to its end.
 func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string, []core.CallPart, *core.Usage, error) {
+	for attempt := 0; ; attempt++ {
+		text, calls, usage, err := a.readOnce(ctx, req, report)
+		if err == nil {
+			return text, calls, usage, nil
+		}
+
+		after, ok := transient(err)
+		// A retried step must not repeat text the user already saw, and a call set must
+		// never be cut in half.
+		if !ok || attempt >= a.cfg.MaxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
+			return text, calls, usage, err
+		}
+
+		wait := retryWait(a.cfg.RetryWait, attempt, after)
+		a.emit(Event{Kind: EventRetry, Text: retryText(err, wait, attempt, a.cfg.MaxRetries)})
+		if err := sleepWait(ctx, wait); err != nil {
+			return text, calls, usage, err
+		}
+	}
+}
+
+// readOnce performs one request from the provider call through the last chunk.
+func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (string, []core.CallPart, *core.Usage, error) {
 	stream, err := a.cfg.Provider.Stream(ctx, req)
 	if err != nil {
 		return "", nil, nil, err
@@ -351,8 +343,7 @@ func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string
 	}
 }
 
-// runCalls executes calls in order. Every call gets exactly one result, even
-// when the run is cancelled partway through.
+// runCalls executes calls in order.
 func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 	for i, call := range calls {
 		if ctx.Err() != nil {
@@ -405,13 +396,11 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart) (string, bool)
 	isErr := err != nil
 	switch {
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
-		// The single place a timeout becomes a result. A tool that returned
-		// partial output keeps it, with the timeout appended.
+		// The single place a timeout becomes a result.
 		isErr = true
 		content = withNote(content, "timed out after "+timeout.String())
 	case err != nil:
-		// The tool's output stays; the error says how the call failed. The
-		// model reads both, so no caller has to parse the failure back out.
+		// The tool's output stays; the error says how the call failed.
 		content = withNote(content, err.Error())
 	}
 
@@ -456,8 +445,6 @@ func (a *Agent) appendResult(call core.CallPart, content string, isErr bool) {
 }
 
 // append adds one message to the transcript and records it in the session log.
-// A record failure never fails the run: the conversation is already in memory,
-// and a full disk must not kill it.
 func (a *Agent) append(msg core.Message) {
 	a.messages = append(a.messages, msg)
 

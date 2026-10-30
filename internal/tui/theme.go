@@ -8,12 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// Rose Pine Moon. The TUI owns every colour it draws — the terminal's own
-// background and foreground are set to base and text in View, the rest is
-// painted per style — so the app looks the same whatever scheme the terminal
-// itself runs. Bubble Tea downsamples the truecolor values for a narrower
-// colour profile and drops them for a terminal without colour, where the
-// layout and the spinner glyphs still read.
+// Rose Pine Moon.
 const (
 	hexBase          = "#232136"
 	hexSurface       = "#2a273f"
@@ -46,9 +41,8 @@ var (
 	colHighlightHigh = lipgloss.Color(hexHighlightHigh)
 )
 
-// Every style carries the base background, so a row is a continuous band
-// instead of coloured glyphs over the terminal's own background. styleBase
-// paints the cells that no other style reaches.
+// Every style carries the base background, so a row is a continuous band instead
+// of coloured glyphs over the terminal's own background.
 var (
 	styleBase = lipgloss.NewStyle().Background(colBase)
 
@@ -61,10 +55,8 @@ var (
 	styleCallName     = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
 	styleCallArgs     = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
 
-	// The result rows sit under their call: a quiet status for what worked, the
-	// alert colour for what did not, and a muted hint for the rest.
-	styleCallOk   = lipgloss.NewStyle().Foreground(colFoam).Background(colBase)
-	styleCallErr  = lipgloss.NewStyle().Foreground(colRose).Background(colBase)
+	// The hint under a failed call is muted: it points at the result rather than
+	// restating it.
 	styleCallHint = lipgloss.NewStyle().Foreground(colMuted).Background(colBase)
 
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove).Background(colBase)
@@ -79,8 +71,7 @@ var (
 	styleCompletionDesc = lipgloss.NewStyle().Foreground(colMuted).Background(colBase)
 )
 
-// Chrome styles: rules, status line and the busy indicator. All of them sit on
-// the base surface, so the indicator reads through its colours alone.
+// Chrome styles: rules, status line and the busy indicator.
 var (
 	styleRule           = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleStatusBar      = lipgloss.NewStyle().Background(colBase)
@@ -93,17 +84,12 @@ var (
 	styleIndicator      = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
 	styleIndicatorTool  = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
 
-	// The question form takes over the prompt's rows and keeps the base
-	// background, so it sits on the same band as everything else. Its label
-	// names the mode in the rule above.
+	// The question form takes over the prompt's rows and keeps the base background,
+	// so it sits on the same band as everything else.
 	styleAskLabel = lipgloss.NewStyle().Foreground(colIris).Background(colBase).Bold(true)
 )
 
-// askTheme paints a huh form in tau's colours. huh's own themes draw a bordered
-// card in Charm purple; the form sits where the prompt sits, edge to edge, so
-// the base styles carry no padding or border and every colour comes from the
-// Rose Pine set. The background is the base: the form reads as part of the band
-// it fills, without a border that would eat the rows a long option list needs.
+// askTheme paints a huh form in tau's colours.
 var askTheme = huh.ThemeFunc(func(bool) *huh.Styles {
 	plain := lipgloss.NewStyle().Background(colBase)
 	button := plain.Padding(0, 2).MarginRight(1)
@@ -166,8 +152,7 @@ var askTheme = huh.ThemeFunc(func(bool) *huh.Styles {
 	}
 })
 
-// inputStyles themes the textarea over the base background. A blurred input
-// (the state while a run is live) recedes to muted.
+// inputStyles themes the textarea over the base background.
 func inputStyles() textarea.Styles {
 	plain := lipgloss.NewStyle().Foreground(colText).Background(colBase)
 	focused := textarea.StyleState{

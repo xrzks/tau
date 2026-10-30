@@ -1,15 +1,18 @@
 // Package openai implements tau's provider: the OpenAI chat/completions wire
-// format over server-sent events. DeepSeek is the default server.
+// format over server-sent events.
 package openai
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,17 +20,12 @@ import (
 	"github.com/xrzks/tau/internal/httpx"
 )
 
-// Timeouts for the default client. A stalled endpoint must fail a headless run
-// rather than hang it: without these, only a signal or the TUI interrupt ends
-// the request.
+// Timeouts for the default client.
 const (
-	// defaultResponseHeaderTimeout bounds the wait for response headers, which
-	// covers a server that accepts the request and then says nothing. The dial
-	// and TLS handshake bounds come from httpx.
+	// defaultResponseHeaderTimeout bounds the wait for response headers, which covers
+	// a server that accepts the request and then says nothing.
 	defaultResponseHeaderTimeout = 60 * time.Second
 	// defaultIdleTimeout bounds the gap between two reads of the response body.
-	// SSE keep-alive comments count as traffic, so a slow but healthy stream
-	// survives; a connection that goes quiet fails.
 	defaultIdleTimeout = 90 * time.Second
 )
 
@@ -36,9 +34,7 @@ type Config struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
-	// IdleTimeout bounds the gap between bytes read from an open stream. Zero
-	// means defaultIdleTimeout; a negative value disables the watchdog. It
-	// applies to a supplied HTTPClient too, whose own timeouts are left alone.
+	// IdleTimeout bounds the gap between bytes read from an open stream.
 	IdleTimeout time.Duration
 	Log         *log.Logger
 }
@@ -52,10 +48,7 @@ type Client struct {
 	log         *log.Logger
 }
 
-// New returns a client. An empty BaseURL means api.deepseek.com. A nil
-// HTTPClient means a default client whose transport bounds the dial, the TLS
-// handshake and the wait for response headers; see defaultIdleTimeout for the
-// body watchdog, which every client gets.
+// New returns a client.
 func New(cfg Config) *Client {
 	base := strings.TrimRight(cfg.BaseURL, "/")
 	if base == "" {
@@ -109,6 +102,12 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
+		// A request that never got a response failed on the wire: a dial reset, a
+		// timeout, a dropped TLS handshake.
+		if ctx.Err() == nil && isWireError(err) {
+			err = &core.TransientError{Err: err}
+		}
+
 		return nil, fmt.Errorf("provider: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -116,7 +115,14 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 		msg, _ := io.ReadAll(io.LimitReader(rc, 64<<10))
 		_ = rc.Close()
 
-		return nil, &ProviderError{StatusError: httpx.StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}}
+		perr := &ProviderError{StatusError: httpx.StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}}
+		// A rate limit or a server fault is the provider asking for another
+		// request later, not a verdict on this one.
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return nil, &core.TransientError{Err: perr, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		}
+
+		return nil, perr
 	}
 
 	return newSSEStream(c.bounded(resp.Body)), nil
@@ -153,6 +159,37 @@ func (e *ProviderError) Unwrap() error {
 	}
 
 	return nil
+}
+
+// isWireError reports whether a failed round trip failed on the network rather
+// than on the request it carried.
+func isWireError(err error) bool {
+	var ne net.Error
+
+	return errors.As(err, &ne)
+}
+
+// retryAfter parses the Retry-After header, which a server sends either as a
+// number of seconds or as an HTTP date.
+func retryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		if d := time.Until(at); d > 0 {
+			return d
+		}
+	}
+
+	return 0
 }
 
 // Wire types -----------------------------------------------------------------

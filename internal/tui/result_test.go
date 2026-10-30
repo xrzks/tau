@@ -39,16 +39,28 @@ func transcriptText(m *model) string {
 	return ansi.Strip(strings.Join(lines, "\n"))
 }
 
-// A failure shows its status and its tail: that is the case the reader cannot
-// predict, and the output is the answer.
-func TestFailureShowsStatusAndTail(t *testing.T) {
+// A failure keeps its call line and gains one hint row: the result itself is
+// behind ctrl+o, where it costs no rows and stays whole.
+func TestFailureShowsTheCallAndTheHint(t *testing.T) {
 	m := resultModel(t)
 	m.handleEvent(callStart("bash", "1", "go build ./..."))
 	m.handleEvent(callEnd("bash", "1", "building\nexit code 1\n", true))
 
 	got := transcriptText(m)
-	want := failedMark + "bash go build ./...\n  exit 1 · 1 line\n    building"
+	want := failedMark + "bash go build ./...\n    … ctrl+o for the full output"
 	if got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+}
+
+// A failure with no output at all still shows the hint: its exit code is the
+// only thing to reveal, and it is worth one row to point at it.
+func TestFailureWithoutOutputStillPointsAtThePane(t *testing.T) {
+	m := resultModel(t)
+	m.handleEvent(callStart("bash", "1", "noop"))
+	m.handleEvent(callEnd("bash", "1", "", true))
+
+	if got, want := transcriptText(m), failedMark+"bash noop\n    … ctrl+o for the full output"; got != want {
 		t.Fatalf("transcript = %q, want %q", got, want)
 	}
 }
@@ -93,8 +105,8 @@ func TestResultsPairByID(t *testing.T) {
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %+v, want two calls", blocks)
 	}
-	if blocks[0].meta == "" || blocks[1].meta != "" {
-		t.Fatalf("metas = %q, %q; want the result on the first call", blocks[0].meta, blocks[1].meta)
+	if blocks[0].output == "" || blocks[1].output != "" {
+		t.Fatalf("outputs = %q, %q; want the result on the first call", blocks[0].output, blocks[1].output)
 	}
 }
 
@@ -156,25 +168,23 @@ func TestCtrlOWithNoResultDoesNothing(t *testing.T) {
 	}
 }
 
-// A result row is clipped, never wrapped: one minified JSON line must not turn
-// into twenty rows of transcript.
-func TestPreviewRowsAreClipped(t *testing.T) {
+// A long result row never reaches the transcript, so one minified JSON line
+// cannot turn into twenty rows: the block is the call line and its hint however
+// wide the output is.
+func TestResultRowsNeverWidenTheBlock(t *testing.T) {
 	m := resultModel(t)
 	m.width = 40
 	m.handleEvent(callStart("bash", "1", "go test"))
 	m.handleEvent(callEnd("bash", "1", strings.Repeat("x", 200)+"\nexit code 1\n", true))
 
 	lines, _ := m.renderLines()
-	if len(lines) != 3 {
-		t.Fatalf("rows = %d (%q), want the call, its status and one clipped row", len(lines), lines)
+	if len(lines) != 2 {
+		t.Fatalf("rows = %d (%q), want the call and its hint", len(lines), lines)
 	}
 	for i, line := range lines {
 		if got := ansi.StringWidth(line); got > 40 {
 			t.Errorf("row %d width = %d, want at most 40", i, got)
 		}
-	}
-	if !strings.HasSuffix(ansi.Strip(lines[2]), "…") {
-		t.Fatalf("preview row = %q, want a clipped line", ansi.Strip(lines[2]))
 	}
 }
 
@@ -185,7 +195,7 @@ func TestResultRowsInvalidateTheRenderCache(t *testing.T) {
 	m.transcript.add(block{kind: blockToolCall, id: "1", name: "bash", text: "go test"})
 	before, _ := m.renderLines()
 
-	m.transcript.finishCall("1", false, tool.Result{Meta: "1 line", Lines: []string{"ok"}, Preview: []string{"ok"}}, 0)
+	m.transcript.finishCall("1", false, tool.Result{Meta: "1 line", Lines: []string{"ok"}, Preview: []string{"ok"}})
 	got, changed := m.renderLines()
 	if !changed {
 		t.Fatal("a finished call did not invalidate the transcript")

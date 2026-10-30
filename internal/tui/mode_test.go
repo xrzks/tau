@@ -31,9 +31,8 @@ func TestCtrlRTogglesReadOnly(t *testing.T) {
 	}
 }
 
-// A live run keeps the posture it started with, so ctrl+r is refused rather
-// than flipping a mode the run has already planned against. The refusal is
-// silent: the transcript stays clean.
+// A live run keeps the posture it started with, so ctrl+r is refused rather than
+// flipping a mode the run has already planned against.
 func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})

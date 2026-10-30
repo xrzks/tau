@@ -9,15 +9,6 @@ import (
 )
 
 // idleReader fails a read when the body stays silent for longer than timeout.
-// http.Transport bounds the dial and the wait for response headers, but once
-// the headers are in, an open connection can stay quiet forever; only a
-// deadline on the body reads or the request context would end it, and
-// http.ResponseController does not support read deadlines for HTTP/2 responses.
-//
-// Reads run in a pump goroutine because io.Reader has no deadline. The pump
-// hands chunks to the consumer through a small buffered channel and the
-// consumer bounds the wait. Closing the body is what unblocks a read that is
-// still in flight.
 type idleReader struct {
 	body    io.ReadCloser
 	timeout time.Duration
@@ -66,8 +57,7 @@ func (r *idleReader) pump() {
 	}
 }
 
-// Read implements io.Reader. A read that waits longer than the timeout closes
-// the body and reports context.DeadlineExceeded.
+// Read implements io.Reader.
 func (r *idleReader) Read(p []byte) (int, error) {
 	for {
 		if len(r.buf) > 0 {
@@ -104,8 +94,7 @@ func (r *idleReader) recv() (chunk, error) {
 
 		return c, nil
 	case <-timer.C:
-		// Stop the pump; the body close is what unblocks a read in flight. The
-		// caller's deferred Close makes this idempotent.
+		// Stop the pump; the body close is what unblocks a read in flight.
 		_ = r.Close()
 
 		return chunk{}, fmt.Errorf("stream idle for %s: %w", r.timeout, context.DeadlineExceeded)

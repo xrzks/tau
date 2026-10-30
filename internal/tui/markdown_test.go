@@ -133,10 +133,9 @@ func TestMarkdownRendersTable(t *testing.T) {
 	}
 }
 
-// A list's level indent and a quote's indent token are written after glamour
-// has wrapped, and a code block is indented without being wrapped at all, so a
-// row can come out past the width. The viewport scrolls horizontally as soon as
-// one does.
+// A list's level indent and a quote's indent token are written after glamour has
+// wrapped, and a code block is indented without being wrapped at all, so a row can
+// come out past the width.
 func TestMarkdownStaysWithinWidth(t *testing.T) {
 	text := strings.Join([]string{
 		"> " + strings.Repeat("quoted ", 20),

@@ -110,3 +110,19 @@ func TestHeadlessSinkCompaction(t *testing.T) {
 		t.Fatalf("stdout = %q, want only the answer", stdout.String())
 	}
 }
+
+// A retry is a pause, so headless says so on stderr: an answer that arrives
+// after a silence should not look like a hang.
+func TestHeadlessSinkRetry(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, _ := headlessSink(&stdout, &stderr, nil)
+
+	sink(agent.Event{Kind: agent.EventRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"})
+
+	if got := stderr.String(); got != "[retry] provider: 429: slow down: retrying in 2s (attempt 1 of 3)\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want only the answer", stdout.String())
+	}
+}

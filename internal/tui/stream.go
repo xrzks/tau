@@ -12,8 +12,6 @@ type textFlushMsg struct{}
 const textFlushInterval = time.Second / 30
 
 // queueText collects deltas so a burst of small chunks lands as one append.
-// Only one flush timer is outstanding, including when a non-text event flushes
-// early; the timer can then serve the next batch.
 func (m *model) queueText(text string) tea.Cmd {
 	if text == "" {
 		return nil

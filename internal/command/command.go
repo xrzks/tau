@@ -3,19 +3,14 @@ package command
 
 import "strings"
 
-// Command is a slash command typed at the start of a prompt. A colon qualifies
-// the name, so /skill:plan is the skill command running the plan skill. Args is
-// the rest of the line; a command consumes the words it understands and the
-// caller sends what is left as the prompt. A slash on a later line is ordinary
-// text.
+// Command is a slash command typed at the start of a prompt.
 type Command struct {
 	Name string
 	Sub  string
 	Args string
 }
 
-// Parse reads one prompt as a command. It reports false for ordinary text,
-// including a leading slash that is not alone on its first line.
+// Parse reads one prompt as a command.
 func Parse(input string) (Command, bool) {
 	line := strings.TrimSpace(input)
 	if strings.Contains(line, "\n") {
@@ -46,11 +41,8 @@ var List = []Spec{
 	{Name: "skill", Desc: "list skills, or run one with /skill:<name>"},
 }
 
-// Prefix returns what has been typed after the slash while the prompt is still
-// a bare command name. A newline, a space or an exact name ends the name: the
-// first two mean the prompt is text or has arguments, and the last means the
-// user means to run it rather than be offered it back. A colon qualifies the
-// name, which is the command's own business to complete.
+// Prefix returns what has been typed after the slash while the prompt is still a
+// bare command name.
 func Prefix(input string) (string, bool) {
 	line := strings.TrimSpace(input)
 	if strings.ContainsAny(line, " :\n") {
@@ -81,9 +73,8 @@ func Match(prefix string, list []Spec) []Spec {
 	return out
 }
 
-// SkillPrefix returns what has been typed after "/skill:" while it is still a
-// bare name, so a menu offers skill names the way it offers command names. A
-// space ends the name: the rest is the task.
+// SkillPrefix returns what has been typed after "/skill:" while it is still a bare
+// name, so a menu offers skill names the way it offers command names.
 func SkillPrefix(input string) (string, bool) {
 	query, ok := strings.CutPrefix(input, "/skill:")
 	if !ok || strings.ContainsAny(query, " \n") {

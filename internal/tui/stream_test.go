@@ -75,6 +75,7 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 		{Kind: agent.EventCallEnd},
 		{Kind: agent.EventUsage, Usage: &core.Usage{Out: 12}},
 		{Kind: agent.EventError, Err: errors.New("failure")},
+		{Kind: agent.EventRetry, Text: "retrying in 2s"},
 	} {
 		t.Run(string(event.Kind), func(t *testing.T) {
 			m := newModel(context.Background(), "test")
@@ -86,8 +87,8 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 			if event.Kind == agent.EventCallStart && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
 				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.transcript.blocks, m.runPhase)
 			}
-			if event.Kind == agent.EventError && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
-				t.Fatalf("error event lost its ordering: blocks=%+v", m.transcript.blocks)
+			if (event.Kind == agent.EventError || event.Kind == agent.EventRetry) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
+				t.Fatalf("notice event lost its ordering: blocks=%+v", m.transcript.blocks)
 			}
 		})
 	}
@@ -128,8 +129,7 @@ func TestStreamCompletionFlushesFinalBatch(t *testing.T) {
 			if errors.Is(err, context.Canceled) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
 				t.Fatal("cancellation notice did not follow the final text")
 			}
-			// A timer from the completed run may arrive while the next run
-			// is active. It must release that run's text without duplication.
+			// A timer from the completed run may arrive while the next run is active.
 			m.transcript.add(block{kind: blockUserText, text: "next question"})
 			if sendText(m, "next answer") != nil {
 				t.Fatal("completion forgot an outstanding timer")

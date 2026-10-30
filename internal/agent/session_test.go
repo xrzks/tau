@@ -231,8 +231,7 @@ func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
 	}
 }
 
-// A compaction rewrites only what the model sees next. The file keeps every
-// message, so the marker is what explains the jump to a reader.
+// A compaction rewrites only what the model sees next.
 func TestSessionRecordsCompaction(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)

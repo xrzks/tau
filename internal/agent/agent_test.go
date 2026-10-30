@@ -822,7 +822,7 @@ func TestNewAppliesNumericDefaults(t *testing.T) {
 		cfg  Config
 	}{
 		{name: "zero", cfg: Config{}},
-		{name: "negative", cfg: Config{MaxSteps: -1, ToolBudget: -1, ToolTimeout: -1}},
+		{name: "negative", cfg: Config{MaxSteps: -1, ToolBudget: -1, ToolTimeout: -1, MaxRetries: -1, RetryWait: -1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -836,13 +836,20 @@ func TestNewAppliesNumericDefaults(t *testing.T) {
 			if a.cfg.ToolTimeout != DefaultToolTimeout {
 				t.Errorf("ToolTimeout = %s, want %s", a.cfg.ToolTimeout, DefaultToolTimeout)
 			}
+			if a.cfg.MaxRetries != DefaultMaxRetries {
+				t.Errorf("MaxRetries = %d, want %d", a.cfg.MaxRetries, DefaultMaxRetries)
+			}
+			if a.cfg.RetryWait != DefaultRetryWait {
+				t.Errorf("RetryWait = %s, want %s", a.cfg.RetryWait, DefaultRetryWait)
+			}
 		})
 	}
 }
 
 func TestNewKeepsExplicitKnobs(t *testing.T) {
-	a := New(Config{MaxSteps: 3, ToolBudget: 512, ToolTimeout: time.Second})
-	if a.cfg.MaxSteps != 3 || a.cfg.ToolBudget != 512 || a.cfg.ToolTimeout != time.Second {
+	a := New(Config{MaxSteps: 3, ToolBudget: 512, ToolTimeout: time.Second, MaxRetries: 1, RetryWait: time.Millisecond})
+	if a.cfg.MaxSteps != 3 || a.cfg.ToolBudget != 512 || a.cfg.ToolTimeout != time.Second ||
+		a.cfg.MaxRetries != 1 || a.cfg.RetryWait != time.Millisecond {
 		t.Fatalf("New rewrote explicit knobs: %+v", a.cfg)
 	}
 }

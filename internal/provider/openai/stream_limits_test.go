@@ -72,7 +72,6 @@ func TestSSEEventLimit(t *testing.T) {
 		for _, terminated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/terminated=%t", size, terminated), func(t *testing.T) {
 				// Start with an empty data field and include comments/unknown fields.
-				// Only data payloads and their joining newlines consume the budget.
 				var body strings.Builder
 				body.WriteString("data:\n:keepalive\nevent: message\n")
 				remaining := size

@@ -28,6 +28,9 @@ Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort` and `-debug`.
 A failed tool call shows a status row — exit code, line count, duration — with
 the tail of its output; a successful call stays on its one call line, and
 `ctrl+o` shows a call's full output.
+A rate limit, a server error or a connection dropped before the answer starts is
+retried up to three times with backoff, honouring `Retry-After`; the wait is
+reported as a notice, and a run only fails when the retries do.
 Headless mode is selected by passing `-p`, even with an empty prompt; otherwise
 tau starts the TUI. The answer goes to stdout and `[tool]` notices to stderr.
 
@@ -260,7 +263,7 @@ the status line shows the current level.
 | `TAU_MODEL`              | `deepseek-flash`                     |
 | `TAU_REASONING_EFFORT`   | `high` (one of `low`, `high`, `max`) |
 | `TAU_BASE_URL`           | `https://api.deepseek.com`           |
-| `TAU_CONTEXT_BUDGET`     | `128000` tokens, the model's window  |
+| `TAU_CONTEXT_BUDGET`     | `512000` tokens, the model's window  |
 | `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
 
 ### Advanced: custom endpoints

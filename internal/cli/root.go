@@ -55,9 +55,8 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 func run(cfg config, stdout, stderr io.Writer) int {
 	skills := agent.LoadSkills(agent.SkillsDir())
 
-	// Read-only mode is a session property that /ro flips, so one value is
-	// shared by the tool set and the TUI. Without bwrap there is no sandbox to
-	// enforce it: the mode stays nil and /ro refuses.
+	// Read-only mode is a session property that /ro flips, so one value is shared by
+	// the tool set and the TUI.
 	var mode *tool.Mode
 	if tool.SandboxAvailable() {
 		mode = &tool.Mode{}

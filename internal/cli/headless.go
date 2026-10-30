@@ -11,18 +11,12 @@ import (
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// failureTail is how much of a failed call's output headless prints. It is more
-// generous than the TUI's preview because nothing here can open the rest
-// afterwards, and the final line — the exit note — is what a reader greps for.
+// failureTail is how much of a failed call's output headless prints.
 const failureTail = 20
 
 // headlessSink returns the event sink for headless runs plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
-// prompt. An empty answer prints nothing. The finish function returns the first
-// output write or flush error. Tool starts and results go to stderr, with the
-// tail of a failed call's output: a pipeline has no reveal key, so that tail is
-// the only copy the reader gets. Successful completions are also recorded in the
-// optional debug log.
+// prompt.
 func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, func() error) {
 	out := bufio.NewWriter(stdout)
 	wrote, newline := false, true
@@ -82,6 +76,8 @@ func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, f
 			if e.Compaction != nil {
 				fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
 			}
+		case agent.EventRetry:
+			fmt.Fprintf(stderr, "[retry] %s\n", e.Text)
 		case agent.EventError:
 			if e.Err != nil {
 				fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))

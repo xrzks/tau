@@ -22,13 +22,10 @@ func benchmarkModel() *model {
 	return m
 }
 
-// streamedResponseBudget bounds one 16 KB reply. The per-block cache and the
-// literal text a reply streams as keep it well under this; re-rendering the
-// whole transcript as Markdown on every flush overshoots it by several times.
+// streamedResponseBudget bounds one 16 KB reply.
 const streamedResponseBudget = time.Second
 
 // Each iteration streams a complete response in small provider-sized deltas.
-// View is called after each message, as it is in the Bubble Tea update loop.
 func BenchmarkStreamedResponse(b *testing.B) {
 	for _, size := range []int{4096, 16384} {
 		b.Run(fmt.Sprintf("bytes=%d", size), func(b *testing.B) {

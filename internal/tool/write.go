@@ -75,11 +75,7 @@ func (w Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	return fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path), nil
 }
 
-// keepCRLF restores the line endings of an existing CRLF file. read strips \r,
-// so a model that reads and rewrites a CRLF checkout would otherwise turn the
-// whole file into LF and produce a file-wide diff. New files, content that
-// already carries carriage returns, and files with LF or mixed endings are
-// written unchanged.
+// keepCRLF restores the line endings of an existing CRLF file.
 func keepCRLF(path, content string) string {
 	if strings.Contains(content, "\r") {
 		return content

@@ -2,15 +2,12 @@ package tui
 
 import (
 	"strings"
-	"time"
 
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// transcript is the conversation on screen: its blocks, the streamed text not
-// yet released into them, and the cache that joins the blocks into viewport
-// lines. Every mutation invalidates that cache itself, so no caller has to
-// remember it exists.
+// transcript is the conversation on screen: its blocks, the streamed text not yet
+// released into them, and the cache that joins the blocks into viewport lines.
 type transcript struct {
 	blocks []block
 	cache  transcriptCache
@@ -21,9 +18,7 @@ type transcript struct {
 	flushArmed bool
 }
 
-// maxBlocks bounds the number of retained blocks, not their byte size. The
-// alt screen has no scrollback, and the oldest blocks are the least likely to
-// be read again, so they are dropped. Individual replies remain untruncated.
+// maxBlocks bounds the number of retained blocks, not their byte size.
 const maxBlocks = 500
 
 // add appends a block and bounds the transcript.
@@ -48,12 +43,8 @@ func (t *transcript) invalidate() {
 	t.cache.dirty = true
 }
 
-// finishCall applies a finished call to the block its start created. Blocks are
-// paired by call id, not by position: closeCalls emits a start and an end for
-// calls that never ran, so starts and ends do not alternate. res is the zero
-// Result when the session does not show output, which leaves the call with its
-// failure marker alone.
-func (t *transcript) finishCall(id string, isErr bool, res tool.Result, dur time.Duration) {
+// finishCall applies a finished call to the block its start created.
+func (t *transcript) finishCall(id string, isErr bool, res tool.Result) {
 	i := t.lastCallFor(id)
 	if i < 0 {
 		return
@@ -61,19 +52,14 @@ func (t *transcript) finishCall(id string, isErr bool, res tool.Result, dur time
 
 	b := &t.blocks[i]
 	b.failed = isErr
-	if res.Meta != "" {
-		b.meta = res.Meta
-		// A call that returns in an instant has no duration worth reading, and
-		// "0s" next to every fast tool is noise.
-		if dur >= 100*time.Millisecond {
-			b.meta += " · " + dur.Round(100*time.Millisecond).String()
-		}
-		b.preview = strings.Join(res.Preview, "\n")
-		b.more = res.More
-		// The result's own rows, not the raw text: a tab or a carriage return
-		// has no cell width but the terminal acts on it, so a row measured from
-		// the raw text can be wider on screen than the pane it has to fit.
-		b.output = strings.Join(res.Lines, "\n")
+	// The result's own rows, not the raw text: a tab or a carriage return has no
+	// cell width but the terminal acts on it, so a row measured from the raw text
+	// can be wider on screen than the pane it has to fit.
+	b.output = strings.Join(res.Lines, "\n")
+	if b.output == "" {
+		// A failure with no output of its own still has a status worth reading —
+		// the exit code — and ctrl+o is the only place left to read it.
+		b.output = res.Meta
 	}
 	t.invalidate()
 }
@@ -97,7 +83,7 @@ func (t *transcript) lastCallFor(id string) int {
 // lastResult is the newest call carrying output, which is what ctrl+o reveals.
 func (t *transcript) lastResult() int {
 	for i := len(t.blocks) - 1; i >= 0; i-- {
-		if b := &t.blocks[i]; b.kind == blockToolCall && b.meta != "" {
+		if b := &t.blocks[i]; b.kind == blockToolCall && b.output != "" {
 			return i
 		}
 	}
@@ -117,7 +103,7 @@ func (t *transcript) lastToolName() string {
 }
 
 // queue collects a streamed delta and reports whether the flush timer must be
-// armed. An outstanding timer serves the next batch too.
+// armed.
 func (t *transcript) queue(text string) bool {
 	if text == "" {
 		return false

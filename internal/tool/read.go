@@ -10,8 +10,7 @@ import (
 	"github.com/xrzks/tau/internal/core"
 )
 
-// maxReadLines bounds the lines one read call returns. Longer files are paged
-// with offset.
+// maxReadLines bounds the lines one read call returns.
 const maxReadLines = 2000
 
 // Read returns numbered lines from a text file.
@@ -99,10 +98,8 @@ func (Read) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	return b.String(), nil
 }
 
-// splitLines splits text into lines, dropping one trailing newline so a file
-// that ends with a newline does not gain an empty last line. A CRLF checkout
-// keeps its \r on every line; it is stripped here so the model never reads an
-// invisible byte it would then have to reproduce.
+// splitLines splits text into lines, dropping one trailing newline so a file that
+// ends with a newline does not gain an empty last line.
 func splitLines(s string) []string {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r")
 	if s == "" {

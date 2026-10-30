@@ -22,25 +22,20 @@ import (
 const (
 	// defaultWebBaseURL is used when the configured base URL is empty.
 	defaultWebBaseURL = "https://api.deepseek.com"
-	// maxWebBytes caps one response body. The agent truncates to the tool budget
-	// afterwards; this cap keeps a large page from being buffered first.
+	// maxWebBytes caps one response body.
 	maxWebBytes = 4 << 20
-	// webHeaderTimeout bounds the wait for response headers. The call itself is
-	// bounded by the agent's per-call timeout.
+	// webHeaderTimeout bounds the wait for response headers.
 	webHeaderTimeout = 60 * time.Second
 )
 
-// Config wires the web tools to an endpoint. The zero value fails the tools
-// with a configuration error rather than calling out without a key.
+// Config wires the web tools to an endpoint.
 type Config struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
-	// Mode is the session's write posture, shared with the TUI. Nil is
-	// writable.
+	// Mode is the session's write posture, shared with the TUI.
 	Mode *Mode
-	// Ask reaches the user. Nil withholds the ask tool, which is what a front
-	// end without a prompt to draw in does.
+	// Ask reaches the user; nil withholds the ask tool.
 	Ask Asker
 }
 
@@ -226,8 +221,7 @@ func checkURL(raw string) error {
 	return nil
 }
 
-// post sends one JSON request to the web API and decodes the JSON reply. A
-// non-200 status becomes an httpx.StatusError carrying the API's message.
+// post sends one JSON request to the web API and decodes the JSON reply.
 func (c Config) post(ctx context.Context, path string, body, out any) error {
 	if c.APIKey == "" {
 		return errors.New("no API key configured")

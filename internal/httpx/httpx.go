@@ -18,8 +18,7 @@ const (
 	keepAlive = 30 * time.Second
 )
 
-// StatusError is a non-2xx response. Body is the response body as read by the
-// caller, or an extracted message.
+// StatusError is a non-2xx response.
 type StatusError struct {
 	Status int
 	Body   string
@@ -34,9 +33,8 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%d: %s", e.Status, msg)
 }
 
-// NewClient returns a client whose transport bounds the dial, the TLS
-// handshake and the wait for response headers. The pool and HTTP/2 settings it
-// does not name are http.DefaultTransport's.
+// NewClient returns a client whose transport bounds the dial, the TLS handshake
+// and the wait for response headers.
 func NewClient(headerTimeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{

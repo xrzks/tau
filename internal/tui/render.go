@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -21,33 +20,18 @@ type block struct {
 	kind blockKind
 	text string
 	name string
-	// id pairs a call with the result that closes it. closeCalls emits a start
-	// and an end for calls that never ran, so starts and ends do not alternate
-	// and position alone cannot pair them.
+	// id pairs a call with the result that closes it.
 	id     string
 	failed bool
-	// meta is the result's status row, empty when the call has none to show.
-	meta string
-	// preview is what the result shows unasked, already sanitized and capped
-	// by tool.Summarise, joined into one string so the render key stays
-	// comparable without an allocation per frame.
-	preview string
-	// more is how many result lines the preview left out.
-	more int
-	// output is the whole result, kept so ctrl+o can reveal what the preview
-	// folded away.
+	// output is the whole result, kept for ctrl+o.
 	output string
 
 	rendered blockCache
 }
 
-// lines is the uncached styled and wrapped form of b at width. A reply still
-// streaming is rendered literally: Markdown's own syntax can change mid-token,
-// and re-parsing the whole reply on every flush is what the cache exists to
-// avoid.
+// lines is the uncached styled and wrapped form of b at width.
 func (b block) lines(width int, plain bool) []string {
-	// The text is made drawable once, before anything measures it. b is a copy,
-	// so the block itself keeps the text it was given.
+	// The text is made drawable once, before anything measures it.
 	b.text = drawableText(b.text)
 
 	// Glamour styles and wraps a settled reply at the viewport width, so it
@@ -69,9 +53,7 @@ func (b block) lines(width int, plain bool) []string {
 	return lines
 }
 
-// Padding inside the user surface band. The text is inset from the row edges
-// and given a row of breathing room above and below, so the band reads as a
-// padded card rather than a tinted line.
+// Padding inside the user surface band.
 const (
 	userPadX = 1
 	userPadY = 1
@@ -107,8 +89,7 @@ type span struct {
 	style lipgloss.Style
 }
 
-// line is one row of a block, as the spans it is drawn from. The text is plain
-// until it is styled, so a style can never change how a row is measured.
+// line is one row of a block, as the spans it is drawn from.
 type line []span
 
 // String returns the row's text without its styling.
@@ -133,19 +114,14 @@ func (l line) styled() string {
 	return b.String()
 }
 
-// rawLines is the block's rows, before wrapping, as plain text and the style
-// each run of it takes. Reaching for the palette here means no caller has to
-// recognise a marker in a styled string afterwards. width is how wide the rows
-// will be drawn, which only the tool result measures against: its preview is
-// clipped rather than wrapped, so one long line cannot become twenty rows.
+// rawLines is the block's rows, before wrapping, as plain text and the style each
+// run of it takes.
 func (b block) rawLines(width int) []line {
 	switch b.kind {
 	case blockUserText:
 		lines := strings.Split(b.text, "\n")
-		// A prompt keeps the blank lines between its own lines: they are part
-		// of what the user wrote. Only the trailing ones are dropped, since a
-		// prompt that ends with a newline would otherwise add empty rows to
-		// the band.
+		// A prompt keeps the blank lines between its own lines: they are part of what
+		// the user wrote.
 		for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
 			lines = lines[:len(lines)-1]
 		}
@@ -185,33 +161,12 @@ func (b block) rawLines(width int) []line {
 		for _, text := range lines[1:] {
 			out = append(out, line{{text: "  " + text, style: styleCallArgs}})
 		}
-		// A success reads as its call line alone: the result is there behind
-		// ctrl+o when it is wanted. Only a failure earns rows of its own, since
-		// its output is the answer.
-		if b.meta == "" || !b.failed {
+		// The result never sits in the transcript: it is behind ctrl+o, where it costs
+		// no rows and stays whole.
+		if !b.failed || b.output == "" {
 			return out
 		}
-
-		// The result rows are indented under the call they answer. Their text
-		// is clipped, never wrapped, so the block's height stays the sum of its
-		// parts however long a single line is.
-		metaStyle := styleCallOk
-		if b.failed {
-			metaStyle = styleCallErr
-		}
-		out = append(out, line{{text: "  " + b.meta, style: metaStyle}})
-		for _, text := range splitPreview(b.preview) {
-			out = append(out, line{{text: "    " + clip(text, max(1, width-4)), style: styleCallArgs}})
-		}
-		if b.more > 0 {
-			// A folded result names how much it hid; one whose preview was
-			// withheld entirely would only repeat the count above it.
-			hint := "    … ctrl+o for the full output"
-			if b.preview != "" {
-				hint = fmt.Sprintf("    … %d more lines · ctrl+o", b.more)
-			}
-			out = append(out, line{{text: clip(hint, width), style: styleCallHint}})
-		}
+		out = append(out, line{{text: clip("    … ctrl+o for the full output", width), style: styleCallHint}})
 
 		return out
 	case blockNotice:
@@ -224,8 +179,7 @@ func (b block) rawLines(width int) []line {
 	}
 }
 
-// renderLines styles the block's rows and wraps them. The wrap runs on the
-// styled text: an escape sequence has no width, so a style cannot move a break.
+// renderLines styles the block's rows and wraps them.
 func renderLines(lines []line, width int) []string {
 	out := make([]string, 0, len(lines))
 
@@ -241,24 +195,11 @@ func renderLines(lines []line, width int) []string {
 	return out
 }
 
-// callMark is the glyph that opens a call line. A failed call swaps it for
-// failedMark, which reads even without colour; both are one cell wide, so the
-// swap cannot change how the line is measured.
+// callMark is the glyph that opens a call line.
 const (
 	callMark   = "· "
 	failedMark = "✗ "
 )
-
-// splitPreview returns the preview's rows. The empty preview has none, so a
-// block that shows no output is one row shorter than one that shows a blank
-// row.
-func splitPreview(preview string) []string {
-	if preview == "" {
-		return nil
-	}
-
-	return strings.Split(preview, "\n")
-}
 
 // clip cuts a row to width cells so a result line can never wrap, ending a cut
 // row with an ellipsis.
@@ -273,13 +214,7 @@ func clip(s string, width int) string {
 	return ansi.Truncate(s, width, "…")
 }
 
-// drawableText makes raw text fit to be measured. A tab has no cell width but
-// the terminal expands it to the next stop, and a carriage return or an escape
-// sequence moves the cursor, so a row built from the raw text is drawn at a
-// different width than ansi reports. The row then either overflows the terminal
-// or, worse, the padding that follows a carriage return lands on the start of
-// the row and erases it from the left, which reads as the view having scrolled
-// sideways.
+// drawableText makes raw text fit to be measured.
 func drawableText(s string) string {
 	// A whole escape sequence goes, not only its introducer: the rest of it
 	// would otherwise print as literal text.
@@ -316,12 +251,7 @@ func wrapLines(lines []string, width int) []string {
 	return out
 }
 
-// wrapStyled wraps one styled line to width, and cuts what the wrap could not
-// fit. A word wrap does not always land inside the limit: a break flushes a
-// pending space past it, if the word before it ended exactly on the limit, and
-// a run of hyphens has nowhere to break. One cell of overflow is enough for the
-// viewport to offer horizontal scrolling, so nothing wider than the width
-// leaves this function.
+// wrapStyled wraps one styled line to width, and cuts what the wrap could not fit.
 func wrapStyled(text string, width int) []string {
 	out := strings.Split(ansi.Wrap(text, width, ""), "\n")
 	for i, line := range out {

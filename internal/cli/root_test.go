@@ -116,11 +116,11 @@ func TestMainCustomEndpointUsesDeepSeekKey(t *testing.T) {
 	}
 }
 
-func TestMainEmptyPromptRunsHeadless(t *testing.T) {
+// An empty -p would put a system-only request on the wire, so it never starts.
+func TestMainEmptyPromptRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		t.Errorf("empty -p reached the provider")
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -134,64 +134,17 @@ func TestMainEmptyPromptRunsHeadless(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Main([]string{"-p", "", "--base-url", srv.URL}, &stdout, &stderr)
 
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 	}
-	if got := stdout.String(); got != "ok\n" {
-		t.Fatalf("stdout = %q, want the headless answer", got)
+	if !strings.Contains(stderr.String(), "needs a prompt") {
+		t.Fatalf("stderr = %q, want a diagnostic about the prompt", stderr.String())
 	}
-
-	sessions, err := filepath.Glob(filepath.Join(state, "tau", "sessions", "*.jsonl"))
-	if err != nil || len(sessions) != 1 {
-		t.Fatalf("session files = %v, err = %v; want exactly one", sessions, err)
+	if got := stdout.String(); got != "" {
+		t.Fatalf("stdout = %q, want nothing", got)
 	}
-	data, err := os.ReadFile(sessions[0])
-	if err != nil {
-		t.Fatalf("read session: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("session has %d lines, want meta and the assistant turn:\n%s", len(lines), data)
-	}
-
-	var meta struct {
-		Type    string   `json:"type"`
-		Version int      `json:"v"`
-		Model   string   `json:"model"`
-		Cwd     string   `json:"cwd"`
-		Argv    []string `json:"argv"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
-		t.Fatalf("meta line: %v (%q)", err, lines[0])
-	}
-	cwd, _ := os.Getwd()
-	if meta.Type != "meta" || meta.Version != agent.SessionVersion || meta.Model == "" || meta.Cwd != cwd || len(meta.Argv) == 0 {
-		t.Fatalf("meta = %+v", meta)
-	}
-
-	// The message line repeats the run's context, so it reads without the meta
-	// line: that is what makes a single line or a tail useful.
-	var msg struct {
-		Version int    `json:"v"`
-		Seq     int    `json:"seq"`
-		Ts      string `json:"ts"`
-		Sid     string `json:"sid"`
-		Model   string `json:"model"`
-		Cwd     string `json:"cwd"`
-		Role    string `json:"role"`
-		Text    string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &msg); err != nil {
-		t.Fatalf("message line: %v (%q)", err, lines[1])
-	}
-	stem := strings.TrimSuffix(filepath.Base(sessions[0]), ".jsonl")
-	if msg.Role != "assistant" || msg.Text != "ok" {
-		t.Fatalf("message = %+v, want the assistant turn", msg)
-	}
-	if msg.Version != agent.SessionVersion || msg.Seq != 2 || msg.Ts == "" || msg.Sid != stem ||
-		msg.Model != meta.Model || msg.Cwd != cwd {
-		t.Fatalf("message context = %+v, want version %d, seq 2, sid %q, model %q, cwd %q",
-			msg, agent.SessionVersion, stem, meta.Model, cwd)
+	if sessions, err := filepath.Glob(filepath.Join(state, "tau", "sessions", "*.jsonl")); err != nil || len(sessions) != 0 {
+		t.Fatalf("session files = %v, err = %v; want none", sessions, err)
 	}
 }
 

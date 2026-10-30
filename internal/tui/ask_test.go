@@ -24,8 +24,7 @@ func askModel(t *testing.T, width int, questions ...tool.Question) (*model, chan
 }
 
 // settle pumps the messages a form dispatches to itself until the form asks for
-// nothing more. A cursor blink is a sleep, so a command that does not answer
-// promptly is dropped rather than waited on.
+// nothing more.
 func settle(t *testing.T, m *model, msg tea.Msg) {
 	t.Helper()
 
@@ -135,10 +134,8 @@ func TestAskFormFitsTheInputArea(t *testing.T) {
 	}
 }
 
-// huh blocks a text area's cursor by reversing the cell's colour, which it
-// takes from the theme cursor style's background. A style that sets only the
-// foreground leaves the block in the band's own colour, where it cannot be
-// seen — the text page then reads as an input nothing is typing into.
+// huh blocks a text area's cursor by reversing the cell's colour, which it takes
+// from the theme cursor style's background.
 func TestAskTextCursorShows(t *testing.T) {
 	m, _ := askModel(t, 60, tool.Question{ID: "notes", Question: "Notes?", Type: "text"})
 	settle(t, m, nil)
@@ -201,8 +198,7 @@ func TestAskConfirmSubmitsOnEnter(t *testing.T) {
 	}
 }
 
-// shift+tab steps back a page. The prompt's thinking-level cycle used to own
-// the key, and the form only sees it because it is bound to ctrl+t now.
+// shift+tab steps back a page.
 func TestAskShiftTabGoesBack(t *testing.T) {
 	m, _ := askModel(t, 60,
 		tool.Question{ID: "a", Question: "A?", Type: "single", Options: []string{"x", "y"}},

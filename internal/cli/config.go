@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 
@@ -45,7 +46,7 @@ func newCommand(cfg *config, stderr io.Writer) *cli.Command {
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 			&cli.StringFlag{Name: "reasoning-effort", Destination: &cfg.effort, Usage: "thinking level: low, high or max (default high; overrides TAU_REASONING_EFFORT)"},
-			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 128000; overrides TAU_CONTEXT_BUDGET)"},
+			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 512000; overrides TAU_CONTEXT_BUDGET)"},
 			&cli.BoolFlag{Name: "debug", Destination: &cfg.debug, Usage: "write a debug log under the state directory"},
 		},
 		Writer:    stderr,
@@ -73,6 +74,12 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		return cfg, errHelp
 	}
 	cfg.headless = cmd.IsSet("p")
+	if cfg.headless && strings.TrimSpace(cfg.prompt) == "" {
+		err := fmt.Errorf("-p needs a prompt; omit it to start the interactive TUI")
+		fmt.Fprintf(stderr, "tau: %v\n", err)
+
+		return cfg, err
+	}
 
 	return cfg, nil
 }

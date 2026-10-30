@@ -47,11 +47,6 @@ func TestConfigResolution(t *testing.T) {
 			want: config{prompt: "hello", headless: true, model: "flag-model", baseURL: "https://flag.example.com", effort: "max", debug: true},
 		},
 		{
-			name: "explicit empty prompt",
-			args: []string{"-p", ""},
-			want: config{headless: true, model: defaultModel, effort: defaultReasoningEffort},
-		},
-		{
 			name:  "empty flags fall back to environment",
 			args:  []string{"--model=", "--base-url=", "--reasoning-effort="},
 			model: "env-model", baseURL: "https://env.example.com", effort: "low",
@@ -86,6 +81,19 @@ func TestConfigResolution(t *testing.T) {
 				t.Fatalf("unexpected stderr: %q", stderr.String())
 			}
 		})
+	}
+}
+
+// A prompt flag with no text would put a system-only request on the wire.
+func TestEmptyPromptRejected(t *testing.T) {
+	for _, prompt := range []string{"", "  \n"} {
+		var stderr bytes.Buffer
+		if _, err := parseFlags([]string{"-p", prompt}, &stderr); err == nil {
+			t.Fatalf("parseFlags(-p %q) succeeded, want a rejection", prompt)
+		}
+		if !strings.Contains(stderr.String(), "needs a prompt") {
+			t.Fatalf("stderr = %q, want a diagnostic about the prompt", stderr.String())
+		}
 	}
 }
 

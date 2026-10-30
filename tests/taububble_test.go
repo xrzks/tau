@@ -288,8 +288,6 @@ func assertBubbleCommand(t *testing.T, f *bubbleFixture, c bubbleCase, args []st
 		}
 	}
 	// Only the workdir, state, ephemeral home and Go volumes may be writable.
-	// In particular Git metadata, nested launch ancestors, and unrelated host
-	// files must stay read-only or unmounted.
 	for dst, m := range mounts {
 		switch dst {
 		case f.home, f.cwd, f.state, "/tmp/go/pkg/mod", "/tmp/go-cache":
@@ -371,10 +369,7 @@ func TestTaububblePodman(t *testing.T) {
 			if image < 0 {
 				t.Fatal("image argument missing")
 			}
-			// Preserve security/mount arguments, replace the entrypoint and tau
-			// arguments. Freeze forwarded env values to the fixture environment
-			// so the engine can use host settings without forwarding those into
-			// the probe. --pull=never forbids an implicit image download.
+			// Preserve security/mount arguments, replace the entrypoint and tau arguments.
 			run := append([]string{}, args[1:image]...)
 			for i := 0; i+1 < len(run); i++ {
 				if run[i] != "-e" || strings.Contains(run[i+1], "=") {

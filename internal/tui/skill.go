@@ -5,10 +5,7 @@ import (
 	"github.com/xrzks/tau/internal/agent"
 )
 
-// skillCommand handles /skill. Bare, it lists the skills; /skill:<name> reads
-// that skill's SKILL.md and sends it as the turn, so the instructions are the
-// task rather than a description the model may decide to read later. Words
-// after the name are appended as the task to apply the skill to.
+// skillCommand handles /skill.
 func (m *model) skillCommand(name, task string) tea.Cmd {
 	if name == "" {
 		if task != "" {

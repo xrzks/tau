@@ -6,9 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-// Truncate applies the output budget. It keeps the head and the tail of text at
-// line boundaries and elides the middle. The result is what both the model and
-// the UI see.
+// Truncate applies the output budget.
 func Truncate(text string, budget int, isError bool) (string, bool) {
 	if budget <= 0 || len(text) <= budget {
 		return text, false

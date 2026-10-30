@@ -9,23 +9,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Assistant text is rendered by glamour, so the Markdown the model emits is
-// understood the way a reader expects: tables, links, task lists, nested
-// blocks and HTML that would otherwise leak into the transcript. The style
-// below maps glamour's elements onto the Rose Pine palette and paints the base
-// background behind every span, keeping rows continuous.
-//
-// Glamour wraps the text itself, at exactly the width it is given, so a style
-// can never change how a line is measured.
-
 // mdRuleMark stands in for a horizontal rule until the width is known: the
 // rule is drawn to the full transcript width, which a glamour format string
 // cannot express.
 const mdRuleMark = "\x00"
 
-// mdRenderers reuses one renderer per width. A renderer is cheap to reuse and
-// creation dominates rendering for short replies; the transcript only ever
-// renders at its current width, so caching the last one is enough.
+// mdRenderers reuses one renderer per width.
 var mdRenderers struct {
 	sync.Mutex
 	width int
@@ -92,24 +81,19 @@ func renderMarkdown(text string, width int) []string {
 		case mdRuleMark:
 			lines[i] = styleMdRule.Render(strings.Repeat("─", width))
 		default:
-			// Glamour pads rows to the full width with styled spaces. Layout
-			// pads the row itself, so drop them and keep the content short.
+			// Glamour pads rows to the full width with styled spaces.
 			lines[i] = trimStyledRight(line, ansi.StringWidth(strings.TrimRight(plain, " ")))
 		}
 	}
 
-	// Glamour wraps to the width it is given, but not every block respects it:
-	// a list's level indent and a block quote's indent token are written after
-	// the wrap, and a code block is indented without being wrapped at all. A
-	// row wider than the width gives the viewport something to scroll to
-	// horizontally, so the overflow is wrapped here.
+	// Glamour wraps to the width it is given, but not every block respects it: a
+	// list's level indent and a block quote's indent token are written after the
+	// wrap, and a code block is indented without being wrapped at all.
 	return wrapLines(lines, width)
 }
 
-// trimStyledRight drops glamour's trailing padding, including the escape
-// sequences that style it. ansi.Truncate cannot be used here: it keeps
-// collecting escapes after the cut, which leaves every row carrying kilobytes
-// of invisible sequences that the viewport would then measure.
+// trimStyledRight drops glamour's trailing padding, including the escape sequences
+// that style it.
 func trimStyledRight(line string, width int) string {
 	var (
 		rest  = line
@@ -138,10 +122,7 @@ func trimStyledRight(line string, width int) string {
 	return b.String()
 }
 
-// markdownStyles is glamour's Rose Pine Moon theme. Every colour comes from the
-// palette; the background is inherited from the document, so spans inside
-// headings, quotes, lists and code paint the same surface as the rest of the
-// row.
+// markdownStyles is glamour's Rose Pine Moon theme.
 func markdownStyles() md.StyleConfig {
 	return md.StyleConfig{
 		Document: md.StyleBlock{

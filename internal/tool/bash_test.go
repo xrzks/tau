@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,9 +185,13 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 }
 
 func TestBashOutputIsBounded(t *testing.T) {
-	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"yes x | head -c 8000000"}`))
-	if err != nil {
-		t.Fatalf("bash: %v", err)
+	// The flood comes first and the failure last, because the tail is the part
+	// worth keeping: the cap has to hold on to it.
+	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"yes x | head -c 8000000; echo boom >&2; exit 1"}`))
+
+	var exit *ExitError
+	if !errors.As(err, &exit) || exit.Code != 1 {
+		t.Fatalf("error = %v, want an exit code of 1", err)
 	}
 	if len(out) > maxBashBytes+128 {
 		t.Fatalf("output = %d bytes, want it capped near %d", len(out), maxBashBytes)
@@ -194,14 +199,38 @@ func TestBashOutputIsBounded(t *testing.T) {
 	if !strings.HasPrefix(out, "x\n") {
 		t.Fatalf("bounded output does not start with the head: %q", out[:20])
 	}
-	if !strings.Contains(out, "more bytes of output dropped") {
-		t.Fatal("bounded output does not say that the cap dropped bytes")
+	if !strings.Contains(out, "bytes elided") {
+		t.Fatal("bounded output does not say that the cap elided bytes")
+	}
+	if !strings.HasSuffix(out, "boom\n") {
+		t.Fatalf("output = %q, want it to end with the failure", out[len(out)-40:])
+	}
+
+	// The failure is what the reader sees unasked.
+	if got := strings.Join(Summarise("bash", out, true).Preview, "\n"); !strings.Contains(got, "boom") {
+		t.Fatalf("preview = %q, want the failure in it", got)
 	}
 }
 
-func TestOutputBufferKeepsHeadAndCountsTheRest(t *testing.T) {
+func TestOutputBufferIsWholeUnderTheCap(t *testing.T) {
 	b := &outputBuffer{}
-	head := strings.Repeat("x\n", maxBashBytes/2)
+	var want strings.Builder
+	for i := range 5000 {
+		line := fmt.Sprintf("line %d\n", i)
+		want.WriteString(line)
+		if _, err := b.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := b.text(); got != want.String() {
+		t.Fatalf("text = %d bytes, want the whole %d", len(got), want.Len())
+	}
+}
+
+func TestOutputBufferKeepsHeadAndElidesTheMiddle(t *testing.T) {
+	b := &outputBuffer{}
+	head := strings.Repeat("x\n", bashHeadBytes/2)
 	if _, err := b.Write([]byte(head)); err != nil {
 		t.Fatal(err)
 	}
@@ -209,14 +238,46 @@ func TestOutputBufferKeepsHeadAndCountsTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := b.text(); !strings.HasPrefix(got, head) {
+	got := b.text()
+	if !strings.HasPrefix(got, head) {
 		t.Fatalf("text lost the head: %d bytes", len(got))
 	}
-	if b.drop != 4 {
-		t.Fatalf("drop = %d, want the 4 bytes past the cap", b.drop)
+	if !strings.HasSuffix(got, "tail\n") {
+		t.Fatalf("text = %q, want it to end with the tail", got[len(got)-40:])
 	}
-	if got := b.text(); !strings.HasSuffix(got, "[tau: 4 more bytes of output dropped]\n") {
-		t.Fatalf("text = %q, want it to report the dropped bytes", got[len(got)-40:])
+	if b.total != len(head)+4 {
+		t.Fatalf("total = %d, want the bytes written", b.total)
+	}
+	if strings.Contains(got, "[tau:") {
+		t.Fatalf("text elided bytes under the cap: %q", got[len(got)-40:])
+	}
+}
+
+func TestOutputBufferTailWraps(t *testing.T) {
+	b := &outputBuffer{}
+	// Enough noise to fill the head and wrap the ring several times over.
+	noise := []byte("noise\n")
+	for range maxBashBytes/len(noise) + 1024 {
+		if _, err := b.Write(noise); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.Write([]byte("boom\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := b.text()
+	if !strings.HasSuffix(got, "boom\n") {
+		t.Fatalf("text = %q, want it to end with the last line", got[len(got)-40:])
+	}
+	if !strings.HasPrefix(got, "noise\n") {
+		t.Fatalf("text = %q, want it to start with the head", got[:20])
+	}
+	if n := strings.Count(got, "[tau: "); n != 1 {
+		t.Fatalf("markers = %d, want exactly one", n)
+	}
+	if len(got) > maxBashBytes+128 {
+		t.Fatalf("text = %d bytes, want it capped near %d", len(got), maxBashBytes)
 	}
 }
 

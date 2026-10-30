@@ -298,8 +298,7 @@ func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
 	}
 }
 
-// The mode is named after a colon, so a task may start with any word. The old
-// space form is a notice rather than a task the model would not understand.
+// The mode is named after a colon, so a task may start with any word.
 func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 	for _, input := range []string{"/ro on", "/ro off run the tests"} {
 		t.Run(input, func(t *testing.T) {

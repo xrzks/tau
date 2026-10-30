@@ -10,9 +10,8 @@ import (
 //go:embed system.md
 var systemMD string // the embedded system prompt
 
-// buildSystem prepends the run preamble to base and appends the session's
-// posture and the available skills. The result is computed once per run so
-// every step sends an identical prefix; /ro cannot be flipped mid-run.
+// buildSystem prepends the run preamble to base and appends the session's posture
+// and the available skills.
 func buildSystem(base, cwd, shell string, now time.Time, skills []Skill, readOnly bool) string {
 	return fmt.Sprintf(
 		"cwd: %s\nos/arch: %s/%s\ndate: %s\nshell: %s\n\n%s%s%s",
@@ -31,10 +30,7 @@ const readOnlyBody = "This session is read-only. `write` and `edit` are not avai
 	"cannot achieve the task at all in this mode, stop and report why instead of\n" +
 	"continuing to try.\n"
 
-// readOnlySection tells the model the session is read-only. The tools are
-// withheld and bash is sandboxed, but a model that is not told spends turns
-// trying to write and reporting sandbox errors instead of planning. It returns
-// "" in write mode, so a writable run carries no extra instructions.
+// readOnlySection tells the model the session is read-only.
 func readOnlySection(readOnly bool) string {
 	if !readOnly {
 		return ""
@@ -43,11 +39,7 @@ func readOnlySection(readOnly bool) string {
 	return "\n\n# Read-only mode\n\n" + readOnlyBody
 }
 
-// modeNote is the system message a /ro flip appends to the transcript. The
-// system prompt carries the posture too, but it is rebuilt per run and a model
-// does not re-read it between turns: a switch that leaves no message is one the
-// model never notices once the conversation is under way, and it keeps planning
-// writes it can no longer make.
+// modeNote is the system message a /ro flip appends to the transcript.
 func modeNote(readOnly bool) string {
 	if readOnly {
 		return "Read-only mode is now on.\n\n" + readOnlyBody

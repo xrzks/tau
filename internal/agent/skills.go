@@ -16,8 +16,6 @@ type Skill struct {
 }
 
 // SkillsDir returns the cross-client user skill directory, ~/.agents/skills.
-// It is empty when the home directory cannot be found, which LoadSkills treats
-// as no skills.
 func SkillsDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -27,10 +25,7 @@ func SkillsDir() string {
 	return filepath.Join(home, ".agents", "skills")
 }
 
-// LoadSkills reads the skills directly under dir. A missing directory yields no
-// skills and is not an error. A subdirectory without a readable SKILL.md is
-// skipped: a broken skill must not stop a run. The directory name stands in for
-// a missing frontmatter name.
+// LoadSkills reads the skills directly under dir.
 func LoadSkills(dir string) []Skill {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -58,9 +53,8 @@ func LoadSkills(dir string) []Skill {
 	return skills
 }
 
-// frontmatter returns the name and description from the leading YAML block of
-// a SKILL.md, each collapsed onto one line. Only those two scalar keys are
-// read; lists, other keys and the prose body are ignored.
+// frontmatter returns the name and description from the leading YAML block of a
+// SKILL.md, each collapsed onto one line.
 func frontmatter(doc string) (name, description string) {
 	lines := strings.Split(doc, "\n")
 	if strings.TrimSpace(lines[0]) != "---" {
@@ -115,8 +109,7 @@ func scalar(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-// skillSection renders the skills as system prompt text. It returns "" when
-// there are none, so a run without skills carries no extra instructions.
+// skillSection renders the skills as system prompt text.
 func skillSection(skills []Skill) string {
 	if len(skills) == 0 {
 		return ""
@@ -152,9 +145,8 @@ func FindSkill(skills []Skill, name string) (Skill, bool) {
 	return Skill{}, false
 }
 
-// SkillPrompt is the turn a skill sends: where the skill lives, its
-// instructions, and the user's own task when one followed the name. Every front
-// end builds the same turn, so /skill means one thing.
+// SkillPrompt is the turn a skill sends: where the skill lives, its instructions,
+// and the user's own task when one followed the name.
 func SkillPrompt(s Skill, body, task string) string {
 	var b strings.Builder
 	b.WriteString("Skill: " + s.Name + "\n")
@@ -189,11 +181,7 @@ func SkillHint(skills []Skill) string {
 	return " (skills: " + strings.Join(SkillNames(skills), ", ") + ")"
 }
 
-// SkillTurn resolves a skill name and its task into the turn to send. A name
-// that does not exist or cannot be read yields a notice instead, so the front
-// ends report the same thing and neither is a turn. ok is false when there is
-// nothing to run; an empty notice means the caller should list the skills,
-// which is what a bare /skill does.
+// SkillTurn resolves a skill name and its task into the turn to send.
 func SkillTurn(skills []Skill, name, task string) (prompt, notice string, ok bool) {
 	name = strings.TrimSpace(name)
 	task = strings.TrimSpace(task)
