@@ -2,8 +2,11 @@
 
 A minimal terminal coding agent in Go, built for DeepSeek. It streams a model
 response and runs `read`, `write`, `edit` and `bash` in your working directory,
-plus `search` and `fetch` against the DeepSeek web APIs. The chat transport uses
-the OpenAI `chat/completions` wire format; this is not a multi-provider client.
+plus `search` and `fetch` against the DeepSeek web APIs. `ask` puts a question
+form to you in place of the prompt — one choice, a multiple choice, free text or
+a yes/no, or several of those in a row — and the run waits for the answer. The
+chat transport uses the OpenAI `chat/completions` wire format; this is not a
+multi-provider client.
 
 ## Build
 
@@ -248,7 +251,7 @@ are no provider-specific fallbacks. Use `-model` / `TAU_MODEL` to select a
 DeepSeek model.
 
 Flags override the environment, which overrides the defaults. In the TUI,
-shift+tab cycles the thinking level (`low`, `high`, `max`) for the next turn;
+ctrl+t cycles the thinking level (`low`, `high`, `max`) for the next turn;
 the status line shows the current level.
 
 | Variable                 | Default                              |
@@ -279,7 +282,10 @@ providers.
 - `internal/agent` runs one step at a time: stream a generation, then run each
   tool call. It stops at 200 steps.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
-  out after 120 s, and a stream that goes silent for 90 s fails the run.
+  out after 120 s, and a stream that goes silent for 90 s fails the run. `ask` is
+  the one call without a deadline: it ends when you answer, dismiss it with esc,
+  or cancel the run. Only the TUI offers it — a headless run has no prompt to
+  draw a form in, so `tau -p` never sees the tool.
 - Incoming model streams are capped at 1 MiB per SSE line (including line
   endings), 4 MiB per event data payload, and 8 MiB of arguments per tool call.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.

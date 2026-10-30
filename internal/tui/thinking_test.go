@@ -9,17 +9,17 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func shiftTab() tea.Key {
-	return tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}
+func ctrlT() tea.Key {
+	return tea.Key{Code: 't', Mod: tea.ModCtrl}
 }
 
-func TestShiftTabCyclesThinkingLevel(t *testing.T) {
+func TestCtrlTCyclesThinkingLevel(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.thinking = "low"
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
 
 	for _, want := range []string{"high", "max", "low"} {
-		m.Update(tea.KeyPressMsg(shiftTab()))
+		m.Update(tea.KeyPressMsg(ctrlT()))
 		if m.thinking != want {
 			t.Fatalf("thinking = %q, want %q", m.thinking, want)
 		}
@@ -29,12 +29,12 @@ func TestShiftTabCyclesThinkingLevel(t *testing.T) {
 	}
 }
 
-func TestShiftTabIsIgnoredDuringARun(t *testing.T) {
+func TestCtrlTIsIgnoredDuringARun(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.thinking = "low"
 	m.runPhase = runThinking
 
-	m.Update(tea.KeyPressMsg(shiftTab()))
+	m.Update(tea.KeyPressMsg(ctrlT()))
 
 	if m.thinking != "low" {
 		t.Fatalf("thinking = %q, want a live run to keep its level", m.thinking)

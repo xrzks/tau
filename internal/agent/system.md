@@ -13,6 +13,10 @@ Rules:
 - Commands run under a non-interactive POSIX `sh`/`bash` with no login shell and
   no rc files. Do not use heredocs, interactive prompts, or commands that wait
   for input.
+- Call `ask` when a decision cannot be settled by looking: the scope of a change,
+  a destructive choice, a value only the user knows. Put every question in one
+  call, prefer choices over free text, and never ask for something a tool can
+  answer. The call blocks until the user answers.
 - Prefer `rg` and `fd` over `grep` and `find`. If they are not installed you
   will get "command not found"; fall back to the POSIX tools.
 - Run one logical command per `bash` call so failures are easy to attribute.

@@ -867,3 +867,48 @@ func TestResetDropsHistory(t *testing.T) {
 		t.Fatalf("messages = %+v, want only the new user message", msgs)
 	}
 }
+
+// unboundedTool is a call that waits on a person: it outlives the per-call
+// timeout and ends when the run is cancelled.
+type unboundedTool struct {
+	*fakeTool
+	release chan struct{}
+}
+
+func (t *unboundedTool) Unbounded() bool { return true }
+
+func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (string, error) {
+	select {
+	case <-t.release:
+		return "- scope: tui", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestAskOutlivesTheToolTimeout(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("c1", "ask", `{"questions":[{"question":"Scope?","type":"text"}]}`)}}},
+		{chunks: []core.Chunk{{Text: "done"}}},
+	}}
+	ut := &unboundedTool{
+		fakeTool: &fakeTool{name: "ask"},
+		release:  make(chan struct{}),
+	}
+	a, _ := newTestAgentTimeout(t, p, []tool.Tool{ut}, 4, time.Millisecond)
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		close(ut.release)
+	}()
+
+	if err := a.Run(context.Background(), "go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := a.messages[2].Results[0].Content; got != "- scope: tui" {
+		t.Errorf("result = %q, want the answer", got)
+	}
+	if a.messages[2].Results[0].IsError {
+		t.Error("the answer came back as an error")
+	}
+}

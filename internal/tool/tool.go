@@ -28,7 +28,8 @@ type gated interface{ Offered() bool }
 // Default returns the built-in tools. The web tools call the DeepSeek Search and
 // Fetch APIs with the configured key. The mode is the session's write posture:
 // it decides whether bash is sandboxed and whether the tools that write the
-// working tree are offered at all.
+// working tree are offered at all. Ask is offered only when the front end
+// supplied a way to reach the user.
 func Default(cfg Config) Tools {
 	return Tools{
 		Read{},
@@ -37,6 +38,7 @@ func Default(cfg Config) Tools {
 		Bash{mode: cfg.Mode},
 		Search{cfg},
 		Fetch{cfg},
+		Ask{ask: cfg.Ask},
 	}
 }
 
@@ -72,6 +74,10 @@ type timedTool interface {
 	Timeout(args json.RawMessage) time.Duration
 }
 
+// unbounded is implemented by a tool whose call waits on a person rather than
+// on the clock, so the agent's per-call timeout does not apply to it.
+type unbounded interface{ Unbounded() bool }
+
 // Timeout returns the effective timeout for a call: the default unless the
 // call carries an override. Bash is the one tool with one.
 func (ts Tools) Timeout(name string, args json.RawMessage, def time.Duration) time.Duration {
@@ -89,6 +95,20 @@ func (ts Tools) Timeout(name string, args json.RawMessage, def time.Duration) ti
 	}
 
 	return def
+}
+
+// Unbounded reports whether a call waits on the user, which is what decides
+// between a deadline and a plain cancellation.
+func (ts Tools) Unbounded(name string) bool {
+	for _, t := range ts {
+		if t.Name() == name {
+			_, ok := t.(unbounded)
+
+			return ok
+		}
+	}
+
+	return false
 }
 
 // decode unmarshals one tool's arguments, naming the tool when they are
@@ -123,6 +143,18 @@ func Summary(name string, args json.RawMessage) string {
 		var a bashArgs
 		_ = json.Unmarshal(args, &a)
 		return oneLine(a.Command)
+	case "ask":
+		var a askArgs
+		_ = json.Unmarshal(args, &a)
+		if len(a.Questions) == 0 {
+			return ""
+		}
+		summary := oneLine(a.Questions[0].Question)
+		if rest := len(a.Questions) - 1; rest > 0 {
+			summary += fmt.Sprintf(" (+%d more)", rest)
+		}
+
+		return summary
 	case "search":
 		var a searchArgs
 		_ = json.Unmarshal(args, &a)

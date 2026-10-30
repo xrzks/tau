@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 )
 
@@ -90,7 +92,79 @@ var (
 	styleSpinner        = lipgloss.NewStyle().Foreground(colIris).Background(colBase)
 	styleIndicator      = lipgloss.NewStyle().Foreground(colSubtle).Background(colBase)
 	styleIndicatorTool  = lipgloss.NewStyle().Foreground(colPine).Background(colBase)
+
+	// The question form takes over the prompt's rows and keeps the base
+	// background, so it sits on the same band as everything else. Its label
+	// names the mode in the rule above.
+	styleAskLabel = lipgloss.NewStyle().Foreground(colIris).Background(colBase).Bold(true)
 )
+
+// askTheme paints a huh form in tau's colours. huh's own themes draw a bordered
+// card in Charm purple; the form sits where the prompt sits, edge to edge, so
+// the base styles carry no padding or border and every colour comes from the
+// Rose Pine set. The background is the base: the form reads as part of the band
+// it fills, without a border that would eat the rows a long option list needs.
+var askTheme = huh.ThemeFunc(func(bool) *huh.Styles {
+	plain := lipgloss.NewStyle().Background(colBase)
+	button := plain.Padding(0, 2).MarginRight(1)
+	field := huh.FieldStyles{
+		Base:                plain,
+		Title:               plain.Foreground(colIris).Bold(true),
+		Description:         plain.Foreground(colSubtle),
+		ErrorIndicator:      plain.Foreground(colRose).SetString(" *"),
+		ErrorMessage:        plain.Foreground(colRose),
+		SelectSelector:      plain.Foreground(colFoam).SetString("> "),
+		Option:              plain.Foreground(colText),
+		NextIndicator:       plain.Foreground(colMuted),
+		PrevIndicator:       plain.Foreground(colMuted),
+		Directory:           plain.Foreground(colIris),
+		File:                plain.Foreground(colText),
+		FocusedButton:       button.Foreground(colBase).Background(colIris),
+		BlurredButton:       button.Foreground(colSubtle).Background(colOverlay),
+		NoteTitle:           plain.Foreground(colIris).Bold(true),
+		Next:                button.Foreground(colBase).Background(colIris),
+		Card:                plain,
+		MultiSelectSelector: plain.Foreground(colFoam).SetString("> "),
+		SelectedOption:      plain.Foreground(colFoam),
+		SelectedPrefix:      plain.Foreground(colFoam).SetString("✓ "),
+		UnselectedOption:    plain.Foreground(colText),
+		UnselectedPrefix:    plain.Foreground(colMuted).SetString("• "),
+		TextInput: huh.TextInputStyles{
+			// huh colours a text field's cursor from this style's foreground and
+			// a text area's from its background, so both are iris: a cursor set
+			// on the foreground alone leaves the text area's block invisible.
+			Cursor:      plain.Foreground(colIris).Background(colIris),
+			CursorText:  plain.Foreground(colBase),
+			Placeholder: plain.Foreground(colMuted),
+			Prompt:      plain.Foreground(colIris),
+			Text:        plain.Foreground(colText),
+		},
+	}
+
+	blurred := field
+	blurred.Title = plain.Foreground(colMuted).Bold(true)
+	blurred.Option = plain.Foreground(colMuted)
+	blurred.TextInput.Text = plain.Foreground(colMuted)
+
+	helpStyle := plain.Foreground(colMuted)
+
+	return &huh.Styles{
+		Form:           huh.FormStyles{Base: plain},
+		Group:          huh.GroupStyles{Base: plain, Title: field.Title, Description: field.Description},
+		FieldSeparator: lipgloss.NewStyle().SetString("\n"),
+		Focused:        field,
+		Blurred:        blurred,
+		Help: help.Styles{
+			ShortKey:       helpStyle,
+			ShortDesc:      helpStyle,
+			ShortSeparator: helpStyle,
+			Ellipsis:       helpStyle,
+			FullKey:        helpStyle,
+			FullDesc:       helpStyle,
+			FullSeparator:  helpStyle,
+		},
+	}
+})
 
 // inputStyles themes the textarea over the base background. A blurred input
 // (the state while a run is live) recedes to muted.

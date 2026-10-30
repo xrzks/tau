@@ -33,13 +33,18 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	return run(cfg, stdout, stderr)
 }
 
-func newAgent(cfg config, opts agent.Config) *agent.Agent {
+func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 	opts.Provider = openai.New(openai.Config{
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 		Log:     opts.Log,
 	})
-	opts.Tools = tool.Default(tool.Config{APIKey: cfg.apiKey, BaseURL: cfg.baseURL, Mode: opts.Mode})
+	opts.Tools = tool.Default(tool.Config{
+		APIKey:  cfg.apiKey,
+		BaseURL: cfg.baseURL,
+		Mode:    opts.Mode,
+		Ask:     ask,
+	})
 	opts.Model = cfg.model
 	opts.System = cfg.system
 	opts.ReasoningEffort = cfg.effort
@@ -74,14 +79,14 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	})
 	defer closeSession()
 
-	makeAgent := func(events agent.Events) *agent.Agent {
+	makeAgent := func(events agent.Events, ask tool.Asker) *agent.Agent {
 		return newAgent(cfg, agent.Config{
 			Skills:  skills,
 			Mode:    mode,
 			Events:  events,
 			Log:     logger,
 			Session: session,
-		})
+		}, ask)
 	}
 
 	if !cfg.headless {
@@ -103,7 +108,8 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	defer stop()
 
 	sink, finish := headlessSink(stdout, stderr, logger)
-	err := makeAgent(sink).Run(ctx, cfg.prompt)
+	// Headless has no prompt to draw a form in, so the ask tool is withheld.
+	err := makeAgent(sink, nil).Run(ctx, cfg.prompt)
 	outputErr := finish()
 	if outputErr != nil {
 		fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)

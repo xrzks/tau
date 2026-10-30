@@ -39,6 +39,9 @@ type Config struct {
 	// Mode is the session's write posture, shared with the TUI. Nil is
 	// writable.
 	Mode *Mode
+	// Ask reaches the user. Nil withholds the ask tool, which is what a front
+	// end without a prompt to draw in does.
+	Ask Asker
 }
 
 // webClient is the shared client for both web tools.

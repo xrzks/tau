@@ -383,7 +383,17 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart) (string, bool)
 	}
 
 	timeout := a.cfg.Tools.Timeout(call.Name, call.Args, a.cfg.ToolTimeout)
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	var (
+		callCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if a.cfg.Tools.Unbounded(call.Name) {
+		// A call that waits on the user ends when the run is cancelled, not
+		// when a clock runs out.
+		callCtx, cancel = context.WithCancel(ctx)
+	} else {
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer cancel()
 
 	content, err := a.cfg.Tools.Run(callCtx, call.Name, call.Args)

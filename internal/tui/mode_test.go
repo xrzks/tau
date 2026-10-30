@@ -32,7 +32,8 @@ func TestCtrlRTogglesReadOnly(t *testing.T) {
 }
 
 // A live run keeps the posture it started with, so ctrl+r is refused rather
-// than flipping a mode the run has already planned against.
+// than flipping a mode the run has already planned against. The refusal is
+// silent: the transcript stays clean.
 func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
@@ -45,8 +46,8 @@ func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 	if m.readOnly() {
 		t.Fatal("read-only mode flipped during a run")
 	}
-	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNotice {
-		t.Fatalf("blocks = %+v, want one notice", m.transcript.blocks)
+	if len(m.transcript.blocks) != 0 {
+		t.Fatalf("blocks = %+v, want no notice", m.transcript.blocks)
 	}
 
 	// The other direction is refused too, so a busy run is not a way out of the

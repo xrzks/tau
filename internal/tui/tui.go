@@ -13,6 +13,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
@@ -23,9 +24,10 @@ import (
 )
 
 // Options wires the TUI to the agent factory. The factory is called once the
-// program exists, so the TUI can hand the agent a sink that posts to it.
+// program exists, so the TUI can hand the agent a sink that posts to it and an
+// asker that puts a question to the same screen.
 type Options struct {
-	NewAgent func(agent.Events) *agent.Agent
+	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	Model    string
 	// ReasoningEffort is shown next to the model name.
 	ReasoningEffort string
@@ -47,6 +49,9 @@ const (
 	runThinking
 	runStreaming
 	runTool
+	// runAsking is a run blocked on the user: the ask tool's form owns the
+	// input area until it is submitted or dismissed.
+	runAsking
 )
 
 type model struct {
@@ -85,6 +90,15 @@ type model struct {
 	// out is the pane ctrl+o opens on a result.
 	out outputPane
 
+	// askForm is the question form the run is blocked on, askGroups are its
+	// pages, and askReply is where the answer goes back. All are nil unless the
+	// ask tool is waiting.
+	askForm      *huh.Form
+	askGroups    []*huh.Group
+	ask          *askAnswers
+	askQuestions []tool.Question
+	askReply     chan askReply
+
 	runPhase  runPhase
 	cancelRun context.CancelFunc
 
@@ -112,7 +126,7 @@ var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const spinnerInterval = 100 * time.Millisecond
 
 // thinkingLevels are the effort levels --reasoning-effort accepts, in
-// increasing order. shift+tab walks them and wraps.
+// increasing order. ctrl+t walks them and wraps.
 var thinkingLevels = []string{"low", "high", "max"}
 
 // The transcript runs edge to edge: no blank rows above it or above the input
@@ -195,7 +209,14 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.composer.setWidth(max(1, m.width))
+		if m.askForm != nil {
+			m.askForm = m.askForm.WithWidth(m.askWidth())
+			m.fitAsk()
+		}
 		return nil, false
+
+	case askMsg:
+		return m.startAsk(msg), false
 
 	case eventMsg:
 		if msg.event.Kind == agent.EventTextDelta {
@@ -238,6 +259,10 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return spinnerTick(), false
 
 	case tea.PasteMsg:
+		// A pasted answer belongs to the question form when one is open.
+		if m.askForm != nil {
+			return m.updateAsk(msg), false
+		}
 		if m.busy() {
 			return nil, false
 		}
@@ -248,6 +273,12 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return nil, false
 
 	case tea.KeyPressMsg:
+		// A form owns the input area while it is open: every key but ctrl+c
+		// goes to it, because the form's own next and submit steps arrive as
+		// messages, and a key it never sees leaves it one step short.
+		if m.askForm != nil {
+			return m.askKey(msg), false
+		}
 		if cmd, handled := m.handleKey(msg); handled {
 			return cmd, true
 		}
@@ -266,6 +297,13 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		}
 		m.vp, _ = m.vp.Update(msg)
 		return nil, false
+	}
+
+	// Everything the form dispatches to itself — cursor blinks, its own next
+	// and submit steps — arrives as a message, not a key, and a form that never
+	// sees one stalls.
+	if m.askForm != nil {
+		return m.updateAsk(msg), false
 	}
 
 	if m.busy() {
@@ -403,9 +441,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		m.setReadOnly(!m.readOnly())
 		return nil, true
 
-	case "shift+tab":
+	case "ctrl+t":
 		// The next request carries the new level; a live run keeps the one it
-		// started with.
+		// started with. shift+tab is left to the question form, which uses it
+		// to step back a page.
 		if m.busy() {
 			return nil, true
 		}
@@ -524,6 +563,9 @@ func (m *model) startRun(input string) tea.Cmd {
 // completeRun runs once the loop has returned; every event is already applied.
 func (m *model) completeRun(err error) {
 	m.transcript.complete()
+	// A cancelled run ends the asker's wait without a submit, so the form is
+	// dropped here rather than by finishAsk.
+	m.clearAsk()
 	if m.cancelRun != nil {
 		m.cancelRun()
 		m.cancelRun = nil
@@ -642,7 +684,7 @@ func (m *model) streaming() bool {
 }
 
 func (m *model) layout() ([]string, int) {
-	inputLines := m.composer.lines()
+	inputLines := m.inputLines()
 	menu := m.completionLines(max(1, m.width))
 	contentH := m.contentHFor(len(inputLines) + len(menu))
 
@@ -672,7 +714,12 @@ func (m *model) layout() ([]string, int) {
 
 	rule := styleRule.Render(strings.Repeat("─", max(0, m.width)))
 	topRule := rule
-	if m.busy() {
+	switch {
+	case m.askForm != nil:
+		// A form open means the run is waiting, not working, so the rule names
+		// the questions instead of carrying the busy indicator.
+		topRule = ruleWithLabel(m.width, m.askLabel())
+	case m.busy():
 		// The indicator lives inside the rule that opens the input area.
 		topRule = ruleWithLabel(m.width, m.indicatorLine())
 	}
@@ -682,7 +729,7 @@ func (m *model) layout() ([]string, int) {
 
 	inputTop := len(rows)
 	for _, line := range inputLines {
-		rows = append(rows, padLine(line, m.width))
+		rows = append(rows, padWith(strings.TrimRight(line, " "), m.width, styleBase))
 	}
 
 	rows = append(rows, rule)
@@ -695,6 +742,16 @@ func (m *model) layout() ([]string, int) {
 	}
 
 	return rows, inputTop
+}
+
+// inputLines is what fills the input area: the prompt, or the question form
+// while the ask tool is waiting on the user.
+func (m *model) inputLines() []string {
+	if m.askForm != nil {
+		return strings.Split(m.askForm.View(), "\n")
+	}
+
+	return m.composer.lines()
 }
 
 // indicatorLine is the busy indicator: an animated frame plus what the run is
@@ -897,7 +954,7 @@ func Run(opts Options) error {
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
 	m.prog = p
-	m.agent = opts.NewAgent(func(e agent.Event) { p.Send(eventMsg{event: e}) })
+	m.agent = opts.NewAgent(func(e agent.Event) { p.Send(eventMsg{event: e}) }, asker(p))
 
 	_, err := p.Run()
 

@@ -102,14 +102,15 @@ func (m *model) readOnlyCommand(sub, args string) string {
 //
 // The mode only changes between runs: a live run keeps the posture it started
 // with, so a flip mid-run would leave the tool calls it has already planned
-// running under a rule the model was never told about.
+// running under a rule the model was never told about. A flip while busy is
+// ignored without a notice: the key is a routine miss, not an error worth
+// writing into the transcript.
 func (m *model) setReadOnly(on bool) bool {
 	if m.mode == nil {
 		m.transcript.add(block{kind: blockNotice, text: "read-only mode needs bwrap on PATH"})
 		return false
 	}
 	if m.busy() {
-		m.transcript.add(block{kind: blockNotice, text: "read-only mode can only change while idle"})
 		return false
 	}
 
