@@ -41,8 +41,16 @@ type Config struct {
 	MaxSteps        int
 	ToolBudget      int
 	ToolTimeout     time.Duration
-	Events          Events
-	Log             *log.Logger
+	// ContextBudget is the model's context window in tokens. Compaction
+	// triggers automatically at three quarters of it.
+	ContextBudget int
+	// KeepMessages is how many recent messages a compaction keeps verbatim.
+	KeepMessages int
+	// CompactAt overrides the trigger in tokens. Zero derives it from
+	// ContextBudget.
+	CompactAt int
+	Events    Events
+	Log       *log.Logger
 	// Session, when set, receives every message appended to the transcript.
 	Session *Session
 }
@@ -62,8 +70,8 @@ const (
 //
 // An Agent is not safe for concurrent use: Run mutates the transcript, the
 // call-id sequence and the posture, and Session appends from that goroutine
-// only. A front end must serialize Run, Reset and the mode flips it makes
-// between them. The TUI does this by refusing input while a run is live.
+// only. A front end must serialize Run, Compact, Reset and the mode flips it
+// makes between them. The TUI does this by refusing input while a run is live.
 type Agent struct {
 	cfg Config
 
@@ -75,6 +83,11 @@ type Agent struct {
 	// covers, from a flip between turns, which needs a message of its own.
 	readOnly bool
 	modeSeen bool
+	// promptTokens is the size of the last prompt the provider reported. It
+	// lives here rather than on a message because compaction leaves the kept
+	// messages carrying their pre-compaction counts, which would keep tripping
+	// the threshold. Zero means unknown, and unknown never compacts.
+	promptTokens int
 }
 
 // New returns an agent. Numeric knobs that are zero or negative take the
@@ -95,6 +108,12 @@ func New(cfg Config) *Agent {
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = DefaultToolTimeout
 	}
+	if cfg.ContextBudget <= 0 {
+		cfg.ContextBudget = DefaultContextBudget
+	}
+	if cfg.KeepMessages <= 0 {
+		cfg.KeepMessages = DefaultKeepMessages
+	}
 
 	return &Agent{
 		cfg: cfg,
@@ -109,6 +128,7 @@ func New(cfg Config) *Agent {
 func (a *Agent) Reset() {
 	a.messages = nil
 	a.modeSeen = false
+	a.promptTokens = 0
 }
 
 // SetReasoningEffort changes the thinking level that the next request carries.
@@ -135,7 +155,8 @@ func (a *Agent) noteMode(readOnly bool) {
 // Run executes one user turn to completion. Every return path leaves the
 // transcript with no open call set (invariant 5). A failed step keeps no
 // partial assistant text, but keeps calls it already assembled so their
-// results can close them; a cancelled step keeps the partial generation.
+// results can close them; a cancelled step keeps the partial generation. A step
+// the provider rejects as too long is compacted and retried once.
 func (a *Agent) Run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
 	readOnly := a.cfg.Mode.ReadOnly()
@@ -147,6 +168,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 		a.append(core.Message{Role: core.RoleUser, Text: input})
 	}
 
+	compactions := 0
 	for steps := 0; ; {
 		if steps >= a.cfg.MaxSteps {
 			err := fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.cfg.MaxSteps)
@@ -156,7 +178,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 		}
 		steps++
 
-		text, calls, usage, err := a.streamStep(ctx, system)
+		text, calls, usage, err := a.step(ctx, system, &compactions)
 		a.normalizeCallIDs(calls)
 		if err != nil {
 			// A cancelled step keeps the partial generation: the user chose to
@@ -221,16 +243,79 @@ func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 	}
 }
 
+// step performs one assistant generation, compacting first when the last
+// prompt crossed the threshold. A provider that still rejects the prompt as too
+// long gets the same step again over a compacted history: a failed step with no
+// calls leaves nothing behind, so the retry is free and does not spend a step.
+func (a *Agent) step(ctx context.Context, system string, compactions *int) (string, []core.CallPart, *core.Usage, error) {
+	a.compactIfFull(ctx)
+
+	for {
+		text, calls, usage, err := a.streamStep(ctx, system)
+		if usage != nil {
+			a.promptTokens = usage.In
+		}
+		// Calls already assembled mean the failure path has to close them, and a
+		// compaction may not cut into an open call set.
+		if !errors.Is(err, core.ErrContext) || len(calls) > 0 || ctx.Err() != nil || *compactions >= maxContextRetries {
+			return text, calls, usage, err
+		}
+		if _, cerr := a.compact(ctx); cerr != nil {
+			if a.cfg.Log != nil {
+				a.cfg.Log.Printf("compact: %v", cerr)
+			}
+
+			return text, calls, usage, err
+		}
+		*compactions = *compactions + 1
+	}
+}
+
+// compactIfFull compacts before a request once the last prompt the provider
+// reported crossed the threshold. It is best effort: a failure leaves the
+// transcript intact, and the provider's own rejection is the retry in step.
+func (a *Agent) compactIfFull(ctx context.Context) {
+	if a.promptTokens < a.compactAt() {
+		return
+	}
+	if _, err := a.compact(ctx); err != nil && a.cfg.Log != nil {
+		a.cfg.Log.Printf("compact: %v", err)
+	}
+}
+
+// compactAt is the prompt size in tokens that triggers a compaction.
+func (a *Agent) compactAt() int {
+	if a.cfg.CompactAt > 0 {
+		return a.cfg.CompactAt
+	}
+
+	return a.cfg.ContextBudget * compactNumerator / compactDenominator
+}
+
 // streamStep performs one assistant generation. It returns the step's usage so
 // the transcript can carry the token counts on the message they paid for.
 func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.CallPart, *core.Usage, error) {
-	stream, err := a.cfg.Provider.Stream(ctx, core.Request{
+	return a.read(ctx, core.Request{
 		Model:           a.cfg.Model,
 		System:          system,
 		Messages:        a.messages,
 		Tools:           a.cfg.Tools.Schemas(),
 		ReasoningEffort: a.cfg.ReasoningEffort,
-	})
+	}, true)
+}
+
+// collect performs one completion for the harness. Its text is not streamed to
+// the UI: a summary is not an answer the user is reading.
+func (a *Agent) collect(ctx context.Context, req core.Request) (string, error) {
+	text, _, _, err := a.read(ctx, req, false)
+
+	return text, err
+}
+
+// read runs one request to its end. report is what separates a step, which the
+// user watches, from a harness call, which they should not.
+func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string, []core.CallPart, *core.Usage, error) {
+	stream, err := a.cfg.Provider.Stream(ctx, req)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -250,14 +335,18 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 		}
 		if chunk.Text != "" {
 			text.WriteString(chunk.Text)
-			a.emit(Event{Kind: EventTextDelta, Text: chunk.Text})
+			if report {
+				a.emit(Event{Kind: EventTextDelta, Text: chunk.Text})
+			}
 		}
 		if chunk.Call != nil {
 			calls = append(calls, *chunk.Call)
 		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
-			a.emit(Event{Kind: EventUsage, Usage: chunk.Usage})
+			if report {
+				a.emit(Event{Kind: EventUsage, Usage: chunk.Usage})
+			}
 		}
 	}
 }

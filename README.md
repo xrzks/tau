@@ -144,6 +144,7 @@ and sends "explore the repo".
 | Command                | Effect                                                               |
 | ---------------------- | -------------------------------------------------------------------- |
 | `/new [prompt]`        | starts a new context: forgets the conversation and clears the screen |
+| `/compact [prompt]`    | summarizes the older messages, then sends the prompt                 |
 | `/ro [prompt]`         | toggles read-only mode, then sends the prompt                        |
 | `/ro:on [prompt]`      | switches read-only mode on, then sends the prompt                    |
 | `/ro:off [prompt]`     | switches read-only mode off, then sends the prompt                   |
@@ -158,7 +159,9 @@ offers the mode that is *not* current, so the suggestion is never a no-op.
 
 `/ro` with no arguments toggles the mode; `/ro:on` and `/ro:off` set it
 explicitly and are safe to repeat. ctrl+r toggles it too, from anywhere in the
-TUI, without typing a command. The mode is a session property: `/new` keeps
+TUI, without typing a command. The mode only changes while the TUI is idle: a
+running turn keeps the posture it started with, and ctrl+r mid-run leaves the
+mode alone and says so. The mode is a session property: `/new` keeps
 it, a restart clears it, and the status line shows `read-only` while it is on.
 Every flip is announced to the model as a `system` message in the transcript, so
 a switch made mid-conversation does not have to be inferred from a rebuilt
@@ -172,6 +175,35 @@ installs it.
 
 Anything else beginning with a slash is sent to the model as ordinary text, so a
 path or a shell line is still a prompt.
+
+## Compaction
+
+The context a model can read is finite. When the conversation outgrows it, tau
+summarizes the older messages and keeps the recent ones verbatim, so one session
+can outlast one context window. The summary arrives as a `system` message; the
+model reads it as the harness's account of what happened, not as the user's
+words.
+
+This happens on its own. The provider reports the size of every prompt, and once
+that crosses three quarters of `TAU_CONTEXT_BUDGET` the next request carries a
+summary instead of the whole history. If a request is still rejected as too
+long, tau compacts and retries the same step once; a second rejection is
+reported, because a summary that bought nothing will not buy anything. `/compact`
+does the same thing on demand and can be followed by a prompt, exactly like
+`/ro`. Each compaction leaves a notice in the transcript, and the scrollback
+keeps what the user watched: only the model's context shrinks.
+
+Two things are never cut apart. An assistant message that issued tool calls
+stays with the results of those calls, so the pair is either summarized together
+or kept together, and a cut always lands on a user message, so the kept tail
+starts at the beginning of a turn. A single message, or a turn that is too long
+to summarize within the budget, is what makes tau report `session full, start a
+new one` instead.
+
+The summarizer is the same provider at `low` effort and with no tools, and its
+own text never appears in the transcript. A head too large for one request is
+folded in windows, so summarizing cannot itself hit the limit it was called to
+relieve.
 
 ## File mentions
 
@@ -225,6 +257,7 @@ the status line shows the current level.
 | `TAU_MODEL`              | `deepseek-flash`                     |
 | `TAU_REASONING_EFFORT`   | `high` (one of `low`, `high`, `max`) |
 | `TAU_BASE_URL`           | `https://api.deepseek.com`           |
+| `TAU_CONTEXT_BUDGET`     | `128000` tokens, the model's window  |
 | `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
 
 ### Advanced: custom endpoints
@@ -252,7 +285,8 @@ providers.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.
   Exceeding a limit fails the stream without executing its buffered calls.
 - There are no approval prompts or path confinement: the container is the
-  boundary. Context-length errors are surfaced, not compacted around.
+  boundary. A conversation that outgrows the model's context is summarized
+  rather than dropped; see [Compaction](#compaction).
 
 ## DeepSeek peak pricing
 
@@ -296,8 +330,10 @@ jq -r 'select(.role=="assistant") | .calls[]? | select(.name=="bash") | .args.co
 jq -r 'select(.role=="tool" and .results[0].is_error) | .results[0].content' *.jsonl
 ```
 
-`type` marks the meta line and `role` marks the rest, so `jq 'select(.role)'`
-yields just the conversation. `read_only` is the posture at startup; a `/ro`
+`type` marks the meta line and every compaction marker, and `role` marks the
+rest, so `jq 'select(.role)'` yields just the conversation. A compaction writes
+a `type: "compact"` record with `removed` and `kept` counts: the file keeps every
+message, and that record is what explains the jump. `read_only` is the posture at startup; a `/ro`
 flip later is appended where it happened, as a `role: "system"` record.
 
 Files are write-only: tau neither resumes nor reads them back, and a failure to

@@ -100,15 +100,47 @@ func (s *Session) RecordMeta(m Meta) error {
 // Record writes one message. The record is tau's own format: core.Message's
 // JSON tags define it, and providers never marshal these types onto the wire.
 func (s *Session) Record(m core.Message) error {
-	if s.meta != nil {
-		if _, err := s.w.Write(s.meta); err != nil {
-			return err
-		}
-		s.meta = nil
+	if err := s.flushMeta(); err != nil {
+		return err
 	}
 
 	return s.enc.Encode(struct {
 		envelope
 		core.Message
 	}{envelope: s.next(), Message: m})
+}
+
+// SessionCompaction is the compaction marker's payload.
+type SessionCompaction struct {
+	Removed int `json:"removed"`
+	Kept    int `json:"kept"`
+}
+
+// RecordCompaction writes the marker a compaction leaves behind. The file keeps
+// every message — a compaction only rewrites what the model sees next — so this
+// record is what explains the jump when the transcript is read back.
+func (s *Session) RecordCompaction(c SessionCompaction) error {
+	if err := s.flushMeta(); err != nil {
+		return err
+	}
+
+	return s.enc.Encode(struct {
+		envelope
+		Type string `json:"type"`
+		SessionCompaction
+	}{envelope: s.next(), Type: "compact", SessionCompaction: c})
+}
+
+// flushMeta writes the staged meta line, which precedes the first message and
+// therefore any record that arrives first.
+func (s *Session) flushMeta() error {
+	if s.meta == nil {
+		return nil
+	}
+	if _, err := s.w.Write(s.meta); err != nil {
+		return err
+	}
+	s.meta = nil
+
+	return nil
 }

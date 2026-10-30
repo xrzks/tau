@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/xrzks/tau/internal/agent"
 )
 
 func TestConfigResolution(t *testing.T) {
@@ -15,6 +17,7 @@ func TestConfigResolution(t *testing.T) {
 		model   string
 		baseURL string
 		effort  string
+		budget  string
 		want    config
 	}{
 		{
@@ -25,6 +28,17 @@ func TestConfigResolution(t *testing.T) {
 			name:  "environment",
 			model: "env-model", baseURL: "https://env.example.com", effort: "low",
 			want: config{model: "env-model", baseURL: "https://env.example.com", effort: "low"},
+		},
+		{
+			name:   "context budget from environment",
+			budget: "64000",
+			want:   config{model: defaultModel, effort: defaultReasoningEffort, budget: 64000},
+		},
+		{
+			name:   "context budget flag overrides environment",
+			args:   []string{"--context-budget", "32000"},
+			budget: "64000",
+			want:   config{model: defaultModel, effort: defaultReasoningEffort, budget: 32000},
 		},
 		{
 			name:  "flags override environment",
@@ -49,6 +63,7 @@ func TestConfigResolution(t *testing.T) {
 			t.Setenv("TAU_BASE_URL", tc.baseURL)
 			t.Setenv("TAU_REASONING_EFFORT", tc.effort)
 			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+			t.Setenv("TAU_CONTEXT_BUDGET", tc.budget)
 			t.Setenv("DEEPSEEK_API_KEY", "test-key")
 
 			var stderr bytes.Buffer
@@ -61,6 +76,9 @@ func TestConfigResolution(t *testing.T) {
 			}
 			want := tc.want
 			want.apiKey = "test-key"
+			if want.budget == 0 {
+				want.budget = agent.DefaultContextBudget
+			}
 			if cfg != want {
 				t.Fatalf("config = %+v, want %+v", cfg, want)
 			}
@@ -68,6 +86,20 @@ func TestConfigResolution(t *testing.T) {
 				t.Fatalf("unexpected stderr: %q", stderr.String())
 			}
 		})
+	}
+}
+
+// A budget that is not a positive number is a typo, not a request for the
+// default.
+func TestContextBudgetRejectsNonNumbers(t *testing.T) {
+	t.Setenv("TAU_CONTEXT_BUDGET", "lots")
+	t.Setenv("TAU_REASONING_EFFORT", "high")
+	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+
+	var cfg config
+	if err := cfg.resolve(); err == nil || !strings.Contains(err.Error(), "TAU_CONTEXT_BUDGET") {
+		t.Fatalf("resolve = %v, want a TAU_CONTEXT_BUDGET error", err)
 	}
 }
 

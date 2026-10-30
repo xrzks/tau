@@ -43,6 +43,7 @@ func newAgent(cfg config, opts agent.Config) *agent.Agent {
 	opts.Model = cfg.model
 	opts.System = cfg.system
 	opts.ReasoningEffort = cfg.effort
+	opts.ContextBudget = cfg.budget
 	return agent.New(opts)
 }
 

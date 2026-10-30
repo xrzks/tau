@@ -91,3 +91,22 @@ func TestHeadlessFailureTailIsBounded(t *testing.T) {
 		t.Fatalf("stderr = %q, want the output's tail", stderr.String())
 	}
 }
+
+// A compaction is a harness action, so headless reports it on stderr and leaves
+// stdout to the answer.
+func TestHeadlessSinkCompaction(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, finish := headlessSink(&stdout, &stderr, nil)
+
+	sink(agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 41, Kept: 8}})
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := stderr.String(); got != "[compact] 41 messages summarized, 8 kept\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want only the answer", stdout.String())
+	}
+}

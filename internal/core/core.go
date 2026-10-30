@@ -8,7 +8,8 @@ import (
 )
 
 // ErrContext means the provider rejected the request because the conversation
-// is too long. v1 has no compaction.
+// is too long. The agent compacts the transcript and retries the step once
+// before it reports this.
 var ErrContext = errors.New("context length exceeded")
 
 // Role identifies who produced a Message.

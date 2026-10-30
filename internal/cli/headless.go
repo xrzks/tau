@@ -78,6 +78,10 @@ func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, f
 			if !e.IsError && logger != nil {
 				logger.Printf("[tool] done (%d bytes)", len(e.Text))
 			}
+		case agent.EventCompacted:
+			if e.Compaction != nil {
+				fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
+			}
 		case agent.EventError:
 			if e.Err != nil {
 				fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))

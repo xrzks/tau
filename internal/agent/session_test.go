@@ -230,3 +230,38 @@ func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
 		t.Fatalf("meta = %v, message = %v", meta, msg)
 	}
 }
+
+// A compaction rewrites only what the model sees next. The file keeps every
+// message, so the marker is what explains the jump to a reader.
+func TestSessionRecordsCompaction(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+	_ = s.RecordMeta(Meta{})
+	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := s.RecordCompaction(SessionCompaction{Removed: 4, Kept: 2}); err != nil {
+		t.Fatalf("RecordCompaction: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("records = %d, want meta, message and marker:\n%s", len(lines), buf.String())
+	}
+
+	var marker map[string]any
+	if err := json.Unmarshal([]byte(lines[2]), &marker); err != nil {
+		t.Fatalf("marker line: %v", err)
+	}
+	if marker["type"] != "compact" || marker["removed"] != float64(4) || marker["kept"] != float64(2) || marker["seq"] != float64(3) {
+		t.Fatalf("marker = %v", marker)
+	}
+	if _, present := marker["role"]; present {
+		t.Fatalf("marker carries a role: %v", marker)
+	}
+
+	var first map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first["type"] != "meta" {
+		t.Fatalf("first record = %v, %v; want the meta line", first, err)
+	}
+}

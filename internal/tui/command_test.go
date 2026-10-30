@@ -99,7 +99,7 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 		}
 	}
 	m.composer.input.SetValue("/")
-	if got := m.completions(); len(got) != 3 || got[0].name != "new" || got[1].name != "ro" || got[2].name != "skill" {
+	if got := m.completions(); len(got) != len(cmd.List) || got[0].name != "new" || got[len(got)-1].name != "skill" {
 		t.Errorf("/: completions = %+v, want every command", got)
 	}
 
@@ -160,7 +160,7 @@ func TestMenuTakesRowsFromTheTranscript(t *testing.T) {
 	m.composer.input.SetValue("/")
 
 	lines := m.completionLines(80)
-	if len(lines) != 3 || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[2]), "/skill") {
+	if len(lines) != len(cmd.List) || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[len(lines)-1]), "/skill") {
 		t.Fatalf("menu = %q, want one row per command", lines)
 	}
 
@@ -529,5 +529,74 @@ func TestSlashNewKeepsReadOnly(t *testing.T) {
 
 	if !m.readOnly() {
 		t.Fatal("read-only dropped by /new")
+	}
+}
+
+// /compact starts a summarization instead of a run, and holds the prompt until
+// the transcript it would run against exists.
+func TestSlashCompactStartsASummarization(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
+
+	m.composer.input.SetValue("/compact")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.busy() {
+		t.Fatal("idle after /compact, want the summarization running")
+	}
+	if got := m.composer.input.Value(); got != "" {
+		t.Fatalf("input = %q, want the command consumed", got)
+	}
+	if len(m.transcript.blocks) != 1 {
+		t.Fatalf("blocks = %+v, want the transcript untouched", m.transcript.blocks)
+	}
+}
+
+// The prompt behind /compact runs once the summary has landed.
+func TestCompactStartsTheWaitingPrompt(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.handle(compactedMsg{input: "next task", ok: true}, "")
+
+	if !m.busy() {
+		t.Fatal("idle, want the waiting prompt to run")
+	}
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText || m.transcript.blocks[0].text != "next task" {
+		t.Fatalf("blocks = %+v, want the prompt as the next turn", m.transcript.blocks)
+	}
+}
+
+// A compaction that failed leaves the context the user wanted gone, so the
+// prompt behind it is dropped rather than run against it.
+func TestFailedCompactDropsTheWaitingPrompt(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.agent = agent.New(agent.Config{})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	m.handle(compactedMsg{input: "next task", ok: false}, "")
+
+	if m.busy() || len(m.transcript.blocks) != 0 {
+		t.Fatalf("busy=%v blocks=%+v, want nothing started", m.busy(), m.transcript.blocks)
+	}
+}
+
+// The scrollback is what the user watched, so a compaction leaves a notice and
+// nothing else.
+func TestCompactionLeavesANotice(t *testing.T) {
+	m := newModel(context.Background(), "test")
+	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
+
+	m.handleEvent(agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 42, Kept: 8, Before: 91_000}})
+
+	if len(m.transcript.blocks) != 2 {
+		t.Fatalf("blocks = %+v, want a notice after the transcript", m.transcript.blocks)
+	}
+	notice := m.transcript.blocks[1]
+	if notice.kind != blockNotice || !strings.Contains(notice.text, "42") || !strings.Contains(notice.text, "91.0k") {
+		t.Fatalf("notice = %+v", notice)
 	}
 }

@@ -215,6 +215,13 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		}
 		return nil, false
 
+	case compactedMsg:
+		// The run was completed first, so this starts on an idle model.
+		if msg.ok && msg.input != "" && !m.quitting {
+			return m.startRun(msg.input), false
+		}
+		return nil, false
+
 	case filesListedMsg:
 		if !m.quitting {
 			m.composer.acceptFiles(msg)
@@ -390,8 +397,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.startRun(value), true
 
 	case "ctrl+r":
-		// A running call keeps the sandbox it was spawned with, so a flip mid-run
-		// applies to the next call. The prompt does not use ctrl+r.
+		// The prompt does not use ctrl+r. The mode only flips while idle: a
+		// live run keeps the sandbox its calls were spawned with, and the model
+		// has already planned against the posture the run started in.
 		m.setReadOnly(!m.readOnly())
 		return nil, true
 
@@ -577,6 +585,11 @@ func (m *model) handleEvent(e agent.Event) {
 	case agent.EventUsage:
 		if e.Usage != nil {
 			m.usage = e.Usage
+		}
+
+	case agent.EventCompacted:
+		if e.Compaction != nil {
+			m.transcript.add(block{kind: blockNotice, text: compactionText(*e.Compaction)})
 		}
 
 	case agent.EventError:

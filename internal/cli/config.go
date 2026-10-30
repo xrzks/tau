@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/urfave/cli/v3"
+
+	"github.com/xrzks/tau/internal/agent"
 )
 
 // defaultModel and defaultReasoningEffort are the only knobs not owned by the
@@ -29,6 +32,7 @@ type config struct {
 	headless bool
 	apiKey   string
 	system   string
+	budget   int
 }
 
 func newCommand(cfg *config, stderr io.Writer) *cli.Command {
@@ -41,6 +45,7 @@ func newCommand(cfg *config, stderr io.Writer) *cli.Command {
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 			&cli.StringFlag{Name: "reasoning-effort", Destination: &cfg.effort, Usage: "thinking level: low, high or max (default high; overrides TAU_REASONING_EFFORT)"},
+			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 128000; overrides TAU_CONTEXT_BUDGET)"},
 			&cli.BoolFlag{Name: "debug", Destination: &cfg.debug, Usage: "write a debug log under the state directory"},
 		},
 		Writer:    stderr,
@@ -86,6 +91,14 @@ func (cfg *config) resolve() error {
 		return fmt.Errorf("reasoning effort must be low, high or max, got %q", cfg.effort)
 	}
 
+	if cfg.budget == 0 {
+		budget, err := envInt("TAU_CONTEXT_BUDGET", agent.DefaultContextBudget)
+		if err != nil {
+			return err
+		}
+		cfg.budget = budget
+	}
+
 	cfg.apiKey = os.Getenv("DEEPSEEK_API_KEY")
 	if cfg.apiKey == "" {
 		return fmt.Errorf("DEEPSEEK_API_KEY is not set")
@@ -107,6 +120,20 @@ func envOr(key, fallback string) string {
 	}
 
 	return fallback
+}
+
+// envInt reads a positive integer knob from the environment.
+func envInt(key string, fallback int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive number, got %q", key, v)
+	}
+
+	return n, nil
 }
 
 func validReasoningEffort(s string) bool {

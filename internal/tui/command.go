@@ -15,7 +15,8 @@ import (
 //
 // A command consumes only the words it understands; the rest of the line is a
 // prompt and starts a run, so /ro explore the repo switches mode and sends
-// "explore the repo".
+// "explore the repo". /compact holds its prompt until the summary has landed:
+// the two would otherwise write the transcript at the same time.
 func (m *model) runCommand(c cmd.Command) (tea.Cmd, bool) {
 	var (
 		run  tea.Cmd
@@ -26,6 +27,8 @@ func (m *model) runCommand(c cmd.Command) (tea.Cmd, bool) {
 	case "new":
 		m.newContext()
 		rest = c.Args
+	case "compact":
+		run = m.compactCommand(c.Args)
 	case "ro":
 		rest = m.readOnlyCommand(c.Sub, c.Args)
 	case "skill":
@@ -96,9 +99,17 @@ func (m *model) readOnlyCommand(sub, args string) string {
 // setReadOnly applies the posture and reports whether it could. Without a
 // sandbox the mode cannot be enforced, so nothing is flipped and the reason is
 // shown instead.
+//
+// The mode only changes between runs: a live run keeps the posture it started
+// with, so a flip mid-run would leave the tool calls it has already planned
+// running under a rule the model was never told about.
 func (m *model) setReadOnly(on bool) bool {
 	if m.mode == nil {
 		m.transcript.add(block{kind: blockNotice, text: "read-only mode needs bwrap on PATH"})
+		return false
+	}
+	if m.busy() {
+		m.transcript.add(block{kind: blockNotice, text: "read-only mode can only change while idle"})
 		return false
 	}
 

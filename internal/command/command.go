@@ -41,6 +41,7 @@ type Spec struct {
 // List is the table the TUI offers and completes. Tests replace it.
 var List = []Spec{
 	{Name: "new", Desc: "start a new context and clear the transcript"},
+	{Name: "compact", Desc: "summarize older messages to free context"},
 	{Name: "ro", Desc: "toggle read-only mode, or set it with /ro:on or /ro:off"},
 	{Name: "skill", Desc: "list skills, or run one with /skill:<name>"},
 }

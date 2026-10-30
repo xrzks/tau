@@ -11,6 +11,9 @@ const (
 	EventCallEnd   EventKind = "call_end"
 	EventUsage     EventKind = "usage"
 	EventError     EventKind = "error"
+	// EventCompacted marks a rewritten transcript. It fires whether the
+	// compaction was automatic, a recovery from a rejection, or /compact.
+	EventCompacted EventKind = "compacted"
 )
 
 // Event is the only thing the loop emits.
@@ -29,6 +32,9 @@ type Event struct {
 	// Usage is set on EventUsage, which a provider reports once per step. In
 	// counts the whole prompt for that step, so the values are not additive.
 	Usage *core.Usage
+	// Compaction is set on EventCompacted, and on EventError when a compaction
+	// failed: the Compaction is then empty.
+	Compaction *Compaction
 }
 
 // Events is the loop's single output. It is called synchronously from the run
