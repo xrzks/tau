@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -264,7 +265,7 @@ func TestUnknownCommandIsSentAsText(t *testing.T) {
 // other readout, since a successful command is not a notice.
 func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
 	m := newModel(context.Background(), "test")
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	if got := ansi.Strip(m.statusLine()); strings.Contains(got, "read-only") {
@@ -304,7 +305,7 @@ func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			m := newModel(context.Background(), "test")
 			m.agent = agent.New(agent.Config{})
-			m.mode = &tool.Mode{}
+			m.mode = tool.NewMode(true)
 			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 			m.composer.input.SetValue(input)
@@ -325,7 +326,7 @@ func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 func TestSlashReadOnlyRejectsAnUnknownSubCommand(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/ro:sometimes review this")
@@ -344,7 +345,7 @@ func TestSlashReadOnlyRejectsAnUnknownSubCommand(t *testing.T) {
 func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	for _, tc := range []struct {
@@ -375,7 +376,7 @@ func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
 	}
 
 	// Nothing to offer where the mode cannot be enforced.
-	m.mode = nil
+	m.mode = tool.NewMode(false)
 	m.composer.input.SetValue("/ro:")
 	if got := m.completions(); len(got) != 0 {
 		t.Fatalf("completions = %+v, want none without a sandbox", got)
@@ -386,7 +387,7 @@ func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
 // runs it.
 func TestReadOnlySuggestionCompletesAndRuns(t *testing.T) {
 	m := newModel(context.Background(), "test")
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.composer.input.SetValue("/ro:")
 
@@ -433,7 +434,7 @@ func TestSlashReadOnlySendsTheRemainingPrompt(t *testing.T) {
 		t.Run(tc.input, func(t *testing.T) {
 			m := newModel(context.Background(), "test")
 			m.agent = agent.New(agent.Config{})
-			m.mode = &tool.Mode{}
+			m.mode = tool.NewMode(true)
 			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 			m.composer.input.SetValue(tc.input)
@@ -462,7 +463,7 @@ func TestSlashReadOnlySendsTheRemainingPrompt(t *testing.T) {
 func TestSlashReadOnlyTaskIsSentSeparately(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/ro:on")
@@ -519,7 +520,7 @@ func TestSlashReadOnlyRefusesWithoutASandbox(t *testing.T) {
 func TestSlashNewKeepsReadOnly(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.agent = agent.New(agent.Config{})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.mode.SetReadOnly(true)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
@@ -553,19 +554,33 @@ func TestSlashCompactStartsASummarization(t *testing.T) {
 	}
 }
 
-// The prompt behind /compact runs once the summary has landed.
+// The prompt behind /compact runs once the summary has landed, including when
+// the transcript was already short enough to compact.
 func TestCompactStartsTheWaitingPrompt(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	for _, done := range []error{nil, agent.ErrNothingToCompact} {
+		name := "compacted"
+		if done != nil {
+			name = "nothing to compact"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.agent = agent.New(agent.Config{})
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
-	m.handle(compactedMsg{input: "next task", ok: true}, "")
+			m.afterCompact = "next task"
+			m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: done}})
 
-	if !m.busy() {
-		t.Fatal("idle, want the waiting prompt to run")
-	}
-	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockUserText || m.transcript.blocks[0].text != "next task" {
-		t.Fatalf("blocks = %+v, want the prompt as the next turn", m.transcript.blocks)
+			if !m.busy() {
+				t.Fatal("idle, want the waiting prompt to run")
+			}
+			if m.afterCompact != "" {
+				t.Fatal("the waiting prompt was not cleared")
+			}
+			last := m.transcript.blocks[len(m.transcript.blocks)-1]
+			if last.kind != blockUserText || last.text != "next task" {
+				t.Fatalf("blocks = %+v, want the prompt as the next turn", m.transcript.blocks)
+			}
+		})
 	}
 }
 
@@ -576,10 +591,16 @@ func TestFailedCompactDropsTheWaitingPrompt(t *testing.T) {
 	m.agent = agent.New(agent.Config{})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
-	m.handle(compactedMsg{input: "next task", ok: false}, "")
+	m.afterCompact = "next task"
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: errors.New("summarize: boom")}})
 
-	if m.busy() || len(m.transcript.blocks) != 0 {
-		t.Fatalf("busy=%v blocks=%+v, want nothing started", m.busy(), m.transcript.blocks)
+	if m.busy() {
+		t.Fatal("busy, want the failed compaction to leave the model idle")
+	}
+	for _, b := range m.transcript.blocks {
+		if b.kind == blockUserText {
+			t.Fatalf("blocks = %+v, want the waiting prompt dropped", m.transcript.blocks)
+		}
 	}
 }
 

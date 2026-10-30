@@ -20,19 +20,22 @@ func TestSSEFinalFrameWithoutNewline(t *testing.T) {
 	}
 }
 
-func TestSSELengthRejectsTextOnlyResponse(t *testing.T) {
+func TestSSELengthIsTruncatedSuccess(t *testing.T) {
 	body := "data: " + textFrame(t, "partial") + "\n\ndata: " + finishFrame(t, "length") + "\n\ndata: [DONE]\n\n"
 	stream := newSSEStream(io.NopCloser(strings.NewReader(body)))
-	text, calls, _, err := collectResult(t, stream)
-	if err == nil || !strings.Contains(err.Error(), "length") {
-		t.Fatalf("error = %v, want length completion error", err)
+	text, calls, notices, err := collectNotices(t, stream)
+	if err != io.EOF {
+		t.Fatalf("error = %v, want io.EOF", err)
 	}
 	if text != "partial" || len(calls) != 0 {
 		t.Fatalf("text = %q, calls = %+v; want partial and no calls", text, calls)
 	}
-	// A caller retry must not skip the failed finish reason and accept [DONE].
-	if _, again := stream.Recv(); again != err {
-		t.Fatalf("second error = %v, want original error %v", again, err)
+	if len(notices) != 1 || !strings.Contains(notices[0], "truncated") || !strings.Contains(notices[0], "length") {
+		t.Fatalf("notices = %q, want one truncation notice", notices)
+	}
+	// The truncation is terminal, so another receive must not repeat it.
+	if _, again := stream.Recv(); again != io.EOF {
+		t.Fatalf("second error = %v, want io.EOF", again)
 	}
 }
 

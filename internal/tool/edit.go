@@ -15,11 +15,13 @@ type Edit struct {
 	mode *Mode
 }
 
-// Offered implements gated: read-only mode withholds the writing tools.
-func (e Edit) Offered() bool { return !e.mode.ReadOnly() }
-
 // Name implements Tool.
 func (Edit) Name() string { return "edit" }
+
+// Meta implements Tool: read-only mode withholds the writing tools.
+func (e Edit) Meta(args json.RawMessage) Meta {
+	return Meta{Offered: !e.mode.ReadOnly(), Summary: pathSummary(args)}
+}
 
 // Schema implements Tool.
 func (r Edit) Schema() core.Schema {
@@ -46,7 +48,7 @@ type editArgs struct {
 
 // Run implements Tool.
 func (e Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
-	if !e.Offered() {
+	if !e.Meta(nil).Offered {
 		return "", fmt.Errorf("edit: the session is read-only")
 	}
 	a, err := decode[editArgs]("edit", args)

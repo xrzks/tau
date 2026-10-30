@@ -71,11 +71,12 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 
 func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 	for _, event := range []agent.Event{
-		{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}},
+		{Kind: agent.EventCallStart, Summary: "file.go", Call: &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}},
 		{Kind: agent.EventCallEnd},
 		{Kind: agent.EventUsage, Usage: &core.Usage{Out: 12}},
-		{Kind: agent.EventError, Err: errors.New("failure")},
+		{Kind: agent.EventDone, Err: errors.New("failure")},
 		{Kind: agent.EventRetry, Text: "retrying in 2s"},
+		{Kind: agent.EventNotice, Text: "response truncated"},
 	} {
 		t.Run(string(event.Kind), func(t *testing.T) {
 			m := newModel(context.Background(), "test")
@@ -87,7 +88,7 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 			if event.Kind == agent.EventCallStart && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
 				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.transcript.blocks, m.runPhase)
 			}
-			if (event.Kind == agent.EventError || event.Kind == agent.EventRetry) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
+			if (event.Kind == agent.EventDone || event.Kind == agent.EventRetry || event.Kind == agent.EventNotice) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
 				t.Fatalf("notice event lost its ordering: blocks=%+v", m.transcript.blocks)
 			}
 		})
@@ -119,7 +120,7 @@ func TestStreamCompletionFlushesFinalBatch(t *testing.T) {
 			m.runPhase = runStreaming
 			sendText(m, "final ")
 			sendText(m, "text")
-			m.Update(runDoneMsg{err: err})
+			m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: err}})
 			if m.runPhase != runIdle || m.transcript.pending.Len() != 0 {
 				t.Fatal("completion left the stream active or text pending")
 			}
@@ -161,7 +162,7 @@ func TestStreamKeepsLargeIndividualReply(t *testing.T) {
 	for range 256 {
 		sendText(m, chunk)
 	}
-	m.Update(runDoneMsg{})
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone}})
 	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].text != strings.Repeat(chunk, 256) {
 		t.Fatal("large reply was split, truncated, or reordered")
 	}

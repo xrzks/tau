@@ -45,7 +45,7 @@ func BenchmarkStreamedResponse(b *testing.B) {
 						m.View()
 					}
 				}
-				m.Update(runDoneMsg{})
+				m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone}})
 				m.View()
 			}
 			if size == 16384 {

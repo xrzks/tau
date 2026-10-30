@@ -19,6 +19,11 @@ type Read struct{}
 // Name implements Tool.
 func (Read) Name() string { return "read" }
 
+// Meta implements Tool.
+func (Read) Meta(args json.RawMessage) Meta {
+	return Meta{Offered: true, Summary: pathSummary(args)}
+}
+
 // Schema implements Tool.
 func (r Read) Schema() core.Schema {
 	return core.Schema{

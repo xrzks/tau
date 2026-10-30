@@ -88,6 +88,8 @@ func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (string, error
 	return f.run(ctx, args)
 }
 
+func (f *fakeTool) Meta(json.RawMessage) tool.Meta { return tool.Meta{Offered: true} }
+
 func call(id, name, args string) *core.CallPart {
 	return &core.CallPart{ID: id, Name: name, Args: json.RawMessage(args)}
 }
@@ -122,17 +124,17 @@ func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSt
 
 	var events []Event
 	a := New(Config{
-		Provider:    p,
-		Tools:       tool.Tools(tools),
-		Model:       "test",
-		System:      "system",
-		MaxSteps:    maxSteps,
-		ToolBudget:  4096,
-		ToolTimeout: timeout,
+		Provider: p,
+		Tools:    tool.Tools(tools),
+		Model:    "test",
+		System:   "system",
 		Events: func(e Event) {
 			events = append(events, e)
 		},
 	})
+	a.maxSteps = maxSteps
+	a.toolBudget = 4096
+	a.toolTimeout = timeout
 
 	return a, &events
 }
@@ -183,11 +185,11 @@ func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 		return p.reqs[0].System
 	}
 
-	if got := system(&tool.Mode{}); strings.Contains(got, "# Read-only mode") {
+	if got := system(tool.NewMode(true)); strings.Contains(got, "# Read-only mode") {
 		t.Fatalf("writable system prompt = %q, want no read-only section", got)
 	}
 
-	mode := &tool.Mode{}
+	mode := tool.NewMode(true)
 	mode.SetReadOnly(true)
 	if got := system(mode); !strings.Contains(got, "# Read-only mode") {
 		t.Fatalf("read-only system prompt = %q, want the read-only section", got)
@@ -200,7 +202,7 @@ func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "ok"}}},
 		{chunks: []core.Chunk{{Text: "ok"}}},
 	}}
-	mode := &tool.Mode{}
+	mode := tool.NewMode(true)
 	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
 
 	if err := a.Run(context.Background(), "first"); err != nil {
@@ -237,7 +239,7 @@ func TestResetForgetsTheModeFlip(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "ok"}}},
 		{chunks: []core.Chunk{{Text: "ok"}}},
 	}}
-	mode := &tool.Mode{}
+	mode := tool.NewMode(true)
 	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
 
 	if err := a.Run(context.Background(), "first"); err != nil {
@@ -419,6 +421,82 @@ func TestUsageIsEmittedPerStep(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("usage[%d] = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// A provider notice marks a step that still succeeded: the partial answer is
+// kept and the note reaches the front end.
+func TestNoticeIsEmittedAndDoesNotFailTheStep(t *testing.T) {
+	const notice = "provider: response truncated (finish_reason: length)"
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{
+		{Text: "partial"},
+		{Notice: notice},
+		{Usage: &core.Usage{In: 10, Out: 5}},
+	}}}}
+	a, events := newTestAgent(t, p, nil, 5)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run error = %v", err)
+	}
+
+	var got []string
+	for _, e := range *events {
+		if e.Kind == EventNotice {
+			got = append(got, e.Text)
+		}
+	}
+	if len(got) != 1 || got[0] != notice {
+		t.Fatalf("notice events = %q, want one %q", got, notice)
+	}
+	if len(a.messages) == 0 || a.messages[len(a.messages)-1].Text != "partial" {
+		t.Fatalf("messages = %+v, want the partial answer kept", a.messages)
+	}
+}
+
+// A run ends with one Done event carrying its terminal error, so a front end
+// has a single completion path instead of correlating the returned error with
+// an earlier error event.
+func TestRunEndsWithOneDone(t *testing.T) {
+	failure := errors.New("provider: 401: bad key")
+	for _, tt := range []struct {
+		name     string
+		steps    []fakeStep
+		canceled bool
+		want     error
+	}{
+		{name: "success", steps: []fakeStep{{chunks: []core.Chunk{{Text: "done"}}}}, want: nil},
+		{name: "failure", steps: []fakeStep{{streamErr: failure}}, want: failure},
+		{name: "canceled", steps: []fakeStep{{chunks: []core.Chunk{{Text: "par"}}}}, canceled: true, want: context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &fakeProvider{steps: tt.steps}
+			a, events := newTestAgent(t, p, nil, 5)
+
+			ctx := context.Background()
+			if tt.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			if err := a.Run(ctx, "hello"); !errors.Is(err, tt.want) {
+				t.Fatalf("Run = %v, want %v", err, tt.want)
+			}
+
+			var done int
+			for _, e := range *events {
+				if e.Kind == EventDone {
+					done++
+				}
+			}
+			if done != 1 {
+				t.Fatalf("EventDone x%d, want exactly one", done)
+			}
+			last := (*events)[len(*events)-1]
+			if last.Kind != EventDone || !errors.Is(last.Err, tt.want) {
+				t.Fatalf("last event = %+v, want done with %v", last, tt.want)
+			}
+		})
 	}
 }
 
@@ -687,6 +765,30 @@ func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
 	}
 }
 
+// The call start carries the summary the tool derives from the args, so a front
+// end shows the call without decoding them itself.
+func TestCallStartCarriesTheToolSummary(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Call: call("c1", "read", `{"path":"file.go"}`)}}},
+		{chunks: []core.Chunk{{Text: "done"}}},
+	}}
+	a, events := newTestAgent(t, p, []tool.Tool{tool.Read{}}, 5)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	got := ""
+	for _, e := range *events {
+		if e.Kind == EventCallStart {
+			got = e.Summary
+		}
+	}
+	if want := "file.go"; got != want {
+		t.Fatalf("call start summary = %q, want %q", got, want)
+	}
+}
+
 func TestToolTimeoutForUncooperativeTool(t *testing.T) {
 	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
 		<-ctx.Done()
@@ -816,41 +918,25 @@ func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
 	}
 }
 
-func TestNewAppliesNumericDefaults(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  Config
-	}{
-		{name: "zero", cfg: Config{}},
-		{name: "negative", cfg: Config{MaxSteps: -1, ToolBudget: -1, ToolTimeout: -1, MaxRetries: -1, RetryWait: -1}},
+func TestNewAppliesLimits(t *testing.T) {
+	a := New(Config{})
+	if a.maxSteps != defaultMaxSteps {
+		t.Errorf("maxSteps = %d, want %d", a.maxSteps, defaultMaxSteps)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			a := New(tt.cfg)
-			if a.cfg.MaxSteps != DefaultMaxSteps {
-				t.Errorf("MaxSteps = %d, want %d", a.cfg.MaxSteps, DefaultMaxSteps)
-			}
-			if a.cfg.ToolBudget != DefaultToolBudget {
-				t.Errorf("ToolBudget = %d, want %d", a.cfg.ToolBudget, DefaultToolBudget)
-			}
-			if a.cfg.ToolTimeout != DefaultToolTimeout {
-				t.Errorf("ToolTimeout = %s, want %s", a.cfg.ToolTimeout, DefaultToolTimeout)
-			}
-			if a.cfg.MaxRetries != DefaultMaxRetries {
-				t.Errorf("MaxRetries = %d, want %d", a.cfg.MaxRetries, DefaultMaxRetries)
-			}
-			if a.cfg.RetryWait != DefaultRetryWait {
-				t.Errorf("RetryWait = %s, want %s", a.cfg.RetryWait, DefaultRetryWait)
-			}
-		})
+	if a.toolBudget != defaultToolBudget {
+		t.Errorf("toolBudget = %d, want %d", a.toolBudget, defaultToolBudget)
 	}
-}
-
-func TestNewKeepsExplicitKnobs(t *testing.T) {
-	a := New(Config{MaxSteps: 3, ToolBudget: 512, ToolTimeout: time.Second, MaxRetries: 1, RetryWait: time.Millisecond})
-	if a.cfg.MaxSteps != 3 || a.cfg.ToolBudget != 512 || a.cfg.ToolTimeout != time.Second ||
-		a.cfg.MaxRetries != 1 || a.cfg.RetryWait != time.Millisecond {
-		t.Fatalf("New rewrote explicit knobs: %+v", a.cfg)
+	if a.toolTimeout != defaultToolTimeout {
+		t.Errorf("toolTimeout = %s, want %s", a.toolTimeout, defaultToolTimeout)
+	}
+	if a.maxRetries != defaultMaxRetries {
+		t.Errorf("maxRetries = %d, want %d", a.maxRetries, defaultMaxRetries)
+	}
+	if a.retryWait != defaultRetryWait {
+		t.Errorf("retryWait = %s, want %s", a.retryWait, defaultRetryWait)
+	}
+	if a.keepMessages != defaultKeepMessages {
+		t.Errorf("keepMessages = %d, want %d", a.keepMessages, defaultKeepMessages)
 	}
 }
 
@@ -882,7 +968,9 @@ type unboundedTool struct {
 	release chan struct{}
 }
 
-func (t *unboundedTool) Unbounded() bool { return true }
+func (t *unboundedTool) Meta(json.RawMessage) tool.Meta {
+	return tool.Meta{Offered: true, Unbounded: true}
+}
 
 func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (string, error) {
 	select {

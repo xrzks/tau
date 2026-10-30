@@ -94,4 +94,7 @@ type Chunk struct {
 	Text  string
 	Call  *CallPart
 	Usage *Usage
+	// Notice is a harness-facing note about the completion, such as a response
+	// cut off by the output limit.
+	Notice string
 }

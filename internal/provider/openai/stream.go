@@ -34,6 +34,7 @@ type sseStream struct {
 	usage         *core.Usage
 	pending       []core.Chunk
 	finishReason  string
+	notice        string
 	readErr       error
 	err           error
 	done          bool
@@ -247,6 +248,15 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 			switch choice.FinishReason {
 			case "stop", "tool_calls", "function_call":
 				s.finishReason = choice.FinishReason
+			case "length":
+				// The model hit its output cap: what arrived is still a usable
+				// answer, so finish normally and note the truncation.
+				s.finishReason = choice.FinishReason
+				s.notice = "provider: response truncated (finish_reason: length)"
+			case "content_filter":
+				return "", fmt.Errorf("provider: response blocked by content filter (finish_reason: %s)", choice.FinishReason)
+			case "insufficient_system_resource":
+				return "", &core.TransientError{Err: fmt.Errorf("provider: insufficient system resource (finish_reason: %s)", choice.FinishReason)}
 			default:
 				return "", fmt.Errorf("provider: incomplete response (finish_reason: %s)", choice.FinishReason)
 			}
@@ -310,6 +320,10 @@ func (s *sseStream) finalize() ([]core.Chunk, error) {
 				Args: json.RawMessage(args),
 			},
 		})
+	}
+
+	if s.notice != "" {
+		chunks = append(chunks, core.Chunk{Notice: s.notice})
 	}
 
 	if s.usage != nil {

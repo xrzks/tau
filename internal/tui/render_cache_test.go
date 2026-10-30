@@ -85,7 +85,7 @@ func TestRenderCacheInvalidation(t *testing.T) {
 
 func TestRenderCacheEmptyToolErrorInvalidatesMarker(t *testing.T) {
 	m := model{width: 40}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Summary: "false", Call: &core.CallPart{
 		Name: "bash", Args: []byte(`{"command":"false"}`),
 	}})
 	before := assertCachedTranscript(t, &m)

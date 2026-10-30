@@ -14,7 +14,7 @@ import (
 func TestToolErrorMarksTheCall(t *testing.T) {
 	var m model
 	bash := &core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: bash})
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: bash, Summary: "exit 1"})
 	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "boom\nexit code 1\n", IsError: true})
 
 	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockToolCall {
@@ -48,7 +48,7 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 func TestBareExitCodeIsBehindCtrlO(t *testing.T) {
 	var m model
 	call := &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: call})
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "false"})
 	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "exit code 1", IsError: true})
 
 	lines := m.transcript.blocks[0].lines(80, false)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // Tool is one capability offered to the model.
@@ -16,13 +17,26 @@ type Tool interface {
 	Name() string
 	Schema() core.Schema
 	Run(ctx context.Context, args json.RawMessage) (string, error)
+	// Meta describes one call: how to label it, whether the session offers it, and
+	// how it is bounded in time. args is nil when only the tool is described.
+	Meta(args json.RawMessage) Meta
+}
+
+// Meta is what a tool tells the agent about one call.
+type Meta struct {
+	// Summary is the one-line description of the call.
+	Summary string
+	// Offered reports whether the session offers the tool to the model.
+	Offered bool
+	// Timeout overrides the agent's default for this call; 0 keeps the default.
+	Timeout time.Duration
+	// Unbounded marks a call that waits on a person rather than on the clock, so
+	// the per-call timeout does not apply to it.
+	Unbounded bool
 }
 
 // Tools is the tool set tau offers, in schema order.
 type Tools []Tool
-
-// gated is implemented by a tool the session's mode can withhold.
-type gated interface{ Offered() bool }
 
 // Default returns the built-in tools.
 func Default(cfg Config) Tools {
@@ -42,7 +56,7 @@ func Default(cfg Config) Tools {
 func (ts Tools) Schemas() []core.Schema {
 	out := make([]core.Schema, 0, len(ts))
 	for _, t := range ts {
-		if g, ok := t.(gated); ok && !g.Offered() {
+		if !t.Meta(nil).Offered {
 			continue
 		}
 		out = append(out, t.Schema())
@@ -62,47 +76,16 @@ func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (str
 	return "", fmt.Errorf("unknown tool %q", name)
 }
 
-// timedTool is implemented by a tool whose arguments may carry a timeout
-// override, keeping the parsing next to the tool that has one.
-type timedTool interface {
-	Timeout(args json.RawMessage) time.Duration
-}
-
-// unbounded is implemented by a tool whose call waits on a person rather than
-// on the clock, so the agent's per-call timeout does not apply to it.
-type unbounded interface{ Unbounded() bool }
-
-// Timeout returns the effective timeout for a call: the default unless the call
-// carries an override.
-func (ts Tools) Timeout(name string, args json.RawMessage, def time.Duration) time.Duration {
-	for _, t := range ts {
-		if t.Name() != name {
-			continue
-		}
-		if o, ok := t.(timedTool); ok {
-			if d := o.Timeout(args); d > 0 {
-				return d
-			}
-		}
-
-		return def
-	}
-
-	return def
-}
-
-// Unbounded reports whether a call waits on the user, which is what decides
-// between a deadline and a plain cancellation.
-func (ts Tools) Unbounded(name string) bool {
+// Meta returns the tool's description of one call. An unknown tool has none, so
+// its summary falls back to the arguments.
+func (ts Tools) Meta(name string, args json.RawMessage) Meta {
 	for _, t := range ts {
 		if t.Name() == name {
-			_, ok := t.(unbounded)
-
-			return ok
+			return t.Meta(args)
 		}
 	}
 
-	return false
+	return Meta{Summary: oneLine(string(args))}
 }
 
 // decode unmarshals one tool's arguments, naming the tool when they are malformed.
@@ -120,52 +103,16 @@ func required(name, field string) error {
 	return fmt.Errorf("%s: %s is required", name, field)
 }
 
-// Summary is the one-line description of a call, shared by the TUI and the
-// headless sink.
-func Summary(name string, args json.RawMessage) string {
-	switch name {
-	case "read", "write", "edit":
-		// The three tools share the `path` argument but nothing else, so decode
-		// only that field rather than borrowing one tool's struct.
-		var a struct {
-			Path string `json:"path"`
-		}
-		_ = json.Unmarshal(args, &a)
-		return a.Path
-	case "bash":
-		var a bashArgs
-		_ = json.Unmarshal(args, &a)
-		return oneLine(a.Command)
-	case "ask":
-		var a askArgs
-		_ = json.Unmarshal(args, &a)
-		if len(a.Questions) == 0 {
-			return ""
-		}
-		summary := oneLine(a.Questions[0].Question)
-		if rest := len(a.Questions) - 1; rest > 0 {
-			summary += fmt.Sprintf(" (+%d more)", rest)
-		}
-
-		return summary
-	case "search":
-		var a searchArgs
-		_ = json.Unmarshal(args, &a)
-		return oneLine(a.Query)
-	case "fetch":
-		var a fetchArgs
-		_ = json.Unmarshal(args, &a)
-		return oneLine(a.URL)
-	default:
-		return oneLine(string(args))
+// pathSummary is the one-line description of the tools whose argument is a path.
+func pathSummary(args json.RawMessage) string {
+	var a struct {
+		Path string `json:"path"`
 	}
+	_ = json.Unmarshal(args, &a)
+
+	return a.Path
 }
 
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 120 {
-		s = s[:runeCutPrefix(s, 120)] + "..."
-	}
-
-	return s
+	return text.Clip(strings.Join(strings.Fields(s), " "), 120)
 }

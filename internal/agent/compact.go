@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/text"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -19,7 +19,7 @@ var ErrNothingToCompact = errors.New("nothing to compact")
 // Compaction defaults.
 const (
 	DefaultContextBudget = 512_000
-	DefaultKeepMessages  = 8
+	defaultKeepMessages  = 8
 	compactNumerator     = 3
 	compactDenominator   = 4
 
@@ -49,9 +49,7 @@ type Compaction struct {
 // of ending at the context limit.
 func (a *Agent) Compact(ctx context.Context) (Compaction, error) {
 	c, err := a.compact(ctx)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		a.emit(Event{Kind: EventError, Err: err})
-	}
+	a.emit(Event{Kind: EventDone, Err: err})
 
 	return c, err
 }
@@ -59,7 +57,7 @@ func (a *Agent) Compact(ctx context.Context) (Compaction, error) {
 // compact is Compact without the reporting, so the run loop can compact as a
 // best effort and carry on when it fails.
 func (a *Agent) compact(ctx context.Context) (Compaction, error) {
-	cut, ok := cutIndex(a.messages, a.cfg.KeepMessages)
+	cut, ok := cutIndex(a.messages, a.keepMessages)
 	if !ok {
 		return Compaction{}, ErrNothingToCompact
 	}
@@ -198,18 +196,18 @@ func renderForSummary(m core.Message) string {
 
 	switch m.Role {
 	case core.RoleUser:
-		fmt.Fprintf(&b, "user: %s", clip(m.Text, summaryTextLimit))
+		fmt.Fprintf(&b, "user: %s", text.Clip(m.Text, summaryTextLimit))
 
 	case core.RoleAssistant:
 		if m.Text != "" {
-			fmt.Fprintf(&b, "assistant: %s", clip(m.Text, summaryTextLimit))
+			fmt.Fprintf(&b, "assistant: %s", text.Clip(m.Text, summaryTextLimit))
 		}
 		for _, c := range m.Calls {
-			fmt.Fprintf(&b, "\n  call %s %s %s", c.Name, c.ID, clip(string(c.Args), summaryArgsLimit))
+			fmt.Fprintf(&b, "\n  call %s %s %s", c.Name, c.ID, text.Clip(string(c.Args), summaryArgsLimit))
 		}
 
 	case core.RoleSystem:
-		fmt.Fprintf(&b, "note: %s", clip(m.Text, summaryTextLimit))
+		fmt.Fprintf(&b, "note: %s", text.Clip(m.Text, summaryTextLimit))
 
 	case core.RoleTool:
 		for _, r := range m.Results {
@@ -223,18 +221,4 @@ func renderForSummary(m core.Message) string {
 	}
 
 	return strings.TrimSpace(b.String())
-}
-
-// clip shortens text to n bytes, marking the cut so the summarizer knows
-// something is missing.
-func clip(text string, n int) string {
-	if len(text) <= n {
-		return text
-	}
-	cut := n
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-
-	return text[:cut] + "…"
 }

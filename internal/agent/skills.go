@@ -160,17 +160,6 @@ func SkillPrompt(s Skill, body, task string) string {
 	return b.String()
 }
 
-// SkillNames returns the names of skills, for an error hint that costs a typo
-// one turn rather than a trip to the filesystem.
-func SkillNames(skills []Skill) []string {
-	names := make([]string, len(skills))
-	for i, s := range skills {
-		names[i] = s.Name
-	}
-
-	return names
-}
-
 // SkillHint names the skills that do exist, so a typo costs one turn rather
 // than a trip to the filesystem.
 func SkillHint(skills []Skill) string {
@@ -178,7 +167,12 @@ func SkillHint(skills []Skill) string {
 		return " (no skills in " + SkillsDir() + ")"
 	}
 
-	return " (skills: " + strings.Join(SkillNames(skills), ", ") + ")"
+	names := make([]string, len(skills))
+	for i, s := range skills {
+		names[i] = s.Name
+	}
+
+	return " (skills: " + strings.Join(names, ", ") + ")"
 }
 
 // SkillTurn resolves a skill name and its task into the turn to send.

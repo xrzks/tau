@@ -70,7 +70,7 @@ func TestCutIndex(t *testing.T) {
 func TestCompactRewritesTheTranscript(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "they read config.go"}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.cfg.KeepMessages = 2
+	a.keepMessages = 2
 	a.messages = history()
 	a.promptTokens = 90_000
 
@@ -123,12 +123,16 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 	if compacted != 1 {
 		t.Fatalf("EventCompacted x%d, want exactly one", compacted)
 	}
+	last := (*events)[len(*events)-1]
+	if last.Kind != EventDone || last.Err != nil {
+		t.Fatalf("last event = %+v, want done without an error", last)
+	}
 }
 
 func TestCompactKeepsTheTranscriptOnFailure(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.cfg.KeepMessages = 2
+	a.keepMessages = 2
 	a.messages = history()
 	before := append([]core.Message(nil), a.messages...)
 
@@ -160,15 +164,33 @@ func TestCompactReportsNothingToCompact(t *testing.T) {
 
 	var reported bool
 	for _, e := range *events {
-		if e.Kind == EventError && errors.Is(e.Err, ErrNothingToCompact) {
+		if e.Kind == EventDone && errors.Is(e.Err, ErrNothingToCompact) {
 			reported = true
 		}
 	}
 	if !reported {
-		t.Fatal("no error event, want the command to hear why nothing happened")
+		t.Fatal("no done event, want the command to hear why nothing happened")
 	}
 	if got := ErrorText(err); got != "nothing to compact yet" {
 		t.Fatalf("ErrorText = %q", got)
+	}
+}
+
+// A compaction ends with the same Done event a run does, so a front end has one
+// completion path.
+func TestCompactEndsWithDone(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
+	a, events := newTestAgent(t, p, nil, 5)
+	a.keepMessages = 2
+	a.messages = history()
+
+	if _, err := a.Compact(context.Background()); err == nil {
+		t.Fatal("Compact succeeded, want the provider error")
+	}
+
+	last := (*events)[len(*events)-1]
+	if last.Kind != EventDone || last.Err == nil {
+		t.Fatalf("last event = %+v, want done with the error", last)
 	}
 }
 
@@ -181,7 +203,7 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40, Out: 2}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.cfg.KeepMessages = 2
+	a.keepMessages = 2
 	a.messages = history()
 
 	if err := a.Run(context.Background(), "go on"); err != nil {
@@ -223,7 +245,7 @@ func TestRunStopsAfterOneRetry(t *testing.T) {
 		{streamErr: core.ErrContext},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.cfg.KeepMessages = 2
+	a.keepMessages = 2
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
@@ -247,7 +269,7 @@ func TestRunDoesNotCompactWithOpenCalls(t *testing.T) {
 		recvErr: core.ErrContext,
 	}}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
-	a.cfg.KeepMessages = 2
+	a.keepMessages = 2
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
@@ -266,8 +288,8 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.cfg.KeepMessages = 2
-	a.cfg.CompactAt = 100
+	a.keepMessages = 2
+	a.compactAtTokens = 100
 	a.messages = history()
 	a.promptTokens = 150
 
@@ -302,7 +324,7 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 func TestRunLeavesASmallContextAlone(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.cfg.CompactAt = 100
+	a.compactAtTokens = 100
 	a.messages = history()
 	a.promptTokens = 40
 

@@ -96,20 +96,20 @@ func TestAskPropagatesADismissal(t *testing.T) {
 
 func TestAskIsUnboundedAndSummarised(t *testing.T) {
 	tools := Default(Config{Ask: func(context.Context, []Question) (string, error) { return "- a: b", nil }})
-	if !tools.Unbounded("ask") {
+	if !tools.Meta("ask", nil).Unbounded {
 		t.Error("ask is timed out like a shell command")
 	}
-	if tools.Unbounded("bash") {
+	if tools.Meta("bash", nil).Unbounded {
 		t.Error("bash is not bounded")
 	}
 
-	summary := Summary("ask", json.RawMessage(`{"questions":[
+	summary := tools.Meta("ask", json.RawMessage(`{"questions":[
 		{"question":"Which scope should this cover?","type":"single","options":["a","b"]},
-		{"question":"Proceed?","type":"confirm"}]}`))
+		{"question":"Proceed?","type":"confirm"}]}`)).Summary
 	if want := "Which scope should this cover? (+1 more)"; summary != want {
 		t.Errorf("summary = %q, want %q", summary, want)
 	}
-	if got := Summary("ask", json.RawMessage(`{"questions":[{"question":"Line\nbreak?","type":"text"}]}`)); strings.Contains(got, "\n") {
+	if got := tools.Meta("ask", json.RawMessage(`{"questions":[{"question":"Line\nbreak?","type":"text"}]}`)).Summary; strings.Contains(got, "\n") {
 		t.Errorf("summary is not one line: %q", got)
 	}
 }

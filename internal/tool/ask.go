@@ -47,11 +47,22 @@ type Ask struct{ ask Asker }
 // Name implements Tool.
 func (Ask) Name() string { return "ask" }
 
-// Offered implements gated.
-func (a Ask) Offered() bool { return a.ask != nil }
+// Meta implements Tool: the agent does not time this call out, and the form is
+// labelled with its first question.
+func (a Ask) Meta(args json.RawMessage) Meta {
+	meta := Meta{Offered: a.ask != nil, Unbounded: true}
+	form, err := decode[askArgs]("ask", args)
+	if err != nil || len(form.Questions) == 0 {
+		return meta
+	}
 
-// Unbounded implements unbounded: the agent does not time this call out.
-func (Ask) Unbounded() bool { return true }
+	meta.Summary = oneLine(form.Questions[0].Question)
+	if rest := len(form.Questions) - 1; rest > 0 {
+		meta.Summary += fmt.Sprintf(" (+%d more)", rest)
+	}
+
+	return meta
+}
 
 // Schema implements Tool.
 func (Ask) Schema() core.Schema {

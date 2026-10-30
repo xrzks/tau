@@ -30,44 +30,41 @@ type Config struct {
 	// Skills are the user-level skills listed in the system prompt, so the
 	// model can read one when a task matches it.
 	Skills []Skill
-	// Mode is the session's write posture.
+	// Mode is the session's write posture. New substitutes one without a sandbox
+	// when nil.
 	Mode *tool.Mode
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
 	ReasoningEffort string
-	MaxSteps        int
-	ToolBudget      int
-	ToolTimeout     time.Duration
-	// MaxRetries is how often one request is sent again after a transient provider
-	// failure: a rate limit, a server fault, or a connection that dropped before
-	// producing output.
-	MaxRetries int
-	// RetryWait is the first backoff step; each further attempt doubles it.
-	RetryWait time.Duration
 	// ContextBudget is the model's context window in tokens.
 	ContextBudget int
-	// KeepMessages is how many recent messages a compaction keeps verbatim.
-	KeepMessages int
-	// CompactAt overrides the trigger in tokens.
-	CompactAt int
-	Events    Events
-	Log       *log.Logger
+	Events        Events
+	Log           *log.Logger
 	// Session, when set, receives every message appended to the transcript.
 	Session *Session
 }
 
-// Defaults for the numeric knobs.
+// Defaults for the run's limits.
 const (
-	DefaultMaxSteps    = 200
-	DefaultToolBudget  = 65536
-	DefaultToolTimeout = 120 * time.Second
-	DefaultMaxRetries  = 3
-	DefaultRetryWait   = 500 * time.Millisecond
+	defaultMaxSteps    = 200
+	defaultToolBudget  = 65536
+	defaultToolTimeout = 120 * time.Second
+	defaultMaxRetries  = 3
+	defaultRetryWait   = 500 * time.Millisecond
 )
 
 // Agent is the loop.
 type Agent struct {
 	cfg Config
+
+	maxSteps     int
+	toolBudget   int
+	toolTimeout  time.Duration
+	maxRetries   int
+	retryWait    time.Duration
+	keepMessages int
+	// compactAtTokens overrides the compaction trigger in tokens when positive.
+	compactAtTokens int
 
 	messages []core.Message
 	idSeq    int
@@ -87,31 +84,22 @@ func New(cfg Config) *Agent {
 	if cfg.System == "" {
 		cfg.System = systemMD
 	}
-	if cfg.MaxSteps <= 0 {
-		cfg.MaxSteps = DefaultMaxSteps
-	}
-	if cfg.ToolBudget <= 0 {
-		cfg.ToolBudget = DefaultToolBudget
-	}
-	if cfg.ToolTimeout <= 0 {
-		cfg.ToolTimeout = DefaultToolTimeout
-	}
-	if cfg.MaxRetries <= 0 {
-		cfg.MaxRetries = DefaultMaxRetries
-	}
-	if cfg.RetryWait <= 0 {
-		cfg.RetryWait = DefaultRetryWait
+	if cfg.Mode == nil {
+		cfg.Mode = tool.NewMode(false)
 	}
 	if cfg.ContextBudget <= 0 {
 		cfg.ContextBudget = DefaultContextBudget
 	}
-	if cfg.KeepMessages <= 0 {
-		cfg.KeepMessages = DefaultKeepMessages
-	}
 
 	return &Agent{
-		cfg: cfg,
-		ids: make(map[string]bool),
+		cfg:          cfg,
+		maxSteps:     defaultMaxSteps,
+		toolBudget:   defaultToolBudget,
+		toolTimeout:  defaultToolTimeout,
+		maxRetries:   defaultMaxRetries,
+		retryWait:    defaultRetryWait,
+		keepMessages: defaultKeepMessages,
+		ids:          make(map[string]bool),
 	}
 }
 
@@ -140,6 +128,14 @@ func (a *Agent) noteMode(readOnly bool) {
 
 // Run executes one user turn to completion.
 func (a *Agent) Run(ctx context.Context, input string) error {
+	err := a.run(ctx, input)
+	a.emit(Event{Kind: EventDone, Err: err})
+
+	return err
+}
+
+// run is Run without the terminal event.
+func (a *Agent) run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
 	readOnly := a.cfg.Mode.ReadOnly()
 	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, readOnly)
@@ -152,11 +148,8 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 
 	compactions := 0
 	for steps := 0; ; {
-		if steps >= a.cfg.MaxSteps {
-			err := fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.cfg.MaxSteps)
-			a.emit(Event{Kind: EventError, Err: err})
-
-			return err
+		if steps >= a.maxSteps {
+			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.maxSteps)
 		}
 		steps++
 
@@ -176,11 +169,9 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 				a.closeCalls(calls, "provider error: "+err.Error())
 			}
 			if errors.Is(err, core.ErrContext) {
-				cerr := fmt.Errorf("%w (%d messages in history)", err, len(a.messages))
-				a.emit(Event{Kind: EventError, Err: cerr})
-				return cerr
+				return fmt.Errorf("%w (%d messages in history)", err, len(a.messages))
 			}
-			a.emit(Event{Kind: EventError, Err: err})
+
 			return err
 		}
 
@@ -257,8 +248,8 @@ func (a *Agent) compactIfFull(ctx context.Context) {
 
 // compactAt is the prompt size in tokens that triggers a compaction.
 func (a *Agent) compactAt() int {
-	if a.cfg.CompactAt > 0 {
-		return a.cfg.CompactAt
+	if a.compactAtTokens > 0 {
+		return a.compactAtTokens
 	}
 
 	return a.cfg.ContextBudget * compactNumerator / compactDenominator
@@ -293,12 +284,12 @@ func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string
 		after, ok := transient(err)
 		// A retried step must not repeat text the user already saw, and a call set must
 		// never be cut in half.
-		if !ok || attempt >= a.cfg.MaxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
+		if !ok || attempt >= a.maxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
 			return text, calls, usage, err
 		}
 
-		wait := retryWait(a.cfg.RetryWait, attempt, after)
-		a.emit(Event{Kind: EventRetry, Text: retryText(err, wait, attempt, a.cfg.MaxRetries)})
+		wait := retryWait(a.retryWait, attempt, after)
+		a.emit(Event{Kind: EventRetry, Text: retryText(err, wait, attempt, a.maxRetries)})
 		if err := sleepWait(ctx, wait); err != nil {
 			return text, calls, usage, err
 		}
@@ -340,6 +331,9 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 				a.emit(Event{Kind: EventUsage, Usage: chunk.Usage})
 			}
 		}
+		if chunk.Notice != "" && report {
+			a.emit(Event{Kind: EventNotice, Text: chunk.Notice})
+		}
 	}
 }
 
@@ -351,10 +345,9 @@ func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 			return ctx.Err()
 		}
 
-		c := call
-		a.emit(Event{Kind: EventCallStart, Call: &c})
-		content, isErr := a.execCall(ctx, call)
-		a.emit(Event{Kind: EventCallEnd, Call: &c, Text: content, IsError: isErr})
+		meta := a.startCall(call)
+		content, isErr := a.execCall(ctx, call, meta)
+		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: content, IsError: isErr})
 		a.appendResult(call, content, isErr)
 
 		if ctx.Err() != nil {
@@ -366,19 +359,30 @@ func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 	return nil
 }
 
+// startCall announces a call and returns what the tool says about running it.
+func (a *Agent) startCall(call core.CallPart) tool.Meta {
+	meta := a.cfg.Tools.Meta(call.Name, call.Args)
+	a.emit(Event{Kind: EventCallStart, Call: &call, Summary: meta.Summary})
+
+	return meta
+}
+
 // execCall runs one tool with its effective timeout, applies the output
 // budget and returns the result text.
-func (a *Agent) execCall(ctx context.Context, call core.CallPart) (string, bool) {
+func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (string, bool) {
 	if a.cfg.Log != nil {
 		a.cfg.Log.Printf("tool %s args=%s", call.Name, call.Args)
 	}
 
-	timeout := a.cfg.Tools.Timeout(call.Name, call.Args, a.cfg.ToolTimeout)
+	timeout := a.toolTimeout
+	if meta.Timeout > 0 {
+		timeout = meta.Timeout
+	}
 	var (
 		callCtx context.Context
 		cancel  context.CancelFunc
 	)
-	if a.cfg.Tools.Unbounded(call.Name) {
+	if meta.Unbounded {
 		// A call that waits on the user ends when the run is cancelled, not
 		// when a clock runs out.
 		callCtx, cancel = context.WithCancel(ctx)
@@ -404,7 +408,7 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart) (string, bool)
 		content = withNote(content, err.Error())
 	}
 
-	out, _ := tool.Truncate(content, a.cfg.ToolBudget, isErr)
+	out, _ := tool.Truncate(content, a.toolBudget, isErr)
 
 	return out, isErr
 }
@@ -422,9 +426,8 @@ func withNote(content, note string) string {
 // closeCalls appends synthetic error results for every call in calls.
 func (a *Agent) closeCalls(calls []core.CallPart, reason string) {
 	for _, call := range calls {
-		c := call
-		a.emit(Event{Kind: EventCallStart, Call: &c})
-		a.emit(Event{Kind: EventCallEnd, Call: &c, Text: reason, IsError: true})
+		a.startCall(call)
+		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: reason, IsError: true})
 		a.appendResult(call, reason, true)
 	}
 }

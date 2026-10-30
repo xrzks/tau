@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -41,7 +43,7 @@ func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, f
 			}
 		case agent.EventCallStart:
 			if e.Call != nil {
-				fmt.Fprintf(stderr, "[tool] %s %s\n", e.Call.Name, tool.Summary(e.Call.Name, e.Call.Args))
+				fmt.Fprintf(stderr, "[tool] %s %s\n", e.Call.Name, e.Summary)
 			}
 		case agent.EventCallEnd:
 			name := ""
@@ -72,14 +74,17 @@ func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, f
 			if !e.IsError && logger != nil {
 				logger.Printf("[tool] done (%d bytes)", len(e.Text))
 			}
+		case agent.EventNotice:
+			fmt.Fprintf(stderr, "[notice] %s\n", e.Text)
 		case agent.EventCompacted:
 			if e.Compaction != nil {
 				fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
 			}
 		case agent.EventRetry:
 			fmt.Fprintf(stderr, "[retry] %s\n", e.Text)
-		case agent.EventError:
-			if e.Err != nil {
+		case agent.EventDone:
+			// An interrupt is the user's own doing, so it gets no diagnostic.
+			if e.Err != nil && !errors.Is(e.Err, context.Canceled) {
 				fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))
 			}
 		}

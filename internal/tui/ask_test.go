@@ -124,8 +124,8 @@ func TestAskFormFitsTheInputArea(t *testing.T) {
 		}
 	}
 
-	if m.askProgress() != "Question 1 of 4" {
-		t.Errorf("progress = %q, want %q", m.askProgress(), "Question 1 of 4")
+	if m.ask.progress() != "Question 1 of 4" {
+		t.Errorf("progress = %q, want %q", m.ask.progress(), "Question 1 of 4")
 	}
 
 	rows, _ := m.layout()
@@ -156,13 +156,13 @@ func TestAskAnswers(t *testing.T) {
 	}
 
 	m, _ := askModel(t, 60, questions...)
-	m.ask.single[0] = "tui"
-	m.ask.multi[1] = []string{"read", tool.AskOtherKey}
-	m.ask.other[1] = "  fetch  "
-	m.ask.text[2] = "keep the 120s timeout\nand the budget"
-	m.ask.confirm[3] = true
-	m.ask.single[4] = tool.AskOtherKey
-	m.ask.other[4] = "somewhere else"
+	m.ask.answers.single[0] = "tui"
+	m.ask.answers.multi[1] = []string{"read", tool.AskOtherKey}
+	m.ask.answers.other[1] = "  fetch  "
+	m.ask.answers.text[2] = "keep the 120s timeout\nand the budget"
+	m.ask.answers.confirm[3] = true
+	m.ask.answers.single[4] = tool.AskOtherKey
+	m.ask.answers.other[4] = "somewhere else"
 
 	want := strings.Join([]string{
 		"- scope: tui",
@@ -172,7 +172,7 @@ func TestAskAnswers(t *testing.T) {
 		"- proceed: yes",
 		"- other: somewhere else",
 	}, "\n")
-	if got := m.answerText(); got != want {
+	if got := m.ask.answerText(); got != want {
 		t.Errorf("answerText() =\n%s\nwant\n%s", got, want)
 	}
 }
@@ -193,7 +193,7 @@ func TestAskConfirmSubmitsOnEnter(t *testing.T) {
 		t.Fatal("no answer was sent")
 	}
 
-	if m.askForm != nil {
+	if m.ask.open {
 		t.Error("form still open after submitting")
 	}
 }
@@ -207,13 +207,13 @@ func TestAskShiftTabGoesBack(t *testing.T) {
 	settle(t, m, nil)
 	settle(t, m, typeKey("tab"))
 
-	if got := m.askProgress(); got != "Question 2 of 2" {
+	if got := m.ask.progress(); got != "Question 2 of 2" {
 		t.Fatalf("progress after tab = %q, want the second question", got)
 	}
 
 	settle(t, m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 
-	if got := m.askProgress(); got != "Question 1 of 2" {
+	if got := m.ask.progress(); got != "Question 1 of 2" {
 		t.Errorf("progress after shift+tab = %q, want the first question", got)
 	}
 }

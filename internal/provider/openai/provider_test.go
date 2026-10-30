@@ -115,6 +115,31 @@ func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, 
 	}
 }
 
+// collectNotices also returns the harness-facing notices a stream emits.
+func collectNotices(t *testing.T, stream core.Stream) (string, []*core.CallPart, []string, error) {
+	t.Helper()
+	defer stream.Close()
+
+	var (
+		text    strings.Builder
+		calls   []*core.CallPart
+		notices []string
+	)
+	for {
+		chunk, err := stream.Recv()
+		if err != nil {
+			return text.String(), calls, notices, err
+		}
+		text.WriteString(chunk.Text)
+		if chunk.Call != nil {
+			calls = append(calls, chunk.Call)
+		}
+		if chunk.Notice != "" {
+			notices = append(notices, chunk.Notice)
+		}
+	}
+}
+
 func start(t *testing.T, c *Client) core.Stream {
 	t.Helper()
 	stream, err := c.Stream(context.Background(), core.Request{
@@ -183,8 +208,57 @@ func TestSSEInterleavedParallelCalls(t *testing.T) {
 	}
 }
 
+func TestSSELengthIsTruncatedSuccessWithCalls(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		t.Run(fmt.Sprintf("done=%t", done), func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeSSE(t, w, textFrame(t, "partial"))
+				writeSSE(t, w, callFrame(t, 0, "c0", "read", `{"path":"x"}`))
+				writeSSE(t, w, finishFrame(t, "length"))
+				if done {
+					writeSSE(t, w, "[DONE]")
+				}
+			})
+			text, calls, notices, err := collectNotices(t, start(t, c))
+			if err != io.EOF {
+				t.Fatalf("error = %v, want io.EOF", err)
+			}
+			if text != "partial" || len(calls) != 1 || string(calls[0].Args) != `{"path":"x"}` {
+				t.Fatalf("text = %q, calls = %+v; want partial text and the complete call", text, calls)
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0], "truncated") {
+				t.Fatalf("notices = %q, want one truncation notice", notices)
+			}
+		})
+	}
+}
+
+func TestSSEInsufficientSystemResourceIsTransient(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeSSE(t, w, finishFrame(t, "insufficient_system_resource"))
+		writeSSE(t, w, "[DONE]")
+	})
+	_, _, _, err := collectResult(t, start(t, c))
+	var transient *core.TransientError
+	if !errors.As(err, &transient) || !strings.Contains(err.Error(), "insufficient system resource") {
+		t.Fatalf("error = %v, want a transient insufficient system resource error", err)
+	}
+}
+
+func TestSSEContentFilterIsTerminal(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeSSE(t, w, finishFrame(t, "content_filter"))
+		writeSSE(t, w, "[DONE]")
+	})
+	_, _, _, err := collectResult(t, start(t, c))
+	var transient *core.TransientError
+	if err == nil || errors.As(err, &transient) || !strings.Contains(err.Error(), "content filter") {
+		t.Fatalf("error = %v, want a terminal content filter error", err)
+	}
+}
+
 func TestSSEUnsuccessfulFinishReasons(t *testing.T) {
-	for _, reason := range []string{"length", "content_filter", "unknown"} {
+	for _, reason := range []string{"content_filter", "insufficient_system_resource", "unknown"} {
 		for _, args := range []string{`{"path":`, `{"path":"x"}`} {
 			for _, done := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/args=%s/done=%t", reason, args, done), func(t *testing.T) {

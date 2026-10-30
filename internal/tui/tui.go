@@ -13,7 +13,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
@@ -83,16 +82,13 @@ type model struct {
 	// out is the pane ctrl+o opens on a result.
 	out outputPane
 
-	// askForm is the question form the run is blocked on, askGroups are its pages,
-	// and askReply is where the answer goes back.
-	askForm      *huh.Form
-	askGroups    []*huh.Group
-	ask          *askAnswers
-	askQuestions []tool.Question
-	askReply     chan askReply
+	// ask is the form the run is blocked on, shown in place of the prompt.
+	ask askPane
 
 	runPhase  runPhase
 	cancelRun context.CancelFunc
+	// afterCompact is the prompt /compact holds until the summary lands.
+	afterCompact string
 
 	quitting bool
 
@@ -102,11 +98,8 @@ type model struct {
 	lastCtrlC time.Time
 }
 
-// eventMsg carries one loop event; runDoneMsg reports that the run goroutine
-// returned.
+// eventMsg carries one loop event.
 type eventMsg struct{ event agent.Event }
-
-type runDoneMsg struct{ err error }
 
 type spinnerTickMsg struct{}
 
@@ -189,9 +182,8 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.composer.setWidth(max(1, m.width))
-		if m.askForm != nil {
-			m.askForm = m.askForm.WithWidth(m.askWidth())
-			m.fitAsk()
+		if m.ask.open {
+			m.ask.resize(m.askWidth(), m.height)
 		}
 		return nil, false
 
@@ -202,25 +194,14 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		if msg.event.Kind == agent.EventTextDelta {
 			return m.queueText(msg.event.Text), false
 		}
+		if msg.event.Kind == agent.EventDone {
+			return m.finishRun(msg.event.Err), false
+		}
 		m.handleEvent(msg.event)
 		return nil, false
 
 	case textFlushMsg:
 		m.transcript.flushTick()
-		return nil, false
-
-	case runDoneMsg:
-		m.completeRun(msg.err)
-		if m.quitting {
-			return tea.Quit, false
-		}
-		return nil, false
-
-	case compactedMsg:
-		// The run was completed first, so this starts on an idle model.
-		if msg.ok && msg.input != "" && !m.quitting {
-			return m.startRun(msg.input), false
-		}
 		return nil, false
 
 	case filesListedMsg:
@@ -240,7 +221,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 
 	case tea.PasteMsg:
 		// A pasted answer belongs to the question form when one is open.
-		if m.askForm != nil {
+		if m.ask.open {
 			return m.updateAsk(msg), false
 		}
 		if m.busy() {
@@ -253,12 +234,6 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return nil, false
 
 	case tea.KeyPressMsg:
-		// A form owns the input area while it is open: every key but ctrl+c
-		// goes to it, because the form's own next and submit steps arrive as
-		// messages, and a key it never sees leaves it one step short.
-		if m.askForm != nil {
-			return m.askKey(msg), false
-		}
 		if cmd, handled := m.handleKey(msg); handled {
 			return cmd, true
 		}
@@ -282,7 +257,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	// Everything the form dispatches to itself — cursor blinks, its own next
 	// and submit steps — arrives as a message, not a key, and a form that never
 	// sees one stalls.
-	if m.askForm != nil {
+	if m.ask.open {
 		return m.updateAsk(msg), false
 	}
 
@@ -323,7 +298,7 @@ func (m *model) completions() []completion {
 // current, so accepting it always changes something.
 func (m *model) readOnlySuggestion() completion {
 	switch {
-	case m.mode == nil:
+	case !m.mode.Available():
 		return completion{}
 	case m.readOnly():
 		return completion{name: "ro:off", desc: "turn read-only mode off", kind: completionCommand}
@@ -351,6 +326,12 @@ func (m *model) completionLines(width int) []string {
 }
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	// A form owns the input area while it is open: every key but ctrl+c goes to
+	// it, because the form's own next and submit steps arrive as messages, and a
+	// key it never sees leaves it one step short.
+	if m.ask.open {
+		return m.askKey(msg), true
+	}
 	// The result pane owns the keys that scroll and close it, and it sees them
 	// first: esc must close the pane rather than cancel the run behind it.
 	if m.out.open {
@@ -513,16 +494,31 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.cancelRun = cancel
 
 	a := m.agent
-	prog := m.prog
 
 	return tea.Batch(spinnerTick(), func() tea.Msg {
-		err := a.Run(runCtx, input)
-		// Same goroutine as the event sink, so the done message cannot
-		// overtake an event that the run already emitted.
-		prog.Send(runDoneMsg{err: err})
+		// The run's Done event is the completion: it travels through the same
+		// sink as every other event, so it cannot overtake one.
+		_ = a.Run(runCtx, input)
 
 		return nil
 	})
+}
+
+// finishRun completes the run and starts the prompt /compact held, which only
+// runs when the compaction left a transcript worth running it against.
+func (m *model) finishRun(err error) tea.Cmd {
+	next := m.afterCompact
+	m.afterCompact = ""
+
+	m.completeRun(err)
+	if m.quitting {
+		return tea.Quit
+	}
+	if next != "" && (err == nil || errors.Is(err, agent.ErrNothingToCompact)) {
+		return m.startRun(next)
+	}
+
+	return nil
 }
 
 // completeRun runs once the loop has returned; every event is already applied.
@@ -530,7 +526,7 @@ func (m *model) completeRun(err error) {
 	m.transcript.complete()
 	// A cancelled run ends the asker's wait without a submit, so the form is
 	// dropped here rather than by finishAsk.
-	m.clearAsk()
+	m.ask.clear()
 	if m.cancelRun != nil {
 		m.cancelRun()
 		m.cancelRun = nil
@@ -542,7 +538,7 @@ func (m *model) completeRun(err error) {
 		m.composer.focus()
 	}
 
-	if errors.Is(err, context.Canceled) {
+	if err != nil {
 		m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(err)})
 	}
 }
@@ -560,7 +556,7 @@ func (m *model) handleEvent(e agent.Event) {
 			kind: blockToolCall,
 			id:   e.Call.ID,
 			name: e.Call.Name,
-			text: tool.Summary(e.Call.Name, e.Call.Args),
+			text: e.Summary,
 		})
 
 	case agent.EventCallEnd:
@@ -584,6 +580,9 @@ func (m *model) handleEvent(e agent.Event) {
 			m.usage = e.Usage
 		}
 
+	case agent.EventNotice:
+		m.transcript.add(block{kind: blockNotice, text: e.Text})
+
 	case agent.EventCompacted:
 		if e.Compaction != nil {
 			m.transcript.add(block{kind: blockNotice, text: compactionText(*e.Compaction)})
@@ -591,11 +590,6 @@ func (m *model) handleEvent(e agent.Event) {
 
 	case agent.EventRetry:
 		m.transcript.add(block{kind: blockNotice, text: e.Text})
-
-	case agent.EventError:
-		if e.Err != nil {
-			m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(e.Err)})
-		}
 	}
 }
 
@@ -671,10 +665,10 @@ func (m *model) layout() ([]string, int) {
 	rule := styleRule.Render(strings.Repeat("─", max(0, m.width)))
 	topRule := rule
 	switch {
-	case m.askForm != nil:
+	case m.ask.open:
 		// A form open means the run is waiting, not working, so the rule names
 		// the questions instead of carrying the busy indicator.
-		topRule = ruleWithLabel(m.width, m.askLabel())
+		topRule = ruleWithLabel(m.width, m.ask.label())
 	case m.busy():
 		// The indicator lives inside the rule that opens the input area.
 		topRule = ruleWithLabel(m.width, m.indicatorLine())
@@ -703,8 +697,8 @@ func (m *model) layout() ([]string, int) {
 // inputLines is what fills the input area: the prompt, or the question form
 // while the ask tool is waiting on the user.
 func (m *model) inputLines() []string {
-	if m.askForm != nil {
-		return strings.Split(m.askForm.View(), "\n")
+	if m.ask.open {
+		return m.ask.lines()
 	}
 
 	return m.composer.lines()

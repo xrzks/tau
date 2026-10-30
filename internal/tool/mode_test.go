@@ -27,7 +27,7 @@ func fakeBwrap(t *testing.T) string {
 
 func TestBashReadOnlySpawnsSandboxed(t *testing.T) {
 	log := fakeBwrap(t)
-	mode := &Mode{}
+	mode := NewMode(true)
 	tool := Bash{mode: mode}
 
 	mode.SetReadOnly(true)
@@ -64,7 +64,7 @@ func TestBashWritableSpawnsTheShellDirectly(t *testing.T) {
 }
 
 func TestSchemasWithholdWritingToolsInReadOnlyMode(t *testing.T) {
-	mode := &Mode{}
+	mode := NewMode(true)
 	names := func() string {
 		var out []string
 		for _, s := range Default(Config{Mode: mode}).Schemas() {
@@ -85,7 +85,7 @@ func TestSchemasWithholdWritingToolsInReadOnlyMode(t *testing.T) {
 }
 
 func TestWriteAndEditRefuseInReadOnlyMode(t *testing.T) {
-	mode := &Mode{}
+	mode := NewMode(true)
 	mode.SetReadOnly(true)
 
 	path := filepath.Join(t.TempDir(), "file.txt")

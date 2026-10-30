@@ -57,10 +57,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 
 	// Read-only mode is a session property that /ro flips, so one value is shared by
 	// the tool set and the TUI.
-	var mode *tool.Mode
-	if tool.SandboxAvailable() {
-		mode = &tool.Mode{}
-	}
+	mode := tool.NewMode(tool.SandboxAvailable())
 
 	logger, logFile := openLog(cfg.debug)
 	defer func() {

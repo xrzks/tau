@@ -93,7 +93,7 @@ func TestBashTimeoutOverrideClamps(t *testing.T) {
 		{`{"timeout_ms":10000000}`, 10 * time.Minute},
 		{`{}`, 0},
 	} {
-		if got := (Bash{}).Timeout([]byte(tc.in)); got != tc.want {
+		if got := (Bash{}).Meta([]byte(tc.in)).Timeout; got != tc.want {
 			t.Errorf("Timeout(%s) = %s, want %s", tc.in, got, tc.want)
 		}
 	}

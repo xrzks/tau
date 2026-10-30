@@ -5,6 +5,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/xrzks/tau/internal/text"
 )
 
 type blockKind int
@@ -166,7 +167,7 @@ func (b block) rawLines(width int) []line {
 		if !b.failed || b.output == "" {
 			return out
 		}
-		out = append(out, line{{text: clip("    … ctrl+o for the full output", width), style: styleCallHint}})
+		out = append(out, line{{text: text.ClipCells("    … ctrl+o for the full output", width), style: styleCallHint}})
 
 		return out
 	case blockNotice:
@@ -200,19 +201,6 @@ const (
 	callMark   = "· "
 	failedMark = "✗ "
 )
-
-// clip cuts a row to width cells so a result line can never wrap, ending a cut
-// row with an ellipsis.
-func clip(s string, width int) string {
-	if width < 1 || ansi.StringWidth(s) <= width {
-		return s
-	}
-	if width == 1 {
-		return "…"
-	}
-
-	return ansi.Truncate(s, width, "…")
-}
 
 // drawableText makes raw text fit to be measured.
 func drawableText(s string) string {

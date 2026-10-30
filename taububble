@@ -71,24 +71,20 @@ if [ -z "$ARCH" ]; then
 		*) echo "taububble: unsupported architecture $(uname -m), set TAUBUBBLE_GOARCH" >&2; exit 1 ;;
 	esac
 fi
-# Any file counts as a source: the prompt and pricing calendar are embedded.
+# Build every launch: go build is incremental through its cache, so an
+# unchanged tree costs a cache hit rather than a recompile, and embedded files
+# need no timestamp scan. Building beside $BIN and renaming leaves a launch
+# that is already running from it alone.
 if [ -z "${TAUBUBBLE_DRYRUN:-}" ]; then
 	mkdir -p "$BIN_DIR"
-	STALE=""
-	if [ ! -x "$BIN" ]; then
-		STALE=1
-	elif [ -n "$(find "$SRC_DIR" \( -name .git -o -name .taububble \) -prune -o \
-		-type f -newer "$BIN" -print -quit)" ]; then
-		STALE=1
+	TMP_BIN="$BIN.$$"
+	if ! (cd "$SRC_DIR" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
+		go build -trimpath -o "$TMP_BIN" ./cmd/tau) >&2; then
+		rm -f "$TMP_BIN"
+		echo "taububble: cannot build tau, is Go installed and current?" >&2
+		exit 1
 	fi
-	if [ -n "$STALE" ]; then
-		echo "taububble: building $BIN" >&2
-		if ! (cd "$SRC_DIR" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
-			go build -trimpath -o "$BIN" ./cmd/tau) >&2; then
-			echo "taububble: cannot build tau, is Go installed and current?" >&2
-			exit 1
-		fi
-	fi
+	mv -f "$TMP_BIN" "$BIN"
 fi
 
 if [ -z "${TAUBUBBLE_DRYRUN:-}" ]; then

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log"
 	"strings"
 	"testing"
@@ -26,7 +28,7 @@ func TestHeadlessSinkToolOutput(t *testing.T) {
 			call := &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
 
 			sink(agent.Event{Kind: agent.EventTextDelta, Text: "answer"})
-			sink(agent.Event{Kind: agent.EventCallStart, Call: call})
+			sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "file.go"})
 			sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "é"})
 			sink(agent.Event{Kind: agent.EventCallEnd, Text: ""})
 			sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom", IsError: true})
@@ -121,6 +123,39 @@ func TestHeadlessSinkRetry(t *testing.T) {
 
 	if got := stderr.String(); got != "[retry] provider: 429: slow down: retrying in 2s (attempt 1 of 3)\n" {
 		t.Fatalf("stderr = %q", got)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want only the answer", stdout.String())
+	}
+}
+
+// A notice is a harness remark, so headless reports it on stderr and leaves
+// stdout to the answer.
+func TestHeadlessSinkNotice(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, _ := headlessSink(&stdout, &stderr, nil)
+
+	sink(agent.Event{Kind: agent.EventNotice, Text: "provider: response truncated (finish_reason: length)"})
+
+	if got := stderr.String(); got != "[notice] provider: response truncated (finish_reason: length)\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want only the answer", stdout.String())
+	}
+}
+
+// The terminal error arrives as the run's Done event; an interrupt is the
+// user's own doing and stays silent.
+func TestHeadlessSinkDone(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, _ := headlessSink(&stdout, &stderr, nil)
+
+	sink(agent.Event{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")})
+	sink(agent.Event{Kind: agent.EventDone, Err: context.Canceled})
+
+	if got, want := stderr.String(), "tau: provider: 401: bad key\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want only the answer", stdout.String())

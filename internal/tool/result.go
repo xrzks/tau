@@ -13,9 +13,6 @@ type Result struct {
 	Meta    string
 	Lines   []string
 	Preview []string
-	// More is how many rows the preview left out, and zero for a tool that
-	// shows no preview at all: its status already says everything worth a row.
-	More int
 }
 
 // Tail returns the last n rows, for a front end that has no key to reveal the
@@ -78,7 +75,6 @@ func Summarise(name, text string, isErr bool) Result {
 		}
 	default:
 		res.Preview = previewLines(lines, isErr)
-		res.More = len(lines) - len(res.Preview)
 	}
 
 	// A failure with no output of its own still has to say something: a bare

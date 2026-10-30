@@ -46,7 +46,7 @@ func TestRunPhaseLifecycle(t *testing.T) {
 		})
 	}
 
-	m.Update(runDoneMsg{})
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone}})
 	if m.runPhase != runIdle || m.busy() || m.cancelRun != nil {
 		t.Fatal("completion did not return to idle and release cancellation")
 	}
@@ -71,7 +71,7 @@ func TestInterruptKeepsRunPhaseUntilCompletion(t *testing.T) {
 		if ctx.Err() != context.Canceled || m.runPhase != phase || !m.busy() {
 			t.Fatalf("interrupt: canceled=%v phase=%v busy=%v", ctx.Err(), m.runPhase, m.busy())
 		}
-		m.Update(runDoneMsg{err: context.Canceled})
+		m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: context.Canceled}})
 		if m.runPhase != runIdle || m.busy() || m.cancelRun != nil {
 			t.Fatal("canceled run did not finish idle")
 		}

@@ -23,7 +23,7 @@ func resultModel(t *testing.T) *model {
 }
 
 func callStart(name, id, command string) agent.Event {
-	return agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{
+	return agent.Event{Kind: agent.EventCallStart, Summary: command, Call: &core.CallPart{
 		ID: id, Name: name, Args: []byte(`{"command":"` + command + `"}`),
 	}}
 }
@@ -83,7 +83,7 @@ func TestSuccessShowsOnlyTheCall(t *testing.T) {
 // nothing either.
 func TestReadShowsOnlyTheCall(t *testing.T) {
 	m := resultModel(t)
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{
+	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Summary: "a.go", Call: &core.CallPart{
 		Name: "read", ID: "1", Args: []byte(`{"path":"a.go"}`),
 	}})
 	m.handleEvent(callEnd("read", "1", "package main\n", false))

@@ -15,11 +15,13 @@ type Write struct {
 	mode *Mode
 }
 
-// Offered implements gated: read-only mode withholds the writing tools.
-func (w Write) Offered() bool { return !w.mode.ReadOnly() }
-
 // Name implements Tool.
 func (Write) Name() string { return "write" }
+
+// Meta implements Tool: read-only mode withholds the writing tools.
+func (w Write) Meta(args json.RawMessage) Meta {
+	return Meta{Offered: !w.mode.ReadOnly(), Summary: pathSummary(args)}
+}
 
 // Schema implements Tool.
 func (r Write) Schema() core.Schema {
@@ -44,7 +46,7 @@ type writeArgs struct {
 
 // Run implements Tool.
 func (w Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
-	if !w.Offered() {
+	if !w.Meta(nil).Offered {
 		return "", fmt.Errorf("write: the session is read-only")
 	}
 	a, err := decode[writeArgs]("write", args)

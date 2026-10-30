@@ -48,6 +48,13 @@ type Search struct{ cfg Config }
 // Name implements Tool.
 func (Search) Name() string { return "search" }
 
+// Meta implements Tool.
+func (Search) Meta(args json.RawMessage) Meta {
+	a, _ := decode[searchArgs]("search", args)
+
+	return Meta{Offered: true, Summary: oneLine(a.Query)}
+}
+
 // Schema implements Tool.
 func (s Search) Schema() core.Schema {
 	return core.Schema{
@@ -147,6 +154,13 @@ type Fetch struct{ cfg Config }
 
 // Name implements Tool.
 func (Fetch) Name() string { return "fetch" }
+
+// Meta implements Tool.
+func (Fetch) Meta(args json.RawMessage) Meta {
+	a, _ := decode[fetchArgs]("fetch", args)
+
+	return Meta{Offered: true, Summary: oneLine(a.URL)}
+}
 
 // Schema implements Tool.
 func (f Fetch) Schema() core.Schema {

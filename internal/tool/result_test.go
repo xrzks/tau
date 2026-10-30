@@ -44,9 +44,6 @@ func TestSummariseReadFailureShowsTheReason(t *testing.T) {
 	if got, want := res.Meta, "1 line"; got != want {
 		t.Fatalf("meta = %q, want %q", got, want)
 	}
-	if res.More != 0 {
-		t.Fatalf("more = %d, want 0", res.More)
-	}
 }
 
 // A failure is the case the reader cannot predict, so its output is shown

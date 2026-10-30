@@ -42,6 +42,92 @@ func asker(prog *tea.Program) tool.Asker {
 // askVisibleOptions is how many options a long list shows before it scrolls.
 const askVisibleOptions = 8
 
+// askPane shows the ask tool's question form in place of the prompt.
+type askPane struct {
+	open      bool
+	form      *huh.Form
+	answers   *askAnswers
+	questions []tool.Question
+	reply     chan askReply
+}
+
+// start builds the form at the size it draws in and holds the reply channel it
+// will answer on.
+func (p *askPane) start(msg askMsg, width, height int) *huh.Form {
+	p.open = true
+	p.questions = msg.questions
+	p.reply = msg.reply
+	p.answers = newAskAnswers(msg.questions, width)
+
+	groups := make([]*huh.Group, 0, 2*len(msg.questions))
+	for i, q := range msg.questions {
+		field := p.answers.field(i, q)
+		groups = append(groups, huh.NewGroup(field))
+		if q.AllowOther {
+			groups = append(groups, p.answers.otherGroup(i, q))
+		}
+		if q.Type == "single" || q.Type == "multi" {
+			p.answers.lists[i] = field
+		}
+	}
+
+	p.form = huh.NewForm(groups...).
+		WithTheme(askTheme).
+		WithShowHelp(false).
+		WithKeyMap(askKeyMap()).
+		WithWidth(width)
+	p.resize(width, height)
+
+	return p.form
+}
+
+// resize lays the form out for the terminal it draws in.
+func (p *askPane) resize(width, height int) {
+	p.form = p.form.WithWidth(width)
+	p.answers.fit(width)
+	p.form.Update(tea.WindowSizeMsg{Width: width, Height: height})
+}
+
+// update feeds one message to the form and reports the outcome once huh says the
+// form is done.
+func (p *askPane) update(msg tea.Msg, width, height int) (tea.Cmd, *askReply) {
+	form, cmd := p.form.Update(msg)
+	if f, ok := form.(*huh.Form); ok {
+		p.form = f
+	}
+	// The page may have changed, and a filtered list has a different height.
+	p.resize(width, height)
+
+	switch p.form.State {
+	case huh.StateCompleted:
+		return cmd, &askReply{text: p.answerText()}
+	case huh.StateAborted:
+		return cmd, &askReply{err: tool.ErrDismissed}
+	}
+
+	return cmd, nil
+}
+
+// finish answers the waiting run and drops the form.
+func (p *askPane) finish(reply askReply) {
+	if p.reply != nil {
+		p.reply <- reply
+	}
+	p.clear()
+}
+
+// clear drops the form and everything bound to it.
+func (p *askPane) clear() {
+	p.open = false
+	p.form = nil
+	p.answers = nil
+	p.questions = nil
+	p.reply = nil
+}
+
+// lines is the form as it will be drawn, which is what layout spends rows on.
+func (p *askPane) lines() []string { return strings.Split(p.form.View(), "\n") }
+
 // askAnswers binds the form's fields.
 type askAnswers struct {
 	single    []string
@@ -73,47 +159,8 @@ func (m *model) startAsk(msg askMsg) tea.Cmd {
 	m.flushText()
 	m.composer.blur()
 	m.runPhase = runAsking
-	m.askQuestions = msg.questions
-	m.askReply = msg.reply
 
-	return m.buildAsk().Init()
-}
-
-// buildAsk maps the questions onto one huh form: a page per question, plus the
-// free-text page behind an Other… choice.
-func (m *model) buildAsk() *huh.Form {
-	n := len(m.askQuestions)
-	a := newAskAnswers(m.askQuestions, m.askWidth())
-	m.ask = a
-
-	groups := make([]*huh.Group, 0, 2*n)
-	for i, q := range m.askQuestions {
-		field := a.field(i, q)
-		groups = append(groups, huh.NewGroup(field))
-		if q.AllowOther {
-			groups = append(groups, a.otherGroup(i, q))
-		}
-		if q.Type == "single" || q.Type == "multi" {
-			a.lists[i] = field
-		}
-	}
-	m.askGroups = groups
-
-	form := huh.NewForm(groups...).
-		WithTheme(askTheme).
-		WithShowHelp(false).
-		WithKeyMap(askKeyMap()).
-		WithWidth(m.askWidth())
-	m.askForm = form
-	m.fitAsk()
-
-	return form
-}
-
-// fitAsk sizes the form to the terminal.
-func (m *model) fitAsk() {
-	m.ask.fit(m.askWidth())
-	m.askForm.Update(tea.WindowSizeMsg{Width: m.askWidth(), Height: m.height})
+	return m.ask.start(msg, m.askWidth(), m.height).Init()
 }
 
 // fit sets each list's height for the width it now draws in.
@@ -266,7 +313,7 @@ func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+c":
 		return m.ctrlCKey()
 	case "esc":
-		m.finishAsk("", tool.ErrDismissed)
+		m.finishAsk(askReply{err: tool.ErrDismissed})
 		return nil
 	}
 
@@ -276,19 +323,9 @@ func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 // updateAsk feeds one message to the form and finishes it when huh reports an
 // outcome.
 func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
-	form, cmd := m.askForm.Update(msg)
-	if f, ok := form.(*huh.Form); ok {
-		m.askForm = f
-	}
-
-	// The page may have changed, and a filtered list has a different height.
-	m.fitAsk()
-
-	switch m.askForm.State {
-	case huh.StateCompleted:
-		m.finishAsk(m.answerText(), nil)
-	case huh.StateAborted:
-		m.finishAsk("", tool.ErrDismissed)
+	cmd, reply := m.ask.update(msg, m.askWidth(), m.height)
+	if reply != nil {
+		m.finishAsk(*reply)
 	}
 
 	return cmd
@@ -296,11 +333,8 @@ func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
 
 // finishAsk hands the outcome back to the run goroutine and gives the input area
 // back.
-func (m *model) finishAsk(text string, err error) {
-	if m.askReply != nil {
-		m.askReply <- askReply{text: text, err: err}
-	}
-	m.clearAsk()
+func (m *model) finishAsk(reply askReply) {
+	m.ask.finish(reply)
 	if m.quitting {
 		m.composer.blur()
 	} else {
@@ -308,21 +342,12 @@ func (m *model) finishAsk(text string, err error) {
 	}
 }
 
-// clearAsk drops the form.
-func (m *model) clearAsk() {
-	m.askForm = nil
-	m.askGroups = nil
-	m.ask = nil
-	m.askReply = nil
-	m.askQuestions = nil
-}
-
 // answerText is the block the model reads: one line per question, nothing to
 // parse.
-func (m *model) answerText() string {
+func (p *askPane) answerText() string {
 	var b strings.Builder
-	for i, q := range m.askQuestions {
-		answer := m.ask.answer(i, q)
+	for i, q := range p.questions {
+		answer := p.answers.answer(i, q)
 		if answer == "" {
 			continue
 		}
@@ -382,31 +407,31 @@ func otherText(s string) string {
 	return s
 }
 
-// askProgress names the page being answered, which is what a multi-page form
+// progress names the page being answered, which is what a multi-page form
 // otherwise leaves the reader guessing at.
-func (m *model) askProgress() string {
-	if m.askForm == nil {
+func (p *askPane) progress() string {
+	if p.form == nil {
 		return ""
 	}
-	field := m.askForm.GetFocusedField()
+	field := p.form.GetFocusedField()
 	if field == nil {
 		return ""
 	}
 	key := strings.TrimSuffix(field.GetKey(), ".other")
-	for i, q := range m.askQuestions {
+	for i, q := range p.questions {
 		if q.ID == key {
-			return fmt.Sprintf("Question %d of %d", i+1, len(m.askQuestions))
+			return fmt.Sprintf("Question %d of %d", i+1, len(p.questions))
 		}
 	}
 
 	return ""
 }
 
-// askLabel is the rule label that opens the form.
-func (m *model) askLabel() string {
+// label is the rule label that opens the form.
+func (p *askPane) label() string {
 	label := styleAskLabel.Render("Questions")
-	if p := m.askProgress(); p != "" {
-		label += styleIndicator.Render(" · " + p)
+	if progress := p.progress(); progress != "" {
+		label += styleIndicator.Render(" · " + progress)
 	}
 
 	return label

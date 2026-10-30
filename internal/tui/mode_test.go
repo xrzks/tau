@@ -13,7 +13,7 @@ func ctrlR() tea.Key { return tea.Key{Code: 'r', Mod: tea.ModCtrl} }
 func TestCtrlRTogglesReadOnly(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 
 	if !press(m, ctrlR()) {
 		t.Fatal("ctrl+r was not handled")
@@ -36,7 +36,7 @@ func TestCtrlRTogglesReadOnly(t *testing.T) {
 func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m.mode = &tool.Mode{}
+	m.mode = tool.NewMode(true)
 	m.runPhase = runStreaming
 
 	if !press(m, ctrlR()) {

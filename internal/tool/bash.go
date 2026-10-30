@@ -144,15 +144,24 @@ type bashArgs struct {
 	TimeoutMS int    `json:"timeout_ms"`
 }
 
-// Timeout returns the call's timeout_ms override, clamped, or 0 for the
-// default.
-func (Bash) Timeout(args json.RawMessage) time.Duration {
+// Meta implements Tool: bash accepts a per-call timeout override.
+func (Bash) Meta(args json.RawMessage) Meta {
 	a, err := decode[bashArgs]("bash", args)
-	if err != nil || a.TimeoutMS <= 0 {
+	if err != nil {
+		return Meta{Offered: true}
+	}
+
+	return Meta{Offered: true, Summary: oneLine(a.Command), Timeout: timeoutOverride(a.TimeoutMS)}
+}
+
+// timeoutOverride turns the call's timeout_ms into a duration, clamped, or 0 for
+// the default.
+func timeoutOverride(ms int) time.Duration {
+	if ms <= 0 {
 		return 0
 	}
 
-	d := time.Duration(a.TimeoutMS) * time.Millisecond
+	d := time.Duration(ms) * time.Millisecond
 	if d < time.Second {
 		return time.Second
 	}

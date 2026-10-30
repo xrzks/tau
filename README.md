@@ -81,10 +81,12 @@ engine round trip before every run; if the image goes away behind its back
 
 tau itself is compiled on the host (linux, host architecture, `CGO_ENABLED=0`)
 into `.taububble/tau-linux` and mounted read-only as the container's entrypoint,
-so editing the Go sources costs a recompile — the launcher rebuilds when the
-binary is missing or older than any file in the tree, since the system prompt
-and the pricing calendar are embedded — and never a `--build`. This needs Go on
-the host; `TAUBUBBLE_GOARCH` overrides the architecture.
+so editing the Go sources costs a recompile and never a `--build`. The launcher
+runs `go build` on every launch and lets Go's build cache decide what to
+recompile, which also covers the embedded system prompt and pricing calendar;
+a `find -newer` check instead rebuilt on unrelated edits like this README and
+still missed a restored tree whose mtimes had not moved. This needs Go on the
+host; `TAUBUBBLE_GOARCH` overrides the architecture.
 
 Git metadata is resolved on the host before mounts are constructed and is
 mounted **read-only**: the repository's `.git`, and for a linked worktree or a

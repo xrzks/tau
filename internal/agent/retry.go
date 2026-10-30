@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // maxRetryWait caps one wait, including a Retry-After hint.
@@ -58,5 +59,5 @@ func sleepWait(ctx context.Context, d time.Duration) error {
 // retryText is the notice a front end shows while it waits.
 func retryText(err error, wait time.Duration, attempt, max int) string {
 	return fmt.Sprintf("%s: retrying in %s (attempt %d of %d)",
-		clip(err.Error(), 200), wait.Round(100*time.Millisecond), attempt+1, max)
+		text.Clip(err.Error(), 200), wait.Round(100*time.Millisecond), attempt+1, max)
 }
