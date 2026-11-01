@@ -901,11 +901,6 @@ func Run(opts Options) error {
 	m.prog = p
 	m.agent = opts.NewAgent(func(e agent.Event) { p.Send(eventMsg{event: e}) }, asker(p))
 
-	// A title escape becomes the tmux window name and turns automatic-rename off
-	// for that window; an empty title hands the naming back on exit.
-	fmt.Print("\x1b]2;τ\x07")
-	defer fmt.Print("\x1b]2;\x07")
-
 	_, err := p.Run()
 
 	return err
