@@ -31,6 +31,9 @@ type config struct {
 	apiKey   string
 	system   string
 	budget   int
+	// continueSession and resume select a transcript to adopt before the run.
+	continueSession bool
+	resume          string
 }
 
 // newCommand builds the tau command. runner executes the resolved
@@ -47,6 +50,8 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 			&cli.StringFlag{Name: "reasoning-effort", Destination: &cfg.effort, Usage: "thinking level: low, high or max (default high; overrides TAU_REASONING_EFFORT)"},
 			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 512000; overrides TAU_CONTEXT_BUDGET)"},
+			&cli.BoolFlag{Name: "continue", Destination: &cfg.continueSession, Usage: "resume the newest session in this directory"},
+			&cli.StringFlag{Name: "resume", Destination: &cfg.resume, Usage: "resume the session with this id (the transcript file stem)"},
 			&cli.BoolFlag{Name: "debug", Destination: &cfg.debug, Usage: "write a debug log under the state directory"},
 		},
 		Writer:    stderr,
@@ -73,6 +78,12 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 			cfg.headless = cmd.IsSet("p")
 			if cfg.headless && strings.TrimSpace(cfg.prompt) == "" {
 				return errors.New("-p needs a prompt; omit it to start the interactive TUI")
+			}
+			if cfg.continueSession && strings.TrimSpace(cfg.resume) != "" {
+				return errors.New("--continue and --resume cannot be used together")
+			}
+			if cmd.IsSet("resume") && strings.TrimSpace(cfg.resume) == "" {
+				return errors.New("--resume needs a session id")
 			}
 			if err := cfg.resolve(); err != nil {
 				return err

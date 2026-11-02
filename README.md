@@ -37,12 +37,14 @@ Set `DEEPSEEK_API_KEY` to your DeepSeek API key, then run:
 ```
 tau                      # interactive TUI
 tau -p "fix the tests"   # headless, one turn
+tau --continue           # resume the newest session in this directory
+tau --resume <id>        # resume a session by its transcript id
 tau -p "..." --debug     # also log under $XDG_STATE_HOME/tau/logs/
 ```
 
-Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`
-and `-debug`. Launcher flags precede them and are described under "Container
-boundary".
+Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`,
+`--continue`, `--resume` and `-debug`. Launcher flags precede them and are
+described under "Container boundary".
 
 A failed tool call keeps its call line, marked as failed, plus one hint row;
 `ctrl+o` opens the full output of the newest call that has any, and `esc` closes
@@ -125,10 +127,10 @@ supplying `offset` or `limit` to an image read is an error.
 
 Payloads live only in the conversation and in the requests in flight. Sessions
 and debug logs record the path, MIME type, dimensions, byte count and SHA-256,
-never the encoded image; neither can a session be replayed into pixels. A
-compaction summarizes the visual facts an image contributed before dropping it,
-so a later reread of a changed or deleted path sees the new file, not the old
-picture.
+never the encoded image; a resume marks those images unavailable instead of
+replaying them into pixels. A compaction summarizes the visual facts an image
+contributed before dropping it, so a later reread of a changed or deleted path
+sees the new file, not the old picture.
 
 A read that would push the session over its image limits first tries one
 compaction of older history. If the image still does not fit — no legal
@@ -299,6 +301,7 @@ and sends "explore the repo".
 | `/ro:off [prompt]`     | switches read-only mode off, then sends the prompt                   |
 | `/skill`               | lists the skills under `~/.agents/skills/`                           |
 | `/skill:<name> [task]` | runs a skill: its `SKILL.md` is sent as the turn                     |
+| `/resume`              | picks a session recorded in this directory and switches to it        |
 
 Arguments follow a colon rather than a space, so the rest of the line is
 unambiguously the prompt: `/skill:plan implement the parser` runs the plan skill
@@ -310,10 +313,11 @@ offers the mode that is *not* current, so the suggestion is never a no-op.
 explicitly and are safe to repeat. ctrl+r toggles it too, without typing a
 command. The mode only changes while the TUI is idle: a running turn keeps the
 posture it started with, so ctrl+r mid-run leaves the mode alone. The mode is a
-session property: `/new` keeps it, a restart clears it, and the status line
-shows `read-only` while it is on. Every flip is announced to the model as a
-`system` message at the start of the next turn, so a switch made
-mid-conversation does not have to be inferred from a rebuilt prompt.
+session property: `/new` keeps it, a fresh restart clears it, and a resumed
+session restores it; the status line shows `read-only` while it is on. Every
+flip is announced to the model as a `system` message at the start of the next
+turn, so a switch made mid-conversation does not have to be inferred from a
+rebuilt prompt.
 Read-only is enforced, not asked for: `write` and `edit` are withheld
 and refused, and every `bash` call is spawned inside
 `bwrap --ro-bind / / --dev /dev --die-with-parent`, so the working tree cannot be
@@ -380,6 +384,37 @@ under the working directory, respecting `.gitignore`, `.git/info/exclude`, and
 global Git excludes. Outside Git (or when Git is unavailable), it falls back to
 a directory walk. Hidden directories and `node_modules` are left out in either
 case. Reopening the picker refreshes the list so newly created files appear.
+
+## Project instructions
+
+Tau reads project guidance from `AGENTS.md` files. The convention is one
+filename and no other: a root file plus, optionally, one in any subdirectory.
+
+At startup tau loads `AGENTS.md` from the project root down to the working
+directory, where the project root is the nearest directory at or above it
+holding a `.git` entry (without one, the working directory is the root). Those
+files are added to the system prompt in that order. During a run, an `AGENTS.md`
+in a subdirectory loads the first time a tool names a path under that
+directory: `read`, `write` and `edit` are the signals, and `bash` is not parsed
+for paths, so reading the file is how a turn asks for it. The new guidance
+arrives as a system message after the turn's tool results. Every file that
+loads is reported once as a notice: at startup for the up-front files, and when
+it arrives for a scoped one.
+
+Guidance is framed as guidance in every case: it applies to the work, cannot
+override the user's request, tau's own rules or a safety decision, and where two
+files disagree the one nearer the working directory wins. Only paths inside the
+working directory load anything, so a read from elsewhere in the filesystem
+brings in no instructions.
+
+| Limit | Value |
+| --- | --- |
+| One `AGENTS.md` | 16 KiB; the rest is cut and the model is told so |
+| All `AGENTS.md` in one session | 32 KiB; later files are named but not loaded |
+
+A new agent, including a new session in the same process, loads the guidance
+again. Empty files are ignored, a missing file is not an error, and a resumed
+session keeps the notes it already recorded.
 
 ## Skills
 
@@ -471,14 +506,15 @@ accounted for, so the indicator still shows peak on a holiday.
 
 Every run that reaches a message writes its transcript to
 `$XDG_STATE_HOME/tau/sessions/` (by default `~/.local/state/tau/sessions/`) as
-one file per process, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never sends
-a message is not persisted and leaves no file. One message per line. The first
-line is a `meta` record with the run's fixed inputs — effort, argv and the
-read-only posture, plus `base_url` or `no_sandbox` when either applies. Every
-line, that one included, starts with the same envelope:
+one file per session, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`, named by the process
+that created it. A run that never sends a message is not persisted and leaves
+no file; a resumed session appends to the file it adopted. One record per line.
+The first line is a `meta` record with the run's fixed inputs — effort, argv,
+the context budget and the read-only posture, plus `base_url` or `no_sandbox`
+when either applies. Every line, that one included, starts with the same envelope:
 
 ```json
-{"v":1,"seq":1,"ts":"2026-10-28T12:00:00.123Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","type":"meta","effort":"high","argv":["tau"],"read_only":false}
+{"v":1,"seq":1,"ts":"2026-10-28T12:00:00.123Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","type":"meta","effort":"high","argv":["tau"],"read_only":false,"context_budget":512000}
 {"v":1,"seq":2,"ts":"2026-10-28T12:00:01.004Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","role":"user","text":"fix the tests"}
 {"v":1,"seq":3,"ts":"2026-10-28T12:00:02.510Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","role":"assistant","calls":[{"id":"call_1","name":"read","args":{"path":"x.go"}}],"usage":{"in":1200,"out":34,"cache_read":900}}
 {"v":1,"seq":4,"ts":"2026-10-28T12:00:02.530Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","role":"tool","results":[{"call_id":"call_1","content":"package x\n..."}]}
@@ -502,14 +538,59 @@ jq -r 'select(.role=="assistant") | .calls[]? | select(.name=="bash") | .args.co
 jq -r 'select(.role=="tool" and .results[0].is_error) | .results[0].content' *.jsonl
 ```
 
-`type` marks the meta line and every compaction marker, and `role` marks the
-rest, so `jq 'select(.role)'` yields just the conversation. A compaction writes
-a `type: "compact"` record with `removed` and `kept` counts: the file keeps every
-message, and that record is what explains the jump. `read_only` is the posture at startup; a `/ro`
-flip later is appended where it happened, as a `role: "system"` record.
+`type` marks the records that are not messages: `meta`, `new`, `config` and
+`compact`. `role` marks the rest, so `jq 'select(.role)'` yields just the
+conversation. A `type: "new"` record is the `/new` boundary: the file keeps the
+earlier context, but a replay starts again there. A `type: "config"` record
+carries a runtime change to `effort` or `read_only` (the TUI's ctrl+t and
+ctrl+r), and the record written when a process resumes a session also carries
+the new `base_url`, `context_budget` and `resumed: true` (the envelope already
+names the model and working directory).
 
-Files are write-only: tau neither resumes nor reads them back, and a failure to
-create one is not fatal. Like debug logs, they are never pruned.
+A compaction writes a `type: "compact"` record with `removed` and `kept` counts,
+the actual replacement `summary`, and `task: true` when the user message that
+started the turn stayed verbatim after the summary. The file keeps every
+message, and the marker is enough to rebuild the model's exact active context,
+not merely its size. A transcript whose compaction predates the summary cannot
+be resumed exactly, and tau says so rather than guessing.
+
+An interrupted call is recorded with `is_error: true` and `interrupted: true`,
+so it stays distinguishable from a tool that failed. If the process died before
+writing a result at all, resume closes the call with an interrupted result and
+appends that repair before continuing.
+
+Resuming appends to the existing file: the original `meta` line stays first,
+the `sid` stays the same, and `seq` continues. `--continue` picks the newest
+session recorded in the current directory; `--resume <id>` names a transcript by
+its file stem (`20261028T120000.123-4821`) or a unique prefix. Both work in the
+TUI and headless (`-p`) mode. The resumed session's last reasoning effort and
+read-only posture are restored; `model`, `base_url` and `context_budget` come
+from the new invocation. In the TUI, `/resume` opens a menu of the sessions
+recorded in the current directory, newest first, each row the id followed by the
+prompt that opened the context; the arrows move and enter writes the chosen id
+into the prompt, where a second enter switches to that session. `/resume <id>`
+does the same in one step, with the same unique-prefix matching as `--resume`.
+The picker refreshes each time it opens, but does not rescan while you type an
+id. Switching closes the transcript this process was appending to and redraws
+the conversation from the chosen one, so the next turn continues it. A failed
+switch leaves the current conversation and its runtime configuration unchanged.
+A transcript
+whose records predate the current envelope cannot be replayed and is left out of
+the menu.
+
+A transcript has one writer at a time. Both fresh and resumed sessions hold an
+exclusive file lock until they close; trying to resume an active session fails
+with `session is already in use`, including when it is the current session in
+the same process. Resume acquires the lock before reading or repairing the file.
+The operating system releases the lock if the owning process exits or crashes.
+
+Images keep only their metadata in the transcript, never their pixels. A resume
+therefore marks every image as unavailable, naming its source, dimensions and
+SHA-256, instead of silently rereading a path whose contents may have changed.
+
+A failure to create a fresh transcript or append during a run is not fatal.
+Opening or preparing a resumed transcript must succeed before the session is
+adopted. Like debug logs, transcripts are never pruned.
 
 ## License
 

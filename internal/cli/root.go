@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/provider/openai"
 	"github.com/xrzks/tau/internal/sandbox"
 	"github.com/xrzks/tau/internal/tool"
@@ -89,26 +91,93 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	notice := sandbox.Notice()
 
 	cwd, _ := os.Getwd()
-	session, closeSession := openSession(agent.Info{Cwd: cwd, Model: cfg.model}, agent.Meta{
-		Effort:    cfg.effort,
-		BaseURL:   cfg.baseURL,
-		Argv:      os.Args,
-		ReadOnly:  mode.ReadOnly(),
-		NoSandbox: notice != "",
-	})
-	defer closeSession()
+
+	var (
+		replay       *agent.Replay
+		session      *agent.Session
+		closeSession func()
+		notices      []string
+	)
+	if cfg.continueSession || strings.TrimSpace(cfg.resume) != "" {
+		path, err := resumePath(cfg, cwd)
+		if err != nil {
+			return fail(stderr, 2, err.Error())
+		}
+		session, replay, closeSession, err = openResumedSession(path, agent.Info{Cwd: cwd, Model: cfg.model}, &cfg, mode)
+		if err != nil {
+			return fail(stderr, 2, fmt.Sprintf("resume session %s: %v", path, err))
+		}
+		notices = resumeNotices(replay)
+		if replay.ReadOnly && !mode.Available() {
+			notices = append(notices, "read-only mode needs bwrap on PATH; write and edit stay withheld")
+		}
+	} else {
+		session, closeSession = openSession(agent.Info{Cwd: cwd, Model: cfg.model}, agent.Meta{
+			Effort:        cfg.effort,
+			BaseURL:       cfg.baseURL,
+			Argv:          os.Args,
+			ReadOnly:      mode.ReadOnly(),
+			ContextBudget: cfg.budget,
+			NoSandbox:     notice != "",
+		})
+	}
+	defer func() { closeSession() }()
+
+	// Say which guidance the session starts with, once, on the same channel as
+	// the resume notices.
+	notices = append(notices, agent.LoadInstructions(cwd).Notices()...)
 
 	makeAgent := func(events agent.Events, ask tool.Asker) *agent.Agent {
-		return newAgent(cfg, agent.Config{
-			Skills:  skills,
-			Mode:    mode,
-			Events:  events,
-			Log:     logger,
-			Session: session,
+		a := newAgent(cfg, agent.Config{
+			Skills: skills,
+			Mode:   mode,
+			// A new agent starts from its own copy of the project guidance, so a
+			// new session announces the same files again.
+			Instructions: agent.LoadInstructions(cwd),
+			Events:       events,
+			Log:          logger,
+			Session:      session,
 		}, ask)
+		if replay != nil {
+			a.Restore(replay.Messages, mode.ReadOnly(), replay.PromptTokens)
+		}
+
+		return a
+	}
+
+	// resumeTo hands the TUI another transcript: this process stops appending to
+	// the one it had and adopts the chosen one, so the agent makeAgent builds
+	// next continues that conversation.
+	resumeTo := func(id string) (*agent.Replay, []string, error) {
+		path, err := resolveSessionID(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		s, next, closeNext, err := openResumedSession(path, agent.Info{Cwd: cwd, Model: cfg.model}, &cfg, mode)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resume session %s: %w", path, err)
+		}
+
+		// The old transcript is closed only once the new one is open, so a
+		// failed switch leaves the session this process was on intact.
+		previous := closeSession
+		session, closeSession, replay = s, closeNext, next
+		previous()
+
+		notices := resumeNotices(next)
+		if next.ReadOnly && !mode.Available() {
+			notices = append(notices, "read-only mode needs bwrap on PATH; write and edit stay withheld")
+		}
+
+		return next, notices, nil
 	}
 
 	if !cfg.headless {
+		var history []core.Message
+		var usage *core.Usage
+		if replay != nil {
+			history, usage = replay.History, replay.Usage
+		}
 		err := tui.Run(tui.Options{
 			NewAgent:        makeAgent,
 			Model:           cfg.model,
@@ -116,6 +185,11 @@ func run(cfg config, stdout, stderr io.Writer) int {
 			Skills:          skills,
 			Mode:            mode,
 			Notice:          notice,
+			History:         history,
+			Notices:         notices,
+			Usage:           usage,
+			Sessions:        func() ([]agent.SessionSummary, error) { return sessionSummaries(cwd) },
+			Resume:          resumeTo,
 		})
 		if err != nil {
 			return fail(stderr, 1, err.Error())
@@ -126,6 +200,9 @@ func run(cfg config, stdout, stderr io.Writer) int {
 
 	if notice != "" {
 		fmt.Fprintf(stderr, "tau: %s\n", notice)
+	}
+	for _, n := range notices {
+		fmt.Fprintf(stderr, "tau: %s\n", n)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

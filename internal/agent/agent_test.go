@@ -519,7 +519,7 @@ func TestCancelMidStreamClosesCalls(t *testing.T) {
 	checkInvariants(t, a.messages)
 
 	last := lastResult(a.messages)
-	if last.CallID != "c1" || !last.IsError || last.Content != "interrupted" {
+	if last.CallID != "c1" || !last.IsError || !last.Interrupted || last.Content != "interrupted" {
 		t.Fatalf("last result = %+v, want c1 interrupted", last)
 	}
 	if !strings.Contains(assistantText(a.messages), "par") {
@@ -569,7 +569,7 @@ func TestCancelMidToolClosesEveryCall(t *testing.T) {
 	}
 	for _, m := range a.messages {
 		for _, r := range m.Results {
-			if !r.IsError || r.Content != "interrupted" {
+			if !r.IsError || !r.Interrupted || r.Content != "interrupted" {
 				t.Fatalf("result = %+v, want interrupted", r)
 			}
 		}

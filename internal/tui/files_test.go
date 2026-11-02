@@ -2,12 +2,8 @@ package tui
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/xrzks/tau/internal/files"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -65,42 +61,6 @@ func TestMentionIgnoresAddressesAndPlainText(t *testing.T) {
 	setInputCursor(t, m, "@tui", 0)
 	if got, ok := m.composer.mention(); ok {
 		t.Errorf("cursor before @: mention = %+v, want none", got)
-	}
-}
-
-func TestMatchFilesRanksFuzzyMatches(t *testing.T) {
-	// Sorted, as List and Walk return them.
-	paths := []string{
-		"README.md",
-		"cmd/tau/main.go",
-		"internal/tui/markdown.go",
-		"internal/tui/tui.go",
-	}
-
-	got := files.Match("main", paths)
-	if len(got) != 1 || got[0] != "cmd/tau/main.go" {
-		t.Fatalf("files.Match(main) = %q, want the main.go path", got)
-	}
-	if got := files.Match("tuigo", paths); len(got) == 0 || got[0] != "internal/tui/tui.go" {
-		t.Fatalf("files.Match(tuigo) = %q, want tui.go first", got)
-	}
-	if got := files.Match("zzz", paths); len(got) != 0 {
-		t.Fatalf("files.Match(zzz) = %q, want no matches", got)
-	}
-
-	// An empty query lists everything, in the order given.
-	got = files.Match("", paths)
-	if len(got) != len(paths) || got[0] != "README.md" {
-		t.Fatalf("files.Match(\"\") = %q, want every file in order", got)
-	}
-}
-
-func TestFuzzyScoreRejectsOutOfOrderLetters(t *testing.T) {
-	if _, ok := files.Score("iut", "internal/tui/tui.go"); !ok {
-		t.Fatal("files.Score(iut) rejected, want a subsequence match")
-	}
-	if _, ok := files.Score("gt", "tui.go"); ok {
-		t.Fatal("files.Score(gt) matched, want ordered letters only")
 	}
 }
 
@@ -178,24 +138,5 @@ func TestCompletionMenuIsBounded(t *testing.T) {
 	lines := m.completionLines(80)
 	if len(lines) != maxCompletionRows || !strings.Contains(ansi.Strip(lines[len(lines)-1]), files[len(files)-1]) {
 		t.Fatalf("menu = %q, want the last file in the window", lines)
-	}
-}
-
-func TestListFilesSkipsHiddenDirectories(t *testing.T) {
-	root := t.TempDir()
-	for _, path := range []string{"b.go", "dir/a.txt", "README.md", ".git/config", ".hidden/x.go", "node_modules/pkg/index.js"} {
-		full := filepath.Join(root, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	got := files.List(context.Background(), root)
-	want := []string{"README.md", "b.go", "dir/a.txt"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("listFiles = %q, want %q", got, want)
 	}
 }

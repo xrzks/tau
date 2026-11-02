@@ -34,6 +34,19 @@ type Options struct {
 	Mode *tool.Mode
 	// Notice starts the transcript with a single notice, before any turn.
 	Notice string
+	// History is a resumed conversation to show before the first new turn.
+	History []core.Message
+	// Notices follow the restored history, so a resume note sits where the
+	// conversation stopped.
+	Notices []string
+	// Usage is the last token accounting carried by the resumed session.
+	Usage *core.Usage
+	// Sessions lists the transcripts recorded in the working directory, newest
+	// first, for /resume.
+	Sessions func() ([]agent.SessionSummary, error)
+	// Resume switches to another transcript and returns what to redraw from it,
+	// plus the notices that describe the switch.
+	Resume func(id string) (*agent.Replay, []string, error)
 }
 
 // runPhase is the run's activity; its zero value is idle.
@@ -76,6 +89,16 @@ type model struct {
 
 	// skills are the user-level skills /skill offers, loaded once at startup.
 	skills []agent.Skill
+
+	// sessions lists the transcripts /resume offers, cached only while the
+	// picker stays open so typing does not rescan every transcript.
+	sessions       func() ([]agent.SessionSummary, error)
+	sessionsLoaded bool
+	sessionList    []completion
+	sessionsErr    error
+	// resume switches to another transcript; spawn builds the agent bound to it.
+	resume func(id string) (*agent.Replay, []string, error)
+	spawn  func(agent.Events, tool.Asker) *agent.Agent
 
 	// mode is the session's write posture, shared with the tool set.
 	mode *tool.Mode
@@ -168,12 +191,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before := m.composer.value()
 	_, wasMention := m.composer.mention()
 
-	cmd, refresh := m.handle(msg, before)
+	run, refresh := m.handle(msg, before)
+	if _, open := cmd.ResumePrefix(m.composer.value()); !open || m.busy() {
+		m.resetSessions()
+	}
 	if !refresh {
-		return m, cmd
+		return m, run
 	}
 
-	return m, tea.Batch(cmd, m.refreshFileList(before, wasMention))
+	return m, tea.Batch(run, m.refreshFileList(before, wasMention))
 }
 
 // handle applies one message and reports whether the prompt may have changed,
@@ -289,10 +315,52 @@ func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
 // completions is the menu's contents, or nothing while a run owns the screen.
 func (m *model) completions() []completion {
 	if m.busy() {
+		m.resetSessions()
 		return nil
 	}
 
-	return m.composer.completions(m.skills, m.readOnlySuggestion())
+	return m.composer.completions(m.skills, m.readOnlySuggestion(), m.sessionMenu())
+}
+
+// sessionMenu loads the /resume list once each time the picker opens.
+func (m *model) sessionMenu() []completion {
+	if _, ok := cmd.ResumePrefix(m.composer.value()); !ok {
+		m.resetSessions()
+		return nil
+	}
+	rows, _ := m.sessionRows()
+
+	return rows
+}
+
+// resetSessions invalidates both rows and errors when the picker closes.
+func (m *model) resetSessions() {
+	m.sessionsLoaded = false
+	m.sessionList = nil
+	m.sessionsErr = nil
+}
+
+// sessionRows reads the session list once per opening and reports any error.
+func (m *model) sessionRows() ([]completion, error) {
+	if m.sessionsLoaded {
+		return m.sessionList, m.sessionsErr
+	}
+	m.sessionsLoaded = true
+	if m.sessions == nil {
+		return nil, nil
+	}
+	list, err := m.sessions()
+	if err != nil {
+		// Keep the error for this opening; reopening retries the discovery.
+		m.sessionsErr = err
+
+		return nil, err
+	}
+	for _, s := range list {
+		m.sessionList = append(m.sessionList, completion{name: s.Sid, desc: s.First, kind: completionSession})
+	}
+
+	return m.sessionList, nil
 }
 
 // readOnlySuggestion is the /ro sub-command the menu offers: the mode that is not
@@ -377,6 +445,14 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	case "enter":
 		if m.busy() {
 			return nil, true
+		}
+		// A highlighted session is a choice, so enter writes its id into the
+		// prompt rather than resuming whatever happened to be on top. A prompt
+		// that already names a session resumes it below.
+		if item, ok := m.selectedCompletion(); ok && item.kind == completionSession {
+			if query, _ := cmd.ResumePrefix(m.composer.value()); query != item.name {
+				return nil, m.acceptCompletion()
+			}
 		}
 		value := m.composer.value()
 		if strings.TrimSpace(value) == "" {
@@ -892,15 +968,64 @@ func Run(opts Options) error {
 	m.thinking = opts.ReasoningEffort
 	m.skills = opts.Skills
 	m.mode = opts.Mode
+	m.sessions = opts.Sessions
+	m.resume = opts.Resume
+	m.spawn = opts.NewAgent
 	if opts.Notice != "" {
 		m.transcript.add(block{kind: blockNotice, text: opts.Notice})
 	}
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
 	m.prog = p
-	m.agent = opts.NewAgent(func(e agent.Event) { p.Send(eventMsg{event: e}) }, asker(p))
+	m.agent = m.newAgent()
+	m.restore(opts.History)
+	m.usage = opts.Usage
+	for _, notice := range opts.Notices {
+		m.transcript.add(block{kind: blockNotice, text: notice})
+	}
+	m.vp.GotoBottom()
 
 	_, err := p.Run()
 
 	return err
+}
+
+// newAgent builds the agent bound to whichever transcript the model is on,
+// which is what /resume changes.
+func (m *model) newAgent() *agent.Agent {
+	return m.spawn(func(e agent.Event) { m.prog.Send(eventMsg{event: e}) }, asker(m.prog))
+}
+
+// restore redraws a resumed conversation. Calls are joined to their results by
+// id, and the tool names come from the call that issued them.
+func (m *model) restore(history []core.Message) {
+	names := make(map[string]string)
+	for _, msg := range history {
+		switch msg.Role {
+		case core.RoleUser:
+			if msg.Text != "" {
+				m.transcript.add(block{kind: blockUserText, text: msg.Text})
+			}
+
+		case core.RoleAssistant:
+			if msg.Text != "" {
+				m.transcript.add(block{kind: blockAssistantText, text: msg.Text})
+			}
+			for _, call := range msg.Calls {
+				names[call.ID] = call.Name
+				m.transcript.add(block{
+					kind: blockToolCall,
+					id:   call.ID,
+					name: call.Name,
+					text: m.agent.CallSummary(call.Name, call.Args),
+				})
+			}
+
+		case core.RoleTool:
+			for _, result := range msg.Results {
+				res := tool.Summarise(names[result.CallID], result.Content, result.IsError)
+				m.transcript.finishCall(result.CallID, result.IsError, res)
+			}
+		}
+	}
 }

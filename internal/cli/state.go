@@ -42,8 +42,8 @@ func sessionDir() string {
 	return filepath.Join(stateDir(), "sessions")
 }
 
-// lazyFile opens its state file on the first write, so a run that records no
-// messages leaves no file behind.
+// lazyFile opens and locks its transcript on the first write, so a run that
+// records no messages leaves no file behind. The lock lasts until Close.
 type lazyFile struct {
 	dir, name string
 	f         *os.File
@@ -53,6 +53,13 @@ type lazyFile struct {
 func (l *lazyFile) Write(p []byte) (int, error) {
 	if l.f == nil && l.err == nil {
 		l.f, l.err = createStateFile(l.dir, l.name)
+		if l.err == nil {
+			l.err = lockSession(l.f)
+			if l.err != nil {
+				_ = l.f.Close()
+				l.f = nil
+			}
+		}
 	}
 	if l.err != nil {
 		return 0, l.err

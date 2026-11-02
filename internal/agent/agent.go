@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,9 @@ type Config struct {
 	// Skills are the user-level skills listed in the system prompt, so the
 	// model can read one when a task matches it.
 	Skills []Skill
+	// Instructions is the project guidance loaded from AGENTS.md files. Nil
+	// means the session reads none.
+	Instructions *Instructions
 	// Mode is the session's write posture. New substitutes one without a sandbox
 	// when nil.
 	Mode *tool.Mode
@@ -103,16 +107,64 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context.
+// Reset drops the conversation, so the next Run starts a new context. A session
+// records the boundary when there was a conversation to end.
 func (a *Agent) Reset() {
+	hadMessages := len(a.messages) > 0
 	a.messages = nil
 	a.modeSeen = false
 	a.promptTokens = 0
+	a.cfg.Instructions.resetScoped()
+
+	if hadMessages && a.cfg.Session != nil {
+		if err := a.cfg.Session.RecordNew(); err != nil && a.cfg.Log != nil {
+			a.cfg.Log.Printf("session: %v", err)
+		}
+	}
+}
+
+// Restore adopts a conversation read back from a session. The posture is part
+// of that state, so the next Run does not announce a flip that never happened.
+// promptTokens is the last prompt size that still describes the active context.
+func (a *Agent) Restore(messages []core.Message, readOnly bool, promptTokens int) {
+	a.messages = append([]core.Message(nil), messages...)
+	a.readOnly = readOnly
+	a.modeSeen = true
+	a.promptTokens = promptTokens
+	for _, m := range a.messages {
+		for _, c := range m.Calls {
+			if c.ID != "" {
+				a.ids[c.ID] = true
+			}
+		}
+	}
 }
 
 // SetReasoningEffort changes the thinking level that the next request carries.
 func (a *Agent) SetReasoningEffort(effort string) {
+	if effort == a.cfg.ReasoningEffort {
+		return
+	}
 	a.cfg.ReasoningEffort = effort
+	a.RecordConfig()
+}
+
+// RecordConfig writes the session's current runtime configuration, so a resume
+// can restore the posture and effort it ended with.
+func (a *Agent) RecordConfig() {
+	if a.cfg.Session == nil {
+		return
+	}
+	readOnly := a.cfg.Mode.ReadOnly()
+	if err := a.cfg.Session.RecordConfig(SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}); err != nil && a.cfg.Log != nil {
+		a.cfg.Log.Printf("session: %v", err)
+	}
+}
+
+// CallSummary describes one recorded call, so a resumed TUI can redraw it the
+// way the live call was labelled.
+func (a *Agent) CallSummary(name string, args json.RawMessage) string {
+	return a.cfg.Tools.Meta(name, args).Summary
 }
 
 // noteMode tells the model when /ro flipped since the last run.
@@ -138,7 +190,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 func (a *Agent) run(ctx context.Context, input string) error {
 	cwd, _ := os.Getwd()
 	readOnly := a.cfg.Mode.ReadOnly()
-	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, readOnly)
+	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, readOnly, a.cfg.Instructions)
 	// Before the user text: a /ro flip belongs to the turn that runs in it.
 	a.noteMode(readOnly)
 
@@ -160,13 +212,13 @@ func (a *Agent) run(ctx context.Context, input string) error {
 			// stop, and a follow-up turn can continue from what is on screen.
 			if ctx.Err() != nil {
 				a.appendAssistant(text, calls, usage)
-				a.closeCalls(calls, "interrupted")
+				a.closeCalls(calls, "interrupted", true)
 				return ctx.Err()
 			}
 			// A failed step keeps the generation only when calls were assembled.
 			if len(calls) > 0 {
 				a.appendAssistant(text, calls, usage)
-				a.closeCalls(calls, "provider error: "+err.Error())
+				a.closeCalls(calls, "provider error: "+err.Error(), false)
 			}
 			if errors.Is(err, core.ErrContext) {
 				return fmt.Errorf("%w (%d messages in history)", err, len(a.messages))
@@ -341,25 +393,55 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 
 // runCalls executes calls in order.
 func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
+	// Guidance a call brings in is added once the whole call set is answered, so
+	// a call and its results stay together in the transcript.
+	var load InstructionLoad
+	defer func() { a.noteInstructions(load) }()
+
 	for i, call := range calls {
 		if ctx.Err() != nil {
-			a.closeCalls(calls[i:], "interrupted")
+			a.closeCalls(calls[i:], "interrupted", true)
 			return ctx.Err()
 		}
 
 		meta := a.startCall(call)
 		out, isErr := a.execCall(ctx, call, meta)
 		out, isErr = a.admit(ctx, out, isErr)
+		interrupted := ctx.Err() != nil
 		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: out.Text, IsError: isErr})
-		a.appendResult(call, out, isErr)
+		a.appendResult(call, out, isErr, interrupted)
+		load.add(a.cfg.Instructions.Access(callPath(call.Args)))
 
-		if ctx.Err() != nil {
-			a.closeCalls(calls[i+1:], "interrupted")
+		if interrupted {
+			a.closeCalls(calls[i+1:], "interrupted", true)
 			return ctx.Err()
 		}
 	}
 
 	return nil
+}
+
+// callPath is the file a call names, when its arguments carry one. The paths the
+// tools work on are the only signal that a turn entered a directory.
+func callPath(args json.RawMessage) string {
+	var a struct {
+		Path string `json:"path"`
+	}
+	_ = json.Unmarshal(args, &a)
+
+	return a.Path
+}
+
+// noteInstructions tells the model which guidance a turn brought in, and says so
+// once in the transcript's notice stream.
+func (a *Agent) noteInstructions(load InstructionLoad) {
+	if load.empty() {
+		return
+	}
+	for _, f := range load.Files {
+		a.emit(Event{Kind: EventNotice, Text: "project instructions: " + f.Name})
+	}
+	a.append(core.Message{Role: core.RoleSystem, Text: load.note()})
 }
 
 // admit decides whether the images a successful call produced fit the active
@@ -531,11 +613,11 @@ func withNote(content, note string) string {
 }
 
 // closeCalls appends synthetic error results for every call in calls.
-func (a *Agent) closeCalls(calls []core.CallPart, reason string) {
+func (a *Agent) closeCalls(calls []core.CallPart, reason string, interrupted bool) {
 	for _, call := range calls {
 		a.startCall(call)
 		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: reason, IsError: true})
-		a.appendResult(call, core.ToolOutput{Text: reason}, true)
+		a.appendResult(call, core.ToolOutput{Text: reason}, true, interrupted)
 	}
 }
 
@@ -547,8 +629,8 @@ func (a *Agent) appendAssistant(text string, calls []core.CallPart, usage *core.
 	a.append(core.Message{Role: core.RoleAssistant, Text: text, Calls: calls, Usage: usage})
 }
 
-func (a *Agent) appendResult(call core.CallPart, out core.ToolOutput, isErr bool) {
-	result := core.ResultPart{CallID: call.ID, Content: out.Text, IsError: isErr}
+func (a *Agent) appendResult(call core.CallPart, out core.ToolOutput, isErr, interrupted bool) {
+	result := core.ResultPart{CallID: call.ID, Content: out.Text, IsError: isErr, Interrupted: interrupted}
 	if !isErr {
 		result.Images = out.Images
 	}

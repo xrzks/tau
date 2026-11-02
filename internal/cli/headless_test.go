@@ -94,71 +94,56 @@ func TestHeadlessFailureTailIsBounded(t *testing.T) {
 	}
 }
 
-// A compaction is a harness action, so headless reports it on stderr and leaves
-// stdout to the answer.
-func TestHeadlessSinkCompaction(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, finish := headlessSink(&stdout, &stderr, nil)
+// A compaction, a retry, a notice and the terminal error are all harness
+// remarks: headless reports them on stderr and leaves stdout to the answer. An
+// interrupt is the user's own doing and stays silent.
+func TestHeadlessSinkRemarks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event agent.Event
+		want  string
+	}{
+		{
+			name:  "compaction",
+			event: agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 41, Kept: 8}},
+			want:  "[compact] 41 messages summarized, 8 kept\n",
+		},
+		{
+			name:  "retry",
+			event: agent.Event{Kind: agent.EventRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"},
+			want:  "[retry] provider: 429: slow down: retrying in 2s (attempt 1 of 3)\n",
+		},
+		{
+			name:  "notice",
+			event: agent.Event{Kind: agent.EventNotice, Text: "provider: response truncated (finish_reason: length)"},
+			want:  "[notice] provider: response truncated (finish_reason: length)\n",
+		},
+		{
+			name:  "done",
+			event: agent.Event{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")},
+			want:  "tau: provider: 401: bad key\n",
+		},
+		{
+			name:  "interrupt is silent",
+			event: agent.Event{Kind: agent.EventDone, Err: context.Canceled},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			sink, finish := headlessSink(&stdout, &stderr, nil)
 
-	sink(agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 41, Kept: 8}})
-	if err := finish(); err != nil {
-		t.Fatal(err)
-	}
+			sink(tc.event)
+			if err := finish(); err != nil {
+				t.Fatal(err)
+			}
 
-	if got := stderr.String(); got != "[compact] 41 messages summarized, 8 kept\n" {
-		t.Fatalf("stderr = %q", got)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want only the answer", stdout.String())
-	}
-}
-
-// A retry is a pause, so headless says so on stderr: an answer that arrives
-// after a silence should not look like a hang.
-func TestHeadlessSinkRetry(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
-
-	sink(agent.Event{Kind: agent.EventRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"})
-
-	if got := stderr.String(); got != "[retry] provider: 429: slow down: retrying in 2s (attempt 1 of 3)\n" {
-		t.Fatalf("stderr = %q", got)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want only the answer", stdout.String())
-	}
-}
-
-// A notice is a harness remark, so headless reports it on stderr and leaves
-// stdout to the answer.
-func TestHeadlessSinkNotice(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
-
-	sink(agent.Event{Kind: agent.EventNotice, Text: "provider: response truncated (finish_reason: length)"})
-
-	if got := stderr.String(); got != "[notice] provider: response truncated (finish_reason: length)\n" {
-		t.Fatalf("stderr = %q", got)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want only the answer", stdout.String())
-	}
-}
-
-// The terminal error arrives as the run's Done event; an interrupt is the
-// user's own doing and stays silent.
-func TestHeadlessSinkDone(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
-
-	sink(agent.Event{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")})
-	sink(agent.Event{Kind: agent.EventDone, Err: context.Canceled})
-
-	if got, want := stderr.String(), "tau: provider: 401: bad key\n"; got != want {
-		t.Fatalf("stderr = %q, want %q", got, want)
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want only the answer", stdout.String())
+			if got := stderr.String(); got != tc.want {
+				t.Fatalf("stderr = %q, want %q", got, tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want only the answer", stdout.String())
+			}
+		})
 	}
 }
 

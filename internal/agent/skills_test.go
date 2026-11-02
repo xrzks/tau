@@ -74,14 +74,14 @@ func TestBuildSystemAppendsSkills(t *testing.T) {
 	now := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
 	skills := []Skill{{Name: "review", Description: "Review a diff.", Path: "/skills/review/SKILL.md"}}
 
-	got := buildSystem("base", "/work", "sh", now, skills, false)
+	got := buildSystem("base", "/work", "sh", now, skills, false, nil)
 	if !strings.HasPrefix(got, "cwd: /work\nos/arch: ") {
 		t.Fatalf("buildSystem = %q, want the run preamble", got)
 	}
 	if !strings.HasSuffix(got, "base"+skillSection(skills)) {
 		t.Fatalf("buildSystem = %q, want base followed by the skill section", got)
 	}
-	if strings.Contains(buildSystem("base", "/work", "sh", now, nil, false), "# Skills") {
+	if strings.Contains(buildSystem("base", "/work", "sh", now, nil, false, nil), "# Skills") {
 		t.Fatalf("buildSystem without skills mentions skills")
 	}
 }

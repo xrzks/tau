@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -29,69 +28,8 @@ func keyPress(code rune) tea.KeyPressMsg {
 
 func tab() tea.Key { return tea.Key{Code: tea.KeyTab} }
 
-func TestParseCommand(t *testing.T) {
-	tests := []struct {
-		input  string
-		want   cmd.Command
-		wantOK bool
-	}{
-		{"/new", cmd.Command{Name: "new"}, true},
-		{"  /new  ", cmd.Command{Name: "new"}, true},
-		{"/new extra", cmd.Command{Name: "new", Args: "extra"}, true},
-		{"hello", cmd.Command{}, false},
-		{"say /new", cmd.Command{}, false},
-		{"", cmd.Command{}, false},
-		// A leading slash in a multi-line prompt is text, not a command.
-		{"/new\nthen explain", cmd.Command{}, false},
-	}
-
-	for _, tt := range tests {
-		got, ok := cmd.Parse(tt.input)
-		if ok != tt.wantOK || got != tt.want {
-			t.Errorf("Parse(%q) = %+v, %v; want %+v, %v", tt.input, got, ok, tt.want, tt.wantOK)
-		}
-	}
-}
-
-func TestCommandPrefix(t *testing.T) {
-	tests := []struct {
-		input  string
-		want   string
-		wantOK bool
-	}{
-		{"/", "", true},
-		{"/n", "n", true},
-		{" /ne ", "ne", true},
-		{"/new", "", false},       // an exact name runs instead
-		{"/new extra", "", false}, // arguments
-		{"/new\nmore", "", false}, // multi-line prompt
-		{"hello", "", false},
-		{"", "", false},
-	}
-
-	for _, tt := range tests {
-		got, ok := cmd.Prefix(tt.input)
-		if ok != tt.wantOK || got != tt.want {
-			t.Errorf("cmd.Prefix(%q) = %q, %v; want %q, %v", tt.input, got, ok, tt.want, tt.wantOK)
-		}
-	}
-}
-
-func TestMatchCommandsFiltersByPrefix(t *testing.T) {
-	list := []cmd.Spec{{Name: "new"}, {Name: "note"}, {Name: "help"}}
-
-	got := cmd.Match("n", list)
-	if len(got) != 2 || got[0].Name != "new" || got[1].Name != "note" {
-		t.Fatalf("matches = %+v, want new and note", got)
-	}
-	if got := cmd.Match("x", list); len(got) != 0 {
-		t.Fatalf("matches = %+v, want none", got)
-	}
-}
-
 func TestCompletionMenuTracksTheName(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m := newTestModel(t)
 
 	for _, input := range []string{"/n"} {
 		m.composer.input.SetValue(input)
@@ -100,7 +38,7 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 		}
 	}
 	m.composer.input.SetValue("/")
-	if got := m.completions(); len(got) != len(cmd.List) || got[0].name != "new" || got[len(got)-1].name != "skill" {
+	if got := m.completions(); len(got) != len(cmd.List) || got[0].name != "new" || got[len(got)-1].name != "resume" {
 		t.Errorf("/: completions = %+v, want every command", got)
 	}
 
@@ -113,8 +51,7 @@ func TestCompletionMenuTracksTheName(t *testing.T) {
 }
 
 func TestTabCompletesTheName(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m := newTestModel(t)
 	m.composer.input.SetValue("/ne")
 
 	m.Update(tea.KeyPressMsg(tab()))
@@ -132,8 +69,7 @@ func TestTabCompletesTheName(t *testing.T) {
 
 func TestArrowsMoveTheHighlight(t *testing.T) {
 	withCommands(t, []cmd.Spec{{Name: "new"}, {Name: "help"}})
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m := newTestModel(t)
 	m.composer.input.SetValue("/")
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -156,12 +92,11 @@ func TestArrowsMoveTheHighlight(t *testing.T) {
 }
 
 func TestMenuTakesRowsFromTheTranscript(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m := newTestModel(t)
 	m.composer.input.SetValue("/")
 
 	lines := m.completionLines(80)
-	if len(lines) != len(cmd.List) || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[len(lines)-1]), "/skill") {
+	if len(lines) != len(cmd.List) || !strings.Contains(ansi.Strip(lines[0]), "/new") || !strings.Contains(ansi.Strip(lines[len(lines)-1]), "/resume") {
 		t.Fatalf("menu = %q, want one row per command", lines)
 	}
 
@@ -172,9 +107,8 @@ func TestMenuTakesRowsFromTheTranscript(t *testing.T) {
 }
 
 func TestSlashNewClearsTheTranscript(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.transcript.add(block{kind: blockUserText, text: "hello"})
 	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 	m.usage = &core.Usage{In: 10, Out: 5}
@@ -198,9 +132,8 @@ func TestSlashNewClearsTheTranscript(t *testing.T) {
 
 // A prompt after /new runs in the fresh context.
 func TestSlashNewSendsTheRemainingPrompt(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.transcript.add(block{kind: blockUserText, text: "hello"})
 
 	m.composer.input.SetValue("/new summarize the last commit")
@@ -220,8 +153,7 @@ func TestSlashNewSendsTheRemainingPrompt(t *testing.T) {
 func TestEnterSubmitsPartialCommandAsText(t *testing.T) {
 	for _, input := range []string{"/", "/ne", "/r", "/sk"} {
 		t.Run(input, func(t *testing.T) {
-			m := newModel(context.Background(), "test")
-			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+			m := newTestModel(t)
 			m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 			m.composer.input.SetValue(input)
 			if _, ok := m.selectedCompletion(); !ok {
@@ -243,9 +175,8 @@ func TestEnterSubmitsPartialCommandAsText(t *testing.T) {
 // A slash line that names no command is ordinary text, so a path or a shell
 // line still reaches the model.
 func TestUnknownCommandIsSentAsText(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/bogus")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -264,9 +195,8 @@ func TestUnknownCommandIsSentAsText(t *testing.T) {
 // /ro flips the session's mode, and the status line reports it: the mode has no
 // other readout, since a successful command is not a notice.
 func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.mode = tool.NewMode(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	if got := ansi.Strip(m.statusLine()); strings.Contains(got, "read-only") {
 		t.Fatalf("status = %q, want a writable session at startup", got)
@@ -303,10 +233,9 @@ func TestSlashReadOnlyTogglesTheMode(t *testing.T) {
 func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 	for _, input := range []string{"/ro on", "/ro off run the tests"} {
 		t.Run(input, func(t *testing.T) {
-			m := newModel(context.Background(), "test")
+			m := newTestModel(t)
 			m.agent = agent.New(agent.Config{})
 			m.mode = tool.NewMode(true)
-			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 			m.composer.input.SetValue(input)
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -324,10 +253,9 @@ func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 // A word that is neither a mode nor a task is a mistake about the mode, so it
 // does not go to the model as a prompt.
 func TestSlashReadOnlyRejectsAnUnknownSubCommand(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
 	m.mode = tool.NewMode(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/ro:sometimes review this")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -343,10 +271,9 @@ func TestSlashReadOnlyRejectsAnUnknownSubCommand(t *testing.T) {
 // The menu offers the mode that is not current, so accepting the row always
 // changes something.
 func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
 	m.mode = tool.NewMode(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	for _, tc := range []struct {
 		readOnly bool
@@ -386,9 +313,8 @@ func TestReadOnlyMenuOffersTheOppositeMode(t *testing.T) {
 // The suggested row is a completion like any other: Tab fills it in and Enter
 // runs it.
 func TestReadOnlySuggestionCompletesAndRuns(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.mode = tool.NewMode(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.composer.input.SetValue("/ro:")
 
 	m.Update(tea.KeyPressMsg(tab()))
@@ -405,9 +331,8 @@ func TestReadOnlySuggestionCompletesAndRuns(t *testing.T) {
 // Without a sandbox the mode cannot be set, so the task that came with it is
 // dropped too: running it writable is the opposite of the request.
 func TestSlashReadOnlyDropsThePromptWithoutASandbox(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/ro:on review this")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -432,10 +357,9 @@ func TestSlashReadOnlySendsTheRemainingPrompt(t *testing.T) {
 		{"/ro invalid", true, "invalid"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			m := newModel(context.Background(), "test")
+			m := newTestModel(t)
 			m.agent = agent.New(agent.Config{})
 			m.mode = tool.NewMode(true)
-			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 			m.composer.input.SetValue(tc.input)
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -461,10 +385,9 @@ func TestSlashReadOnlySendsTheRemainingPrompt(t *testing.T) {
 
 // A task sent separately runs in the mode /ro set.
 func TestSlashReadOnlyTaskIsSentSeparately(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
 	m.mode = tool.NewMode(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/ro:on")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -497,8 +420,7 @@ func TestSlashReadOnlyTaskIsSentSeparately(t *testing.T) {
 func TestSlashReadOnlyRefusesWithoutASandbox(t *testing.T) {
 	for _, input := range []string{"/ro", "/ro:on", "/ro:off"} {
 		t.Run(input, func(t *testing.T) {
-			m := newModel(context.Background(), "test")
-			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+			m := newTestModel(t)
 
 			m.composer.input.SetValue(input)
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -518,11 +440,10 @@ func TestSlashReadOnlyRefusesWithoutASandbox(t *testing.T) {
 
 // The mode is a session property: a new context keeps it.
 func TestSlashNewKeepsReadOnly(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
 	m.mode = tool.NewMode(true)
 	m.mode.SetReadOnly(true)
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.composer.input.SetValue("/new")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -535,9 +456,8 @@ func TestSlashNewKeepsReadOnly(t *testing.T) {
 // /compact starts a summarization instead of a run, and holds the prompt until
 // the transcript it would run against exists.
 func TestSlashCompactStartsASummarization(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 
 	m.composer.input.SetValue("/compact")
@@ -563,9 +483,8 @@ func TestCompactStartsTheWaitingPrompt(t *testing.T) {
 			name = "nothing to compact"
 		}
 		t.Run(name, func(t *testing.T) {
-			m := newModel(context.Background(), "test")
+			m := newTestModel(t)
 			m.agent = agent.New(agent.Config{})
-			m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 			m.afterCompact = "next task"
 			m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: done}})
@@ -587,9 +506,8 @@ func TestCompactStartsTheWaitingPrompt(t *testing.T) {
 // A compaction that failed leaves the context the user wanted gone, so the
 // prompt behind it is dropped rather than run against it.
 func TestFailedCompactDropsTheWaitingPrompt(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 
 	m.afterCompact = "next task"
 	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: errors.New("summarize: boom")}})
@@ -607,7 +525,7 @@ func TestFailedCompactDropsTheWaitingPrompt(t *testing.T) {
 // The scrollback is what the user watched, so a compaction leaves a notice and
 // nothing else.
 func TestCompactionLeavesANotice(t *testing.T) {
-	m := newModel(context.Background(), "test")
+	m := newTestModel(t)
 	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 
 	m.handleEvent(agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 42, Kept: 8, Before: 91_000}})

@@ -139,8 +139,8 @@ func TestEditRequiresNew(t *testing.T) {
 	}
 
 	for _, args := range []string{
-		`{"path":"` + path + `","old":"hello"}`,
-		`{"path":"` + path + `","old":"hello","new":null}`,
+		`{"path":"` + path + `","edits":[{"old":"hello"}]}`,
+		`{"path":"` + path + `","edits":[{"old":"hello","new":null}]}`,
 	} {
 		if _, err := (Edit{}).Run(context.Background(), []byte(args)); err == nil {
 			t.Fatalf("Run(%s) succeeded, want a missing-new error", args)
@@ -151,7 +151,7 @@ func TestEditRequiresNew(t *testing.T) {
 		}
 	}
 
-	if _, err := (Edit{}).Run(context.Background(), []byte(`{"path":"`+path+`","old":"hello","new":""}`)); err != nil {
+	if _, err := (Edit{}).Run(context.Background(), []byte(`{"path":"`+path+`","edits":[{"old":"hello","new":""}]}`)); err != nil {
 		t.Fatalf("empty new should be valid: %v", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -172,7 +172,7 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 		args string
 	}{
 		{"read", (Read{}).Run, `{"path":"` + path + `"}`},
-		{"edit", (Edit{}).Run, `{"path":"` + path + `","old":"x","new":"y"}`},
+		{"edit", (Edit{}).Run, `{"path":"` + path + `","edits":[{"old":"x","new":"y"}]}`},
 	} {
 		done := make(chan error, 1)
 		go func() {

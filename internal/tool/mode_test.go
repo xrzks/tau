@@ -99,7 +99,7 @@ func TestWriteAndEditRefuseInReadOnlyMode(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Edit{mode: mode}).Run(context.Background(), []byte(`{"path":"`+path+`","old":"hello","new":"bye"}`)); err == nil {
+	if _, err := (Edit{mode: mode}).Run(context.Background(), []byte(`{"path":"`+path+`","edits":[{"old":"hello","new":"bye"}]}`)); err == nil {
 		t.Fatal("edit succeeded in read-only mode")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "hello\n" {

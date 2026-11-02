@@ -18,7 +18,7 @@ func TestEditRejectsOversizeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := (Edit{}).Run(context.Background(), []byte(`{"path":"`+path+`","old":"x","new":"y"}`))
+	_, err := (Edit{}).Run(context.Background(), []byte(`{"path":"`+path+`","edits":[{"old":"x","new":"y"}]}`))
 	if err == nil {
 		t.Fatal("edit accepted a file over the size limit")
 	}

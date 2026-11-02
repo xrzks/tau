@@ -10,12 +10,12 @@ import (
 //go:embed system.md
 var systemMD string // the embedded system prompt
 
-// buildSystem prepends the run preamble to base and appends the session's posture
-// and the available skills.
-func buildSystem(base, cwd, shell string, now time.Time, skills []Skill, readOnly bool) string {
+// buildSystem prepends the run preamble to base and appends the session's posture,
+// the project guidance and the available skills.
+func buildSystem(base, cwd, shell string, now time.Time, skills []Skill, readOnly bool, instructions *Instructions) string {
 	return fmt.Sprintf(
-		"cwd: %s\nos/arch: %s/%s\ndate: %s\nshell: %s\n\n%s%s%s",
-		cwd, runtime.GOOS, runtime.GOARCH, now.Format("2006-01-02"), shell, base, readOnlySection(readOnly), skillSection(skills),
+		"cwd: %s\nos/arch: %s/%s\ndate: %s\nshell: %s\n\n%s%s%s%s",
+		cwd, runtime.GOOS, runtime.GOARCH, now.Format("2006-01-02"), shell, base, readOnlySection(readOnly), instructions.section(), skillSection(skills),
 	)
 }
 

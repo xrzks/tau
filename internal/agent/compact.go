@@ -97,7 +97,12 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 	a.promptTokens = 0
 
 	if a.cfg.Session != nil {
-		if err := a.cfg.Session.RecordCompaction(SessionCompaction{Removed: c.Removed, Kept: c.Kept}); err != nil && a.cfg.Log != nil {
+		if err := a.cfg.Session.RecordCompaction(SessionCompaction{
+			Removed: c.Removed,
+			Kept:    c.Kept,
+			Summary: summary,
+			Task:    task != nil,
+		}); err != nil && a.cfg.Log != nil {
 			a.cfg.Log.Printf("session: %v", err)
 		}
 	}

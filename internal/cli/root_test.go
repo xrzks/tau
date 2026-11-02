@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,10 +35,10 @@ func TestMainHelpDescribesDeepSeek(t *testing.T) {
 }
 
 func TestMainRequiresDeepSeekAPIKey(t *testing.T) {
+	cliEnv(t)
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "not-a-deepseek-key")
 	t.Setenv("OPENROUTER_API_KEY", "not-a-deepseek-key")
-	t.Setenv("TAU_REASONING_EFFORT", "high")
 
 	for _, tc := range []struct {
 		name    string
@@ -52,7 +50,6 @@ func TestMainRequiresDeepSeekAPIKey(t *testing.T) {
 		{name: "custom endpoint environment", baseURL: "https://proxy.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("TAU_MODEL", "")
 			t.Setenv("TAU_BASE_URL", tc.baseURL)
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"-p", "hi"}, tc.args...)
@@ -73,7 +70,7 @@ func TestMainCustomEndpointUsesDeepSeekKey(t *testing.T) {
 	for _, source := range []string{"environment", "flags"} {
 		t.Run(source, func(t *testing.T) {
 			var gotAuth, gotPath, gotModel string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := sseServer(t, "ok", func(r *http.Request) {
 				gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
 				var body struct {
 					Model string `json:"model"`
@@ -82,15 +79,9 @@ func TestMainCustomEndpointUsesDeepSeekKey(t *testing.T) {
 					t.Errorf("decode request: %v", err)
 				}
 				gotModel = body.Model
-				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
-			}))
-			t.Cleanup(srv.Close)
+			})
 
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("XDG_STATE_HOME", t.TempDir())
-			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-			t.Setenv("TAU_REASONING_EFFORT", "high")
+			cliEnv(t)
 			t.Setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
 			t.Setenv("OPENAI_API_KEY", "wrong-key")
 			t.Setenv("OPENROUTER_API_KEY", "wrong-key")
@@ -119,18 +110,8 @@ func TestMainCustomEndpointUsesDeepSeekKey(t *testing.T) {
 
 // An empty -p would put a system-only request on the wire, so it never starts.
 func TestMainEmptyPromptRejected(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Errorf("empty -p reached the provider")
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-
-	t.Setenv("DEEPSEEK_API_KEY", "test")
-	t.Setenv("TAU_MODEL", "")
-	t.Setenv("TAU_BASE_URL", "")
-	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
+	srv := sseServer(t, "ok", func(*http.Request) { t.Error("empty -p reached the provider") })
+	state := cliEnv(t)
 
 	var stdout, stderr bytes.Buffer
 	code := Main([]string{"-p", "", "--base-url", srv.URL}, &stdout, &stderr)
@@ -151,15 +132,11 @@ func TestMainEmptyPromptRejected(t *testing.T) {
 
 func TestMainListsSkillsInSystemPrompt(t *testing.T) {
 	var body []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(srv.Close)
+	srv := sseServer(t, "ok", func(r *http.Request) { body, _ = io.ReadAll(r.Body) })
+	cliEnv(t)
 
 	home := t.TempDir()
+	t.Setenv("HOME", home)
 	skill := filepath.Join(home, ".agents", "skills", "review")
 	if err := os.MkdirAll(skill, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -168,13 +145,6 @@ func TestMainListsSkillsInSystemPrompt(t *testing.T) {
 	if err := os.WriteFile(path, []byte("---\nname: review\ndescription: Review a diff.\n---\n"), 0o644); err != nil {
 		t.Fatalf("write skill: %v", err)
 	}
-
-	t.Setenv("HOME", home)
-	t.Setenv("DEEPSEEK_API_KEY", "test")
-	t.Setenv("TAU_MODEL", "")
-	t.Setenv("TAU_BASE_URL", "")
-	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	if code := Main([]string{"-p", "hi", "--base-url", srv.URL}, &stdout, &stderr); code != 0 {
@@ -190,25 +160,14 @@ func TestMainListsSkillsInSystemPrompt(t *testing.T) {
 }
 
 func TestMainAnnouncesNoSandbox(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(srv.Close)
+	srv := sseServer(t, "ok", nil)
 
 	for _, tc := range []struct{ reason, want string }{
 		{sandbox.DisabledReason, "read and write anywhere"},
 		{sandbox.ForeignReason, "did not launch"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("DEEPSEEK_API_KEY", "test")
-			t.Setenv("TAU_MODEL", "")
-			t.Setenv("TAU_BASE_URL", "")
-			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-			state := t.TempDir()
-			t.Setenv("XDG_STATE_HOME", state)
+			state := cliEnv(t)
 			t.Setenv(sandbox.NoSandboxEnv, tc.reason)
 
 			var stdout, stderr bytes.Buffer
@@ -234,8 +193,9 @@ func TestMainAnnouncesNoSandbox(t *testing.T) {
 }
 
 func TestInvalidReasoningEffortIsUsageError(t *testing.T) {
-	t.Setenv("DEEPSEEK_API_KEY", "test")
+	cliEnv(t)
 	t.Setenv("TAU_REASONING_EFFORT", "")
+	t.Setenv("DEEPSEEK_API_KEY", "test")
 
 	var stdout, stderr bytes.Buffer
 	code := Main([]string{"-p", "hi", "-reasoning-effort", "huge"}, &stdout, &stderr)
@@ -258,20 +218,13 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 		return 0, w.err
 	}
 	w.writesBeforeFailure--
+
 	return len(p), nil
 }
 
 func TestMainHeadlessOutputFailure(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(srv.Close)
-
-	t.Setenv("DEEPSEEK_API_KEY", "test")
-	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	srv := sseServer(t, "ok", nil)
+	cliEnv(t)
 
 	for _, tc := range []struct {
 		name                string
@@ -284,7 +237,7 @@ func TestMainHeadlessOutputFailure(t *testing.T) {
 			writeErr := errors.New("output unavailable")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
 			var stderr bytes.Buffer
-			code := Main([]string{"-p", "hi", "--base-url", srv.URL, "--reasoning-effort", "high"}, stdout, &stderr)
+			code := Main([]string{"-p", "hi", "--base-url", srv.URL}, stdout, &stderr)
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stderr = %q", code, stderr.String())
 			}
@@ -353,6 +306,7 @@ func TestMainWithoutPromptRequiresATerminal(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open %s: %v", os.DevNull, err)
 				}
+
 				return f, func() { _ = f.Close() }
 			},
 		},
@@ -363,6 +317,7 @@ func TestMainWithoutPromptRequiresATerminal(t *testing.T) {
 				if err != nil {
 					t.Fatalf("pipe: %v", err)
 				}
+
 				return r, func() { _ = r.Close(); _ = w.Close() }
 			},
 		},
@@ -375,7 +330,8 @@ func TestMainWithoutPromptRequiresATerminal(t *testing.T) {
 			defer func() { os.Stdin = old }()
 
 			var stdout, stderr bytes.Buffer
-			if code := Main(nil, &stdout, &stderr); code != 2 {
+			code := Main(nil, &stdout, &stderr)
+			if code != 2 {
 				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 			}
 			if got := stderr.String(); got != "tau: stdin is not a terminal; use -p to run headless\n" {

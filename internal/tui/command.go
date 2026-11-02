@@ -24,6 +24,8 @@ func (m *model) runCommand(c cmd.Command) (tea.Cmd, bool) {
 		rest = m.readOnlyCommand(c.Sub, c.Args)
 	case "skill":
 		run = m.skillCommand(c.Sub, c.Args)
+	case "resume":
+		m.resumeCommand(c.Sub, c.Args)
 	default:
 		return nil, false
 	}
@@ -89,6 +91,9 @@ func (m *model) setReadOnly(on bool) bool {
 	}
 
 	m.mode.SetReadOnly(on)
+	if m.agent != nil {
+		m.agent.RecordConfig()
+	}
 
 	return true
 }

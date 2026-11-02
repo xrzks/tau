@@ -76,6 +76,9 @@ type ResultPart struct {
 	CallID  string `json:"call_id"`
 	Content string `json:"content,omitempty"`
 	IsError bool   `json:"is_error,omitempty"`
+	// Interrupted marks a result tau supplied because the call did not finish:
+	// the user cancelled the run, or the process ended before the tool returned.
+	Interrupted bool `json:"interrupted,omitempty"`
 	// Images are the pictures this result carries, in order. They are only set
 	// on a successful call, and only a read produces them.
 	Images []ImagePart `json:"images,omitempty"`

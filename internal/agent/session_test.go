@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -262,5 +263,88 @@ func TestSessionRecordsCompaction(t *testing.T) {
 	var first map[string]any
 	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first["type"] != "meta" {
 		t.Fatalf("first record = %v, %v; want the meta line", first, err)
+	}
+}
+
+// /new leaves a boundary in the file, so a later replay does not carry the old
+// context into the new one.
+func TestResetRecordsANewBoundary(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
+	var buf bytes.Buffer
+	a.cfg.Session = newTestSession(&buf)
+	a.messages = history()
+
+	a.Reset()
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	var marker map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &marker); err != nil {
+		t.Fatalf("marker line: %v", err)
+	}
+	if marker["type"] != "new" {
+		t.Fatalf("last record = %v, want a new boundary", marker)
+	}
+	if len(a.messages) != 0 {
+		t.Fatalf("messages = %d, want the context dropped", len(a.messages))
+	}
+}
+
+// Runtime configuration is appended where it changes, not only at startup.
+func TestConfigChangesAreRecorded(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
+	var buf bytes.Buffer
+	a.cfg.Session = newTestSession(&buf)
+	if err := a.cfg.Session.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+
+	a.SetReasoningEffort("max")
+	a.cfg.Mode.SetReadOnly(true)
+	a.RecordConfig()
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	var effort, readOnly map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-2]), &effort); err != nil {
+		t.Fatalf("effort line: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &readOnly); err != nil {
+		t.Fatalf("read-only line: %v", err)
+	}
+	if effort["type"] != "config" || effort["effort"] != "max" || effort["model"] != "deepseek-flash" {
+		t.Fatalf("effort record = %v", effort)
+	}
+	if readOnly["type"] != "config" || readOnly["read_only"] != true {
+		t.Fatalf("read-only record = %v", readOnly)
+	}
+}
+
+// A configuration flip before the first turn is staged with the meta line, so
+// a session that never sends a message still leaves no file, and the order in
+// the file stays the order of events.
+func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
+		t.Fatalf("RecordMeta: %v", err)
+	}
+	readOnly := true
+	if err := s.RecordConfig(SessionConfig{Effort: "max", ReadOnly: &readOnly}); err != nil {
+		t.Fatalf("RecordConfig: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("staged records wrote %q, want nothing before the first message", buf.String())
+	}
+
+	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("records = %d, want meta, config and message:\n%s", len(lines), buf.String())
+	}
+	for i, want := range []string{`"type":"meta"`, `"type":"config"`, `"role":"user"`} {
+		if !strings.Contains(lines[i], want) || !strings.Contains(lines[i], `"seq":`+strconv.Itoa(i+1)) {
+			t.Fatalf("line %d = %s, want %s with seq %d", i, lines[i], want, i+1)
+		}
 	}
 }
