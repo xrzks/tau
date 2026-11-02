@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -98,8 +100,8 @@ func TestWrappedRowStaysWithinWidth(t *testing.T) {
 	}
 }
 
-// The theme paints a background behind every cell, so a row that underfills
-// the terminal would show the terminal's own background as a stripe.
+// Every row is padded to the terminal width, so a row that underfills it cannot
+// leave cells from the previous frame behind.
 func TestLayoutFillsEveryRow(t *testing.T) {
 	m := scrollModel(t, 20)
 	m.transcript.add(block{kind: blockUserText, text: "hi"})
@@ -118,19 +120,45 @@ func TestLayoutFillsEveryRow(t *testing.T) {
 	}
 }
 
-// The terminal's own colours are the theme's base and text, so the cells the
-// app never paints — the alt-screen clear and whatever the terminal erases
-// with the default background — show the palette, not the terminal's scheme.
+// The app sets no background colour, so the terminal's own shows through, and
+// sets the theme's text so whatever it draws with the default pen is readable.
 func TestViewSetsTerminalColours(t *testing.T) {
 	m := scrollModel(t, 3)
 	v := m.View()
 
-	if v.BackgroundColor != colBase {
-		t.Errorf("background = %v, want %v", v.BackgroundColor, colBase)
+	if v.BackgroundColor != nil {
+		t.Errorf("background = %v, want nil so the terminal's own shows through", v.BackgroundColor)
 	}
 	if v.ForegroundColor != colText {
 		t.Errorf("foreground = %v, want %v", v.ForegroundColor, colText)
 	}
+}
+
+// Nothing but the user band may paint a background, so the terminal's own shows
+// through the transcript, the prompt and the chrome.
+func TestViewPaintsNoBaseBackground(t *testing.T) {
+	m := scrollModel(t, 10)
+	m.transcript.add(block{kind: blockUserText, text: "hi"})
+	m.transcript.add(block{kind: blockAssistantText, text: "hello **there**\n\n`code`"})
+	m.transcript.add(block{kind: blockToolCall, name: "bash", text: "false", failed: true})
+	m.transcript.add(block{kind: blockNotice, text: "interrupted"})
+	m.composer.input.SetValue("ask")
+
+	if baseBg := sgrBackground(t, hexBase); strings.Contains(m.View().Content, baseBg) {
+		t.Errorf("view paints the base background %s", baseBg)
+	}
+}
+
+// sgrBackground is a palette hex colour as SGR background parameters, so a check
+// does not depend on how a sequence groups its parameters.
+func sgrBackground(t *testing.T, hex string) string {
+	t.Helper()
+	n, err := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	if err != nil {
+		t.Fatalf("colour %q: %v", hex, err)
+	}
+
+	return fmt.Sprintf("48;2;%d;%d;%d", n>>16, (n>>8)&0xff, n&0xff)
 }
 
 // A tab, a carriage return and an escape sequence have no cell width, but the

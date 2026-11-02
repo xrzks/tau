@@ -177,7 +177,7 @@ const maxCompletionRows = 8
 // above the prompt.
 func (c *composer) menuLines(width int, matches []completion) []string {
 	if c.filesLoading() {
-		return []string{padWith(styleCompletionDesc.Render("  Loading files..."), width, styleBase)}
+		return []string{pad(styleCompletionDesc.Render("  Loading files..."), width)}
 	}
 	if len(matches) == 0 {
 		return nil
@@ -205,7 +205,7 @@ func (c *composer) menuLines(width int, matches []completion) []string {
 		if item.desc != "" {
 			line += "  " + styleCompletionDesc.Render(item.desc)
 		}
-		lines = append(lines, padWith(line, width, styleBase))
+		lines = append(lines, pad(line, width))
 	}
 
 	return lines

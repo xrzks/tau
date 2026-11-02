@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -61,8 +62,9 @@ func TestPricingStatusLine(t *testing.T) {
 			}
 		})
 	}
-	if styleStatusPeak.GetForeground() != colLove || styleStatusPeak.GetBackground() != colBase {
-		t.Fatal("peak indicator must use Rose Pine Love on the base background")
+	bg := styleStatusPeak.GetBackground()
+	if styleStatusPeak.GetForeground() != colLove || bg != (lipgloss.NoColor{}) {
+		t.Fatal("peak indicator must use Rose Pine Love with no background of its own")
 	}
 }
 

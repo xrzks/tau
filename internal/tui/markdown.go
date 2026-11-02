@@ -127,10 +127,9 @@ func markdownStyles() md.StyleConfig {
 	return md.StyleConfig{
 		Document: md.StyleBlock{
 			StylePrimitive: md.StylePrimitive{
-				BlockPrefix:     "\n",
-				BlockSuffix:     "\n",
-				Color:           mdPtr(hexText),
-				BackgroundColor: mdPtr(hexBase),
+				BlockPrefix: "\n",
+				BlockSuffix: "\n",
+				Color:       mdPtr(hexText),
 			},
 		},
 		BlockQuote: md.StyleBlock{
@@ -186,9 +185,6 @@ func markdownStyles() md.StyleConfig {
 		},
 
 		Table: md.StyleTable{
-			StyleBlock: md.StyleBlock{
-				StylePrimitive: md.StylePrimitive{BackgroundColor: mdPtr(hexBase)},
-			},
 			CenterSeparator: mdPtr("┼"),
 			ColumnSeparator: mdPtr("│"),
 			RowSeparator:    mdPtr("─"),

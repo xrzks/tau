@@ -13,7 +13,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
@@ -604,11 +603,9 @@ func (m *model) View() tea.View {
 	rows, inputTop := m.layout()
 	v := tea.NewView(strings.Join(rows, "\n"))
 	v.AltScreen = true
-	// The terminal's own colours are the theme's base and text, so the cells the app
-	// never paints — the alt-screen clear and everything the terminal erases with the
-	// default background instead of the pen colour — match the rows instead of
-	// showing the terminal's scheme.
-	v.BackgroundColor = colBase
+	// No background colour is set, so the terminal keeps its own and the cells
+	// the app never paints stay transparent. The foreground is still the theme's
+	// text, so whatever the terminal draws with the default pen is readable.
 	v.ForegroundColor = colText
 	// Cell motion enables the wheel; the cost is native click-drag selection,
 	// which most terminals keep on shift+drag.
@@ -681,7 +678,7 @@ func (m *model) layout() ([]string, int) {
 
 	inputTop := len(rows)
 	for _, line := range inputLines {
-		rows = append(rows, padWith(strings.TrimRight(line, " "), m.width, styleBase))
+		rows = append(rows, pad(strings.TrimRight(line, " "), m.width))
 	}
 
 	rows = append(rows, rule)
@@ -760,7 +757,7 @@ func (m *model) statusLineAt(now time.Time) string {
 		right = append(right, styleStatusThinking.Render(m.thinking))
 	}
 
-	return padWith(joinStatus(m.width, strings.Join(left, styleStatusBar.Render("  ")), strings.Join(right, styleStatusBar.Render("  "))), m.width, styleStatusBar)
+	return pad(joinStatus(m.width, strings.Join(left, "  "), strings.Join(right, "  ")), m.width)
 }
 
 // formatTokens abbreviates a token count to at most six cells: exact below a
@@ -794,7 +791,7 @@ func joinStatus(width int, left, right string) string {
 		left = strings.TrimRight(ansi.Truncate(left, maxLeft, ""), " ")
 	}
 
-	return left + styleStatusBar.Render(strings.Repeat(" ", width-ansi.StringWidth(left)-rightW)) + right
+	return left + strings.Repeat(" ", width-ansi.StringWidth(left)-rightW) + right
 }
 
 // chromeRows is the rows layout spends outside the transcript and the prompt:
@@ -821,26 +818,28 @@ func ruleWithLabel(width int, label string) string {
 		return padLine(label, width)
 	}
 
-	return lead + label + styleBase.Render(" ") + styleRule.Render(strings.Repeat("─", width-used))
+	return lead + label + " " + styleRule.Render(strings.Repeat("─", width-used))
 }
 
 func padLine(s string, width int) string {
-	// The viewport pads with unstyled spaces; drop them so padWith can paint
-	// the base background behind the rest of the row.
-	return padWith(strings.TrimRight(s, " "), width, styleBase)
+	// The viewport pads with spaces; drop them so the row is padded once, from
+	// the width of its text.
+	return pad(strings.TrimRight(s, " "), width)
 }
 
-func padWith(s string, width int, style lipgloss.Style) string {
+// pad cuts s to width cells and fills the rest of the row with plain spaces, so a
+// new frame overwrites the one before it without painting a background.
+func pad(s string, width int) string {
 	if width <= 0 {
 		return s
 	}
 	row := ansi.Truncate(s, width, "")
-	pad := width - ansi.StringWidth(row)
-	if pad <= 0 {
+	gap := width - ansi.StringWidth(row)
+	if gap <= 0 {
 		return row
 	}
 
-	return row + style.Render(strings.Repeat(" ", pad))
+	return row + strings.Repeat(" ", gap)
 }
 
 func clamp(v, lo, hi int) int {
