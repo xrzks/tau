@@ -75,7 +75,7 @@ func (s *fakeStream) Close() error {
 
 type fakeTool struct {
 	name string
-	run  func(context.Context, json.RawMessage) (string, error)
+	run  func(context.Context, json.RawMessage) (core.ToolOutput, error)
 }
 
 func (f *fakeTool) Name() string { return f.name }
@@ -84,7 +84,7 @@ func (f *fakeTool) Schema() core.Schema {
 	return core.Schema{Name: f.name, Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
 }
 
-func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	return f.run(ctx, args)
 }
 
@@ -95,21 +95,21 @@ func call(id, name, args string) *core.CallPart {
 }
 
 func echoTool() *fakeTool {
-	return &fakeTool{name: "echo", run: func(_ context.Context, args json.RawMessage) (string, error) {
+	return &fakeTool{name: "echo", run: func(_ context.Context, args json.RawMessage) (core.ToolOutput, error) {
 		var a struct {
 			X string `json:"x"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
-			return "", fmt.Errorf("echo: invalid arguments: %w", err)
+			return core.ToolOutput{}, fmt.Errorf("echo: invalid arguments: %w", err)
 		}
 
-		return a.X, nil
+		return core.ToolOutput{Text: a.X}, nil
 	}}
 }
 
 func failTool() *fakeTool {
-	return &fakeTool{name: "fail", run: func(context.Context, json.RawMessage) (string, error) {
-		return "", errors.New("boom")
+	return &fakeTool{name: "fail", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
+		return core.ToolOutput{}, errors.New("boom")
 	}}
 }
 
@@ -531,10 +531,10 @@ func TestCancelMidToolClosesEveryCall(t *testing.T) {
 	started := make(chan struct{})
 	var once sync.Once
 
-	blocking := &fakeTool{name: "block", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+	blocking := &fakeTool{name: "block", run: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
 		once.Do(func() { close(started) })
 		<-ctx.Done()
-		return "", ctx.Err()
+		return core.ToolOutput{}, ctx.Err()
 	}}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -790,10 +790,10 @@ func TestCallStartCarriesTheToolSummary(t *testing.T) {
 }
 
 func TestToolTimeoutForUncooperativeTool(t *testing.T) {
-	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
 		<-ctx.Done()
 
-		return "", ctx.Err()
+		return core.ToolOutput{}, ctx.Err()
 	}}
 	p := &fakeProvider{steps: []fakeStep{
 		{chunks: []core.Chunk{{Call: call("c1", "stubborn", `{}`)}}},
@@ -819,8 +819,8 @@ func TestToolTimeoutForUncooperativeTool(t *testing.T) {
 // A tool that returns output and an error keeps its output, and the loop
 // appends the error once, for the model.
 func TestToolErrorNoteJoinsTheOutput(t *testing.T) {
-	partial := &fakeTool{name: "partial", run: func(context.Context, json.RawMessage) (string, error) {
-		return "kept\n", &tool.ExitError{Code: 3}
+	partial := &fakeTool{name: "partial", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
+		return core.ToolOutput{Text: "kept\n"}, &tool.ExitError{Code: 3}
 	}}
 	p := &fakeProvider{steps: []fakeStep{
 		{chunks: []core.Chunk{{Call: call("c1", "partial", `{}`)}}},
@@ -972,12 +972,12 @@ func (t *unboundedTool) Meta(json.RawMessage) tool.Meta {
 	return tool.Meta{Offered: true, Unbounded: true}
 }
 
-func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (string, error) {
+func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
 	select {
 	case <-t.release:
-		return "- scope: tui", nil
+		return core.ToolOutput{Text: "- scope: tui"}, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return core.ToolOutput{}, ctx.Err()
 	}
 }
 

@@ -47,30 +47,30 @@ type editArgs struct {
 }
 
 // Run implements Tool.
-func (e Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	if !e.Meta(nil).Offered {
-		return "", fmt.Errorf("edit: the session is read-only")
+		return core.ToolOutput{}, fmt.Errorf("edit: the session is read-only")
 	}
 	a, err := decode[editArgs]("edit", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return "", required("edit", "path")
+		return core.ToolOutput{}, required("edit", "path")
 	}
 	if a.Old == "" {
-		return "", fmt.Errorf("edit: old must not be empty")
+		return core.ToolOutput{}, fmt.Errorf("edit: old must not be empty")
 	}
 	if a.New == nil {
-		return "", fmt.Errorf("edit: new is required (use an empty string to delete)")
+		return core.ToolOutput{}, fmt.Errorf("edit: new is required (use an empty string to delete)")
 	}
 
 	data, info, err := readFileBounded(a.Path)
 	if err != nil {
-		return "", fmt.Errorf("edit: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("edit: %w", err)
 	}
 	if isBinary(data) {
-		return "", fmt.Errorf("edit: %s is binary", a.Path)
+		return core.ToolOutput{}, fmt.Errorf("edit: %s is binary", a.Path)
 	}
 
 	content := string(data)
@@ -85,14 +85,14 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	}
 	switch len(positions) {
 	case 0:
-		return "", fmt.Errorf("edit: old text not found in %s", a.Path)
+		return core.ToolOutput{}, fmt.Errorf("edit: old text not found in %s", a.Path)
 	case 1:
 	default:
 		lines := make([]string, len(positions))
 		for i, pos := range positions {
 			lines[i] = strconv.Itoa(lineAt(content, pos))
 		}
-		return "", fmt.Errorf(
+		return core.ToolOutput{}, fmt.Errorf(
 			"edit: old text matched %d times at lines %s in %s; include more context to make it unique",
 			len(positions), strings.Join(lines, ", "), a.Path,
 		)
@@ -100,10 +100,10 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (string, error) {
 
 	updated := content[:positions[0]] + newText + content[positions[0]+len(old):]
 	if err := writeAtomic(a.Path, []byte(updated), info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("edit: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("edit: %w", err)
 	}
 
-	return fmt.Sprintf("replaced 1 occurrence in %s", a.Path), nil
+	return core.ToolOutput{Text: fmt.Sprintf("replaced 1 occurrence in %s", a.Path)}, nil
 }
 
 // matchPositions returns every start offset of old in content, including

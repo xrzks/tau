@@ -161,3 +161,27 @@ func TestHeadlessSinkDone(t *testing.T) {
 		t.Fatalf("stdout = %q, want only the answer", stdout.String())
 	}
 }
+
+// An image read shows nothing on stdout, but its notice reaches stderr: the
+// successful read preview is intentionally hidden.
+func TestHeadlessImageNotice(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, finish := headlessSink(&stdout, &stderr, nil)
+	call := &core.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
+	text := "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png"
+
+	sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "/tmp/shot.png"})
+	sink(agent.Event{Kind: agent.EventNotice, Text: text})
+	sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: text})
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := stdout.String(); got != "" {
+		t.Fatalf("stdout = %q, want nothing", got)
+	}
+	want := "[tool] read /tmp/shot.png\n[notice] " + text + "\n[tool] read -> 1 line\n"
+	if got := stderr.String(); got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}

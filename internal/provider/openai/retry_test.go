@@ -114,7 +114,7 @@ func TestRetryAfter(t *testing.T) {
 }
 
 func TestTruncatedStreamIsTransient(t *testing.T) {
-	stream := newSSEStream(io.NopCloser(strings.NewReader("data: " + textFrame(t, "par") + "\n\n")))
+	stream := newSSEStream(io.NopCloser(strings.NewReader("data: "+textFrame(t, "par")+"\n\n")), false)
 	_, _, _, err := collectResult(t, stream)
 	var transient *core.TransientError
 	if !errors.As(err, &transient) {

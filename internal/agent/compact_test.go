@@ -354,11 +354,15 @@ func TestSummaryWindowsRespectTheLimit(t *testing.T) {
 	for i, w := range windows {
 		// One message overflows a window of its own; more means the grouping
 		// stopped working.
-		if len(w) > 5_000+len("user: \n") {
-			t.Fatalf("window %d = %d bytes, want at most one message over the limit", i, len(w))
+		if len(w.text) > 5_000+len("user: \n") {
+			t.Fatalf("window %d = %d bytes, want at most one message over the limit", i, len(w.text))
 		}
 	}
-	if got := strings.Count(strings.Join(windows, ""), "user: "); got != len(head) {
+	all := make([]string, len(windows))
+	for i, w := range windows {
+		all[i] = w.text
+	}
+	if got := strings.Count(strings.Join(all, ""), "user: "); got != len(head) {
 		t.Fatalf("rendered %d messages, want %d", got, len(head))
 	}
 }

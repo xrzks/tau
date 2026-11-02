@@ -126,6 +126,7 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 		fmt.Fprintf(stderr, "tau: %v\n", err)
 		return 2
 	}
+	p.reportWarnings(stderr)
 	if opts.DryRun {
 		fmt.Fprintln(stdout, p.command())
 		return 0

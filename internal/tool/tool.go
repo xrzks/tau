@@ -16,7 +16,7 @@ import (
 type Tool interface {
 	Name() string
 	Schema() core.Schema
-	Run(ctx context.Context, args json.RawMessage) (string, error)
+	Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error)
 	// Meta describes one call: how to label it, whether the session offers it, and
 	// how it is bounded in time. args is nil when only the tool is described.
 	Meta(args json.RawMessage) Meta
@@ -66,14 +66,14 @@ func (ts Tools) Schemas() []core.Schema {
 }
 
 // Run dispatches one call.
-func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (string, error) {
+func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (core.ToolOutput, error) {
 	for _, t := range ts {
 		if t.Name() == name {
 			return t.Run(ctx, args)
 		}
 	}
 
-	return "", fmt.Errorf("unknown tool %q", name)
+	return core.ToolOutput{}, fmt.Errorf("unknown tool %q", name)
 }
 
 // Meta returns the tool's description of one call. An unknown tool has none, so

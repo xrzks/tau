@@ -17,7 +17,7 @@ func TestSSELineLimit(t *testing.T) {
 					if ending != "" {
 						body += "\ndata: [DONE]\n\n"
 					}
-					s := newSSEStream(io.NopCloser(strings.NewReader(body)))
+					s := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
 					defer s.Close()
 					frame, err := s.nextData()
 					if size > maxSSELineBytes {
@@ -46,7 +46,7 @@ func TestSSELineLimit(t *testing.T) {
 
 func TestSSEUnterminatedLineStopsReading(t *testing.T) {
 	r := &repeatingByteReader{}
-	s := newSSEStream(io.NopCloser(r))
+	s := newSSEStream(io.NopCloser(r), false)
 	defer s.Close()
 	if _, err := s.Recv(); err == nil || !strings.Contains(err.Error(), "SSE line exceeds") {
 		t.Fatalf("error = %v, want line limit error", err)
@@ -85,7 +85,7 @@ func TestSSEEventLimit(t *testing.T) {
 				if terminated {
 					body.WriteByte('\n')
 				}
-				s := newSSEStream(io.NopCloser(strings.NewReader(body.String())))
+				s := newSSEStream(io.NopCloser(strings.NewReader(body.String())), false)
 				defer s.Close()
 				frame, err := s.nextData()
 				if size > maxSSEEventBytes {
@@ -106,7 +106,7 @@ func TestSSEEventLimit(t *testing.T) {
 func TestSSEOversizedLineDiscardsPartialEvent(t *testing.T) {
 	// A valid payload before an oversized ignored line must not be delivered.
 	body := "data: " + textFrame(t, "must not escape") + "\n:" + strings.Repeat("x", maxSSELineBytes)
-	s := newSSEStream(io.NopCloser(strings.NewReader(body)))
+	s := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
 	defer s.Close()
 	chunk, err := s.Recv()
 	if err == nil || !strings.Contains(err.Error(), "SSE line exceeds") || chunk.Text != "" {
@@ -127,7 +127,7 @@ func TestSSEToolArgumentLimit(t *testing.T) {
 				remaining -= n
 			}
 			body.WriteString("data: " + callFrame(t, 0, "", "", `"}`) + "\n\ndata: [DONE]\n\n")
-			s := newSSEStream(io.NopCloser(strings.NewReader(body.String())))
+			s := newSSEStream(io.NopCloser(strings.NewReader(body.String())), false)
 			_, calls, _, err := collectResult(t, s)
 			if extra == 0 {
 				if err != io.EOF || len(calls) != 2 || len(calls[1].Args) != maxToolArgumentBytes {
@@ -170,7 +170,7 @@ func TestSSETotalArgumentLimit(t *testing.T) {
 				readers = append(readers, strings.NewReader("data: "+callFrame(t, 0, "", "", " ")+"\n\n"))
 			}
 			readers = append(readers, strings.NewReader("data: [DONE]\n\n"))
-			s := newSSEStream(io.NopCloser(io.MultiReader(readers...)))
+			s := newSSEStream(io.NopCloser(io.MultiReader(readers...)), false)
 			_, calls, _, err := collectResult(t, s)
 			if extra {
 				if err == nil || !strings.Contains(err.Error(), "total tool arguments exceed") || len(calls) != 0 {
@@ -201,7 +201,7 @@ func TestSSEToolCallLimit(t *testing.T) {
 				input += "data: " + callFrame(t, maxStreamToolCalls, "", "read", "") + "\n\n"
 			}
 			input += "data: [DONE]\n\n"
-			s := newSSEStream(io.NopCloser(strings.NewReader(input)))
+			s := newSSEStream(io.NopCloser(strings.NewReader(input)), false)
 			_, calls, _, err := collectResult(t, s)
 			if extra {
 				if err == nil || !strings.Contains(err.Error(), "tool call limit") || len(calls) != 0 {

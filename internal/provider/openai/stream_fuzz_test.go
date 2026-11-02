@@ -26,7 +26,7 @@ func FuzzSSEParser(f *testing.F) {
 		newStream := func() *sseStream {
 			return newSSEStream(io.NopCloser(&fragmentedSSEReader{
 				Reader: strings.NewReader(input), width: int(width) + 1,
-			}))
+			}), false)
 		}
 		s := newStream()
 		defer s.Close()

@@ -173,13 +173,13 @@ func timeoutOverride(ms int) time.Duration {
 }
 
 // Run implements Tool.
-func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	a, err := decode[bashArgs]("bash", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.Command == "" {
-		return "", required("bash", "command")
+		return core.ToolOutput{}, required("bash", "command")
 	}
 
 	argv := b.argv(a.Command)
@@ -193,7 +193,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 	cmd.Stderr = buf
 
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("bash: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("bash: %w", err)
 	}
 
 	done := make(chan error, 1)
@@ -204,17 +204,17 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		if errors.Is(err, exec.ErrWaitDelay) {
 			// The shell exited cleanly, but a background child still held the
 			// output pipes, so WaitDelay closed them.
-			return buf.text() + "[tau: command exited; background children still hold the output]\n", nil
+			return core.ToolOutput{Text: buf.text() + "[tau: command exited; background children still hold the output]\n"}, nil
 		}
 		if err == nil {
-			return buf.text(), nil
+			return core.ToolOutput{Text: buf.text()}, nil
 		}
 		code := -1
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			code = exit.ExitCode()
 		}
-		return buf.text(), &ExitError{Code: code}
+		return core.ToolOutput{Text: buf.text()}, &ExitError{Code: code}
 
 	case <-ctx.Done():
 		// Kill the whole process group so background children die too.
@@ -224,11 +224,11 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// The agent renders the timeout message; the tool reports what the
 			// command managed to print before the deadline.
-			return buf.text(), ctx.Err()
+			return core.ToolOutput{Text: buf.text()}, ctx.Err()
 		}
 
 		// Interrupted: partial output is discarded.
-		return "", ctx.Err()
+		return core.ToolOutput{}, ctx.Err()
 	}
 }
 

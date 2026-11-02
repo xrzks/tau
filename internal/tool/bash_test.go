@@ -11,10 +11,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/xrzks/tau/internal/core"
 )
 
 func TestBashNonzeroExit(t *testing.T) {
-	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo out; exit 3"}`))
+	res, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo out; exit 3"}`))
+	out := res.Text
 
 	var exit *ExitError
 	if !errors.As(err, &exit) {
@@ -29,7 +32,8 @@ func TestBashNonzeroExit(t *testing.T) {
 }
 
 func TestBashErrorOutput(t *testing.T) {
-	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo boom >&2; exit 2"}`))
+	res, err := Bash{}.Run(context.Background(), []byte(`{"command":"echo boom >&2; exit 2"}`))
+	out := res.Text
 
 	var exit *ExitError
 	if !errors.As(err, &exit) {
@@ -51,7 +55,8 @@ func TestBashTimeoutKillsProcessGroup(t *testing.T) {
 	defer cancel()
 
 	started := time.Now()
-	out, err := Bash{}.Run(ctx, []byte(`{"command":`+quote(command)+`}`))
+	res, err := Bash{}.Run(ctx, []byte(`{"command":`+quote(command)+`}`))
+	out := res.Text
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want a deadline", err)
 	}
@@ -74,7 +79,8 @@ func TestBashContextCancelDiscardsOutput(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
 
-	out, err := Bash{}.Run(ctx, []byte(`{"command":"echo partial; sleep 5"}`))
+	res, err := Bash{}.Run(ctx, []byte(`{"command":"echo partial; sleep 5"}`))
+	out := res.Text
 	if err == nil {
 		t.Fatal("error = nil, want cancellation")
 	}
@@ -162,7 +168,7 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		run  func(context.Context, json.RawMessage) (string, error)
+		run  func(context.Context, json.RawMessage) (core.ToolOutput, error)
 		args string
 	}{
 		{"read", (Read{}).Run, `{"path":"` + path + `"}`},
@@ -187,7 +193,8 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 func TestBashOutputIsBounded(t *testing.T) {
 	// The flood comes first and the failure last, because the tail is the part
 	// worth keeping: the cap has to hold on to it.
-	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"yes x | head -c 8000000; echo boom >&2; exit 1"}`))
+	res, err := Bash{}.Run(context.Background(), []byte(`{"command":"yes x | head -c 8000000; echo boom >&2; exit 1"}`))
+	out := res.Text
 
 	var exit *ExitError
 	if !errors.As(err, &exit) || exit.Code != 1 {
@@ -283,7 +290,8 @@ func TestOutputBufferTailWraps(t *testing.T) {
 
 func TestBashDoesNotWaitForBackgroundChild(t *testing.T) {
 	started := time.Now()
-	out, err := Bash{}.Run(context.Background(), []byte(`{"command":"(sleep 5 &) ; echo started"}`))
+	res, err := Bash{}.Run(context.Background(), []byte(`{"command":"(sleep 5 &) ; echo started"}`))
+	out := res.Text
 	if err != nil {
 		t.Fatalf("bash: %v", err)
 	}

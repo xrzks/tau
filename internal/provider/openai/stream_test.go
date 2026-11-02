@@ -11,7 +11,7 @@ func TestSSEFinalFrameWithoutNewline(t *testing.T) {
 	for _, terminal := range []string{"[DONE]", finishFrame(t, "stop")} {
 		t.Run(terminal, func(t *testing.T) {
 			body := "data: " + textFrame(t, "ok") + "\n\ndata: " + terminal
-			stream := newSSEStream(io.NopCloser(strings.NewReader(body)))
+			stream := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
 			text, calls, _ := collect(t, stream)
 			if text != "ok" || len(calls) != 0 {
 				t.Fatalf("text = %q, calls = %+v; want ok and no calls", text, calls)
@@ -22,7 +22,7 @@ func TestSSEFinalFrameWithoutNewline(t *testing.T) {
 
 func TestSSELengthIsTruncatedSuccess(t *testing.T) {
 	body := "data: " + textFrame(t, "partial") + "\n\ndata: " + finishFrame(t, "length") + "\n\ndata: [DONE]\n\n"
-	stream := newSSEStream(io.NopCloser(strings.NewReader(body)))
+	stream := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
 	text, calls, notices, err := collectNotices(t, stream)
 	if err != io.EOF {
 		t.Fatalf("error = %v, want io.EOF", err)
@@ -48,7 +48,7 @@ func TestSSEPreservesReadErrorAfterFinalData(t *testing.T) {
 				body += "data: " + terminal // data and error returned by the same ReadString
 			}
 			reader := io.MultiReader(strings.NewReader(body), &onceErrorReader{err: readErr})
-			stream := newSSEStream(io.NopCloser(reader))
+			stream := newSSEStream(io.NopCloser(reader), false)
 			_, calls, _, err := collectResult(t, stream)
 			if !errors.Is(err, readErr) {
 				t.Fatalf("error = %v, want original read error", err)

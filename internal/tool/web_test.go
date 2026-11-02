@@ -38,8 +38,9 @@ func TestSearchRequestAndFormat(t *testing.T) {
 	]}`
 	srv, got, payload := webServer(t, http.StatusOK, body)
 
-	out, err := Search{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(),
+	res, err := Search{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(),
 		json.RawMessage(`{"query":"DeepSeek site:example.com","count":5}`))
+	out := res.Text
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -65,7 +66,8 @@ func TestSearchRequestAndFormat(t *testing.T) {
 func TestSearchNoResults(t *testing.T) {
 	srv, _, _ := webServer(t, http.StatusOK, `{"results":[]}`)
 
-	out, err := Search{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(), json.RawMessage(`{"query":"x"}`))
+	res, err := Search{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(), json.RawMessage(`{"query":"x"}`))
+	out := res.Text
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -95,8 +97,9 @@ func TestSearchRequiresQuery(t *testing.T) {
 func TestFetchReturnsMarkdown(t *testing.T) {
 	srv, got, payload := webServer(t, http.StatusOK, `{"title":"Example","content":"# Example\n\nBody."}`)
 
-	out, err := Fetch{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(),
+	res, err := Fetch{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(),
 		json.RawMessage(`{"url":"https://example.com/article"}`))
+	out := res.Text
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}

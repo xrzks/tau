@@ -104,25 +104,25 @@ type askArgs struct {
 }
 
 // Run implements Tool.
-func (a Ask) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (a Ask) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	if a.ask == nil {
-		return "", errors.New("ask: no user is available to answer")
+		return core.ToolOutput{}, errors.New("ask: no user is available to answer")
 	}
 
 	qs, err := parseQuestions(args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 
 	text, err := a.ask(ctx, qs)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if strings.TrimSpace(text) == "" {
-		return "", errors.New("ask: the user gave no answer")
+		return core.ToolOutput{}, errors.New("ask: the user gave no answer")
 	}
 
-	return text, nil
+	return core.ToolOutput{Text: text}, nil
 }
 
 // parseQuestions decodes the form and checks what a front end cannot: the

@@ -5,6 +5,7 @@ package openai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,9 +85,22 @@ func newHTTPClient() *http.Client {
 
 // Stream implements core.Stream's producer side.
 func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
-	body, err := json.Marshal(newWireRequest(req))
+	images := hasImages(req)
+	// Cheap preflight: refuse an obviously oversized request before allocating
+	// its full body.
+	if n := estimateBytes(req); n > requestLimit {
+		return nil, requestTooLarge(n, requestLimit)
+	}
+	wire, err := newWireRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(wire)
 	if err != nil {
 		return nil, fmt.Errorf("provider: encode request: %w", err)
+	}
+	if len(body) > requestLimit {
+		return nil, requestTooLarge(len(body), requestLimit)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -98,7 +112,12 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	if c.log != nil {
-		c.log.Printf("provider request: %s", body)
+		if images {
+			// A serialized image must never reach a log: log metadata only.
+			c.log.Printf("provider request (image payloads withheld): %s", imageLog(req))
+		} else {
+			c.log.Printf("provider request: %s", body)
+		}
 	}
 
 	resp, err := c.http.Do(httpReq)
@@ -116,17 +135,97 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 		msg, _ := io.ReadAll(io.LimitReader(rc, 64<<10))
 		_ = rc.Close()
 
-		perr := &ProviderError{StatusError: httpx.StatusError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}}
+		perr := newProviderError(resp.StatusCode, strings.TrimSpace(string(msg)), images)
 		// A rate limit or a server fault is the provider asking for another
 		// request later, not a verdict on this one.
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return nil, &core.TransientError{Err: perr, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 		}
+		// A body too large for the provider is the one HTTP rejection tau can
+		// answer by compacting the history. Arbitrary 400s are not.
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return nil, fmt.Errorf("provider: %w (%v)", core.ErrRequestTooLarge, perr)
+		}
 
 		return nil, perr
 	}
 
-	return newSSEStream(c.bounded(resp.Body)), nil
+	return newSSEStream(c.bounded(resp.Body), images), nil
+}
+
+// requestLimit bounds the serialized body. It is a variable so boundary tests
+// can lower it instead of building a 40 MiB request.
+var requestLimit = core.MaxRequestBytes
+
+// requestTooLarge reports a request tau refused to send.
+func requestTooLarge(bytes, limit int) error {
+	return fmt.Errorf("provider: request is %d bytes; the limit is %d bytes: %w", bytes, limit, core.ErrRequestTooLarge)
+}
+
+// hasImages reports whether any message carries an image payload.
+func hasImages(req core.Request) bool {
+	for _, m := range req.Messages {
+		if len(m.Images) > 0 {
+			return true
+		}
+		for _, r := range m.Results {
+			if len(r.Images) > 0 {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// estimateBytes is a cheap upper-bound-ish preflight: it counts the text and
+// tools plus the base64 expansion of every image, so an oversized request is
+// refused before its body is built.
+func estimateBytes(req core.Request) int {
+	n := len(req.System) + len(req.Model) + len(req.ReasoningEffort) + 128
+	for _, s := range req.Tools {
+		n += len(s.Name) + len(s.Description) + len(s.Params) + 128
+	}
+	for _, m := range req.Messages {
+		n += len(m.Text) + 128
+		for _, c := range m.Calls {
+			n += len(c.ID) + len(c.Name) + len(c.Args) + 128
+		}
+		for _, p := range m.Images {
+			n += imageBytes(p)
+		}
+		for _, r := range m.Results {
+			n += len(r.CallID) + len(r.Content) + 128
+			for _, p := range r.Images {
+				n += imageBytes(p)
+			}
+		}
+	}
+
+	return n
+}
+
+// imageBytes is one image's wire cost: base64 plus its escaped metadata.
+func imageBytes(p core.ImagePart) int {
+	return (len(p.Data)+2)/3*4 + len(p.Source)*2 + len(p.SHA256) + 512
+}
+
+// imageLog is the metadata-only projection of a request that carries images.
+func imageLog(req core.Request) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "model=%s messages=%d tools=%d", req.Model, len(req.Messages), len(req.Tools))
+	for _, m := range req.Messages {
+		for _, p := range m.Images {
+			fmt.Fprintf(&b, "\n  %s image: %s %dx%d -> %dx%d bytes=%d sha256=%s", m.Role, p.Source, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
+		}
+		for _, r := range m.Results {
+			for _, p := range r.Images {
+				fmt.Fprintf(&b, "\n  result %s image: %s %dx%d -> %dx%d bytes=%d sha256=%s", r.CallID, p.Source, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
+			}
+		}
+	}
+
+	return b.String()
 }
 
 // bounded wraps a response body in the idle watchdog, so every body read after
@@ -142,6 +241,9 @@ func (c *Client) bounded(body io.ReadCloser) io.ReadCloser {
 // ProviderError is a non-2xx response.
 type ProviderError struct {
 	httpx.StatusError
+	// context marks a context-length rejection found in the raw body before an
+	// image-bearing request's body was withheld.
+	context bool
 }
 
 func (e *ProviderError) Error() string {
@@ -151,15 +253,37 @@ func (e *ProviderError) Error() string {
 // Unwrap reports core.ErrContext for a context-length rejection, so the agent
 // can classify it with errors.Is without importing this package.
 func (e *ProviderError) Unwrap() error {
-	if e.Status != 400 {
-		return nil
-	}
-	body := strings.ToLower(e.Body)
-	if strings.Contains(body, "context length") || strings.Contains(body, "context_length") {
+	if e.context && e.Status == 400 {
 		return core.ErrContext
 	}
 
 	return nil
+}
+
+// newProviderError classifies a non-2xx response. When the request carried
+// images, the body is withheld: a provider can echo the whole or a slice of the
+// request payload in it, and replacing complete data URLs would not be enough.
+func newProviderError(status int, body string, withhold bool) *ProviderError {
+	err := &ProviderError{StatusError: httpx.StatusError{Status: status, Body: body}}
+	lower := strings.ToLower(body)
+	err.context = strings.Contains(lower, "context length") || strings.Contains(lower, "context_length")
+	if withhold {
+		err.Body = err.category(lower, status)
+	}
+
+	return err
+}
+
+// category is a safe, allowlisted description of a withheld body.
+func (e *ProviderError) category(lower string, status int) string {
+	switch {
+	case e.context:
+		return "context length exceeded"
+	case strings.Contains(lower, "image"):
+		return fmt.Sprintf("the provider rejected an image (HTTP %d); check that the model supports images", status)
+	default:
+		return fmt.Sprintf("the provider rejected the request (HTTP %d); its response body was withheld because the request carried image data", status)
+	}
 }
 
 // isWireError reports whether a failed round trip failed on the network rather
@@ -224,10 +348,23 @@ type streamOptions struct {
 }
 
 type wireMessage struct {
-	Role       string         `json:"role"`
-	Content    *string        `json:"content,omitempty"`
+	Role string `json:"role"`
+	// Content is a string for text-only messages, preserving the existing wire
+	// shape exactly, and a list of parts only where an image needs one.
+	Content    any            `json:"content,omitempty"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+// wirePart is one content part of an image-bearing message.
+type wirePart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+}
+
+type wireImageURL struct {
+	URL string `json:"url"`
 }
 
 type wireToolCall struct {
@@ -252,7 +389,7 @@ type wireFunctionSchema struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
-func newWireRequest(req core.Request) wireRequest {
+func newWireRequest(req core.Request) (wireRequest, error) {
 	out := wireRequest{
 		Model:           req.Model,
 		Stream:          true,
@@ -261,20 +398,26 @@ func newWireRequest(req core.Request) wireRequest {
 	}
 
 	if req.System != "" {
-		s := req.System
-		out.Messages = append(out.Messages, wireMessage{Role: "system", Content: &s})
+		out.Messages = append(out.Messages, wireMessage{Role: "system", Content: req.System})
 	}
 
 	for _, m := range req.Messages {
 		switch m.Role {
 		case core.RoleUser:
-			if m.Text != "" {
-				out.Messages = append(out.Messages, wireMessage{Role: "user", Content: &m.Text})
+			content, err := messageContent(m.Role, m.Text, m.Images)
+			if err != nil {
+				return out, err
+			}
+			if content != nil {
+				out.Messages = append(out.Messages, wireMessage{Role: "user", Content: content})
 			}
 		case core.RoleAssistant:
+			if len(m.Images) > 0 {
+				return out, fmt.Errorf("provider: images are not allowed on an assistant message")
+			}
 			wm := wireMessage{Role: "assistant"}
 			if m.Text != "" {
-				wm.Content = &m.Text
+				wm.Content = m.Text
 			}
 			for _, call := range m.Calls {
 				args := string(call.Args)
@@ -294,16 +437,25 @@ func newWireRequest(req core.Request) wireRequest {
 				out.Messages = append(out.Messages, wm)
 			}
 		case core.RoleSystem:
+			if len(m.Images) > 0 {
+				return out, fmt.Errorf("provider: images are not allowed on a system message")
+			}
 			if m.Text != "" {
-				out.Messages = append(out.Messages, wireMessage{Role: "system", Content: &m.Text})
+				out.Messages = append(out.Messages, wireMessage{Role: "system", Content: m.Text})
 			}
 		case core.RoleTool:
+			if len(m.Images) > 0 {
+				return out, fmt.Errorf("provider: images are not allowed on a tool message outside its results")
+			}
 			for _, result := range m.Results {
-				content := result.Content
+				content, err := messageContent(core.RoleTool, result.Content, result.Images)
+				if err != nil {
+					return out, err
+				}
 				out.Messages = append(out.Messages, wireMessage{
 					Role:       "tool",
 					ToolCallID: result.CallID,
-					Content:    &content,
+					Content:    content,
 				})
 			}
 		}
@@ -324,5 +476,77 @@ func newWireRequest(req core.Request) wireRequest {
 		})
 	}
 
-	return out
+	return out, nil
+}
+
+// messageContent builds a message's wire content. Without images it is the plain
+// string the wire has always carried, including the empty string a tool result
+// sends; with images it is typed parts, data URL first and metadata text after.
+func messageContent(role core.Role, text string, images []core.ImagePart) (any, error) {
+	if err := validateImages(role, images); err != nil {
+		return nil, fmt.Errorf("provider: %w", err)
+	}
+	if len(images) == 0 {
+		if role == core.RoleUser && text == "" {
+			return nil, nil
+		}
+
+		return text, nil
+	}
+
+	parts := make([]wirePart, 0, len(images)+1)
+	if text != "" {
+		parts = append(parts, wirePart{Type: "text", Text: text})
+	}
+	for _, p := range images {
+		parts = append(parts, wirePart{
+			Type:     "image_url",
+			ImageURL: &wireImageURL{URL: dataURL(p)},
+		})
+	}
+
+	return parts, nil
+}
+
+// validateImages enforces the payload invariants at the wire boundary, so a
+// malformed history fails locally instead of being sent.
+func validateImages(role core.Role, images []core.ImagePart) error {
+	if len(images) == 0 {
+		return nil
+	}
+	if role != core.RoleUser && role != core.RoleTool {
+		return fmt.Errorf("images are not allowed on a %s message", role)
+	}
+	if len(images) > core.MaxActiveImages {
+		return fmt.Errorf("%d images in one message; the limit is %d", len(images), core.MaxActiveImages)
+	}
+	total := 0
+	for i, p := range images {
+		if p.MIME != "image/png" && p.MIME != "image/jpeg" {
+			return fmt.Errorf("image %d has unsupported MIME type %q", i+1, p.MIME)
+		}
+		if len(p.Data) == 0 {
+			return fmt.Errorf("image %d has no payload", i+1)
+		}
+		if p.Bytes != len(p.Data) {
+			return fmt.Errorf("image %d says %d bytes but carries %d", i+1, p.Bytes, len(p.Data))
+		}
+		if len(p.Data) > core.MaxImageBytes {
+			return fmt.Errorf("image %d is %d bytes; the limit is %d", i+1, len(p.Data), core.MaxImageBytes)
+		}
+		if p.Width <= 0 || p.Height <= 0 {
+			return fmt.Errorf("image %d has non-positive dimensions", i+1)
+		}
+		total += len(p.Data)
+	}
+	if total > core.MaxActiveImageBytes {
+		return fmt.Errorf("images total %d bytes; the limit is %d", total, core.MaxActiveImageBytes)
+	}
+
+	return nil
+}
+
+// dataURL builds the inline data URL. This is the only place base64 exists.
+func dataURL(p core.ImagePart) string {
+	return "data:" + p.MIME + ";base64," + base64.StdEncoding.EncodeToString(p.Data)
 }

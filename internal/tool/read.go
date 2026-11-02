@@ -13,7 +13,7 @@ import (
 // maxReadLines bounds the lines one read call returns.
 const maxReadLines = 2000
 
-// Read returns numbered lines from a text file.
+// Read returns a text file's numbered lines, or a PNG/JPEG image's pixels.
 type Read struct{}
 
 // Name implements Tool.
@@ -28,66 +28,101 @@ func (Read) Meta(args json.RawMessage) Meta {
 func (r Read) Schema() core.Schema {
 	return core.Schema{
 		Name:        r.Name(),
-		Description: "Read a text file. Returns numbered lines. Errors on directories and binary content. Long files are paged with offset and limit.",
+		Description: "Read a file. Text files return numbered lines and are paged with offset and limit. PNG and JPEG images return the picture itself plus its dimensions; animated or other image formats are rejected.",
 		Params: json.RawMessage(`{
   "type": "object",
   "properties": {
     "path": {"type": "string", "description": "File path, absolute or relative to the working directory."},
-    "offset": {"type": "integer", "description": "First line to read, 1-based. Default 1. Use to page through long files."},
-    "limit": {"type": "integer", "description": "Maximum number of lines to return. Default and maximum 2000."}
+    "offset": {"type": "integer", "description": "First line to read, 1-based. Default 1. Use to page through long files. Not allowed for images."},
+    "limit": {"type": "integer", "description": "Maximum number of lines to return. Default and maximum 2000. Not allowed for images."}
   },
   "required": ["path"]
 }`),
 	}
 }
 
+// optInt records whether an optional argument was supplied at all, including as
+// zero or null, so paging arguments can be rejected for images.
+type optInt struct {
+	Set   bool
+	Value int
+}
+
+func (o *optInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		return nil
+	}
+
+	return json.Unmarshal(data, &o.Value)
+}
+
 type readArgs struct {
 	Path   string `json:"path"`
-	Offset int    `json:"offset"`
-	Limit  int    `json:"limit"`
+	Offset optInt `json:"offset"`
+	Limit  optInt `json:"limit"`
 }
 
 // Run implements Tool.
-func (Read) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	a, err := decode[readArgs]("read", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return "", required("read", "path")
+		return core.ToolOutput{}, required("read", "path")
 	}
-	if a.Offset < 0 {
-		return "", fmt.Errorf("read: offset must not be negative")
+	// Paging arguments are validated before the file is opened, as they always
+	// were; an image then rejects even a supplied zero or null.
+	if a.Offset.Value < 0 {
+		return core.ToolOutput{}, fmt.Errorf("read: offset must not be negative")
 	}
-	if a.Limit < 0 {
-		return "", fmt.Errorf("read: limit must not be negative")
+	if a.Limit.Value < 0 {
+		return core.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
 	}
 
 	data, _, err := readFileBounded(a.Path)
 	if err != nil {
-		return "", fmt.Errorf("read: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("read: %w", err)
 	}
+
+	// Images are recognized by their bytes, never by their extension, and are
+	// decoded from the same bounded buffer that was read once.
+	if format, ok, unsupported := detectImage(data); ok {
+		if a.Offset.Set || a.Limit.Set {
+			return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; image reads cannot be paged with offset or limit", a.Path, format)
+		}
+		out, err := readImage(ctx, a.Path, data)
+		if err != nil {
+			return core.ToolOutput{}, fmt.Errorf("read: %w", err)
+		}
+
+		return out, nil
+	} else if unsupported != "" {
+		return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; only PNG and JPEG are supported", a.Path, unsupported)
+	}
+
 	if isBinary(data) {
-		return "", fmt.Errorf("read: %s is binary", a.Path)
+		return core.ToolOutput{}, fmt.Errorf("read: %s is binary", a.Path)
 	}
 
 	lines := splitLines(string(data))
 
-	offset := a.Offset
+	offset := a.Offset.Value
 	if offset == 0 {
 		offset = 1
 	}
-	limit := a.Limit
+	limit := a.Limit.Value
 	if limit <= 0 || limit > maxReadLines {
 		limit = maxReadLines
 	}
 
 	if offset > len(lines) {
 		if len(lines) == 0 {
-			return fmt.Sprintf("[tau: %s is empty]\n", a.Path), nil
+			return core.ToolOutput{Text: fmt.Sprintf("[tau: %s is empty]\n", a.Path)}, nil
 		}
 
-		return fmt.Sprintf("[tau: %s has %d lines; offset=%d is past the end]\n", a.Path, len(lines), offset), nil
+		return core.ToolOutput{Text: fmt.Sprintf("[tau: %s has %d lines; offset=%d is past the end]\n", a.Path, len(lines), offset)}, nil
 	}
 
 	end := min(offset-1+limit, len(lines))
@@ -100,7 +135,7 @@ func (Read) Run(ctx context.Context, args json.RawMessage) (string, error) {
 		fmt.Fprintf(&b, "[tau: showing lines %d-%d; use offset=%d for more]\n", offset, end, end+1)
 	}
 
-	return b.String(), nil
+	return core.ToolOutput{Text: b.String()}, nil
 }
 
 // splitLines splits text into lines, dropping one trailing newline so a file that

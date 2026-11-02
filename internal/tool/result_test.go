@@ -133,3 +133,17 @@ func TestResultTail(t *testing.T) {
 		t.Fatalf("tail = %q, want every row", got)
 	}
 }
+
+// The image description is the only thing a successful read result says, so the
+// result pane keeps it even though the preview stays empty.
+func TestSummariseReadImageKeepsTheDescription(t *testing.T) {
+	const text = "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png\n"
+
+	res := Summarise("read", text, false)
+	if len(res.Lines) != 1 || res.Lines[0] != strings.TrimSpace(text) {
+		t.Fatalf("lines = %q", res.Lines)
+	}
+	if res.Meta != "1 line" || len(res.Preview) != 0 {
+		t.Fatalf("result = %+v, want a hidden preview and one line", res)
+	}
+}

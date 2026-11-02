@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -14,6 +15,14 @@ const (
 	// noPodman is the one wording for the one problem, wherever it is noticed.
 	noPodman = "the sandbox needs podman on PATH; pass --no-sandbox to run without it"
 )
+
+// raycastClipboard is the macOS Raycast clipboard directory, below the resolved
+// $HOME. It is the only Raycast path the sandbox exposes.
+var raycastClipboard = filepath.Join("Library", "Application Support", "com.raycast.macos", "clipboard")
+
+// hostOS is the host the launch is planned for. It is a variable so tests on any
+// CI OS can plan the macOS mount without pretending to be macOS.
+var hostOS = runtime.GOOS
 
 type mount struct {
 	src, dst string
@@ -38,9 +47,12 @@ type launch struct {
 	// Binary is the prebuilt Linux companion, always mounted as the entrypoint.
 	Binary string
 	Mounts []mount
-	Env    []string
-	Extra  []string // TAU_SANDBOX_ARGS, raw Podman options
-	Args   []string
+	// Warnings are planning problems that skip an optional mount without
+	// stopping the launch.
+	Warnings []string
+	Env      []string
+	Extra    []string // TAU_SANDBOX_ARGS, raw Podman options
+	Args     []string
 
 	tty     bool
 	mounted map[string]bool
@@ -94,14 +106,20 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	}
 	p.Extra = strings.Fields(os.Getenv("TAU_SANDBOX_ARGS"))
 
-	p.addMount(work, work, false)
-	p.addMount(state, state, false)
+	if err := p.addMount(work, work, false); err != nil {
+		return nil, err
+	}
+	if err := p.addMount(state, state, false); err != nil {
+		return nil, err
+	}
 
 	// The .env files are masked individually, on top of the workdir mount. The
 	// engine sorts mounts parent-first, so the mask is what hides the contents,
 	// not the order they are listed in.
 	for _, f := range envFiles(work) {
-		p.addMount("/dev/null", f, true)
+		if err := p.addMount("/dev/null", f, true); err != nil {
+			return nil, err
+		}
 	}
 
 	// Git metadata is read-only as a whole, which is what keeps hooks, config
@@ -111,36 +129,135 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	switch {
 	case g.dir != "":
 		if g.top != "" {
-			p.addMount(filepath.Join(g.top, ".git"), filepath.Join(g.top, ".git"), true)
+			if err := p.addMount(filepath.Join(g.top, ".git"), filepath.Join(g.top, ".git"), true); err != nil {
+				return nil, err
+			}
 		}
-		p.addMount(g.common, g.common, true)
+		if err := p.addMount(g.common, g.common, true); err != nil {
+			return nil, err
+		}
 		if !within(g.dir, g.common) {
-			p.addMount(g.dir, g.dir, true)
+			if err := p.addMount(g.dir, g.dir, true); err != nil {
+				return nil, err
+			}
 		}
 	case exists(filepath.Join(work, ".git")):
 		// No usable host Git to resolve with; still never expose a writable .git.
-		p.addMount(filepath.Join(work, ".git"), filepath.Join(work, ".git"), true)
+		if err := p.addMount(filepath.Join(work, ".git"), filepath.Join(work, ".git"), true); err != nil {
+			return nil, err
+		}
 	}
 
 	if gitconfig := filepath.Join(home, ".gitconfig"); exists(gitconfig) {
-		p.addMount(gitconfig, gitconfig, true)
+		if err := p.addMount(gitconfig, gitconfig, true); err != nil {
+			return nil, err
+		}
 	}
 	if skills := filepath.Join(home, ".agents", "skills"); isDir(skills) {
-		p.addMount(skills, skills, true)
+		if err := p.addMount(skills, skills, true); err != nil {
+			return nil, err
+		}
 	}
-	p.addMount(p.Binary, "/usr/local/bin/tau", true)
+	if err := p.addMount(p.Binary, "/usr/local/bin/tau", true); err != nil {
+		return nil, err
+	}
+
+	if err := p.addRaycastClipboard(home); err != nil {
+		return nil, err
+	}
 
 	p.Env = environment(home, state)
 
 	return p, nil
 }
 
-func (p *launch) addMount(src, dst string, ro bool) {
-	if p.mounted[dst] {
-		return
+// addMount records one mount. A later read-only request is never dropped in
+// favor of an existing writable mount, and a writable request never replaces a
+// read-only one: either would weaken the boundary while the plan still claimed
+// otherwise.
+func (p *launch) addMount(src, dst string, ro bool) error {
+	if existing, ok := p.mounted[dst]; ok {
+		if ro && !existing {
+			return fmt.Errorf("cannot mount %s read-only: it is already mounted writable", dst)
+		}
+
+		return nil
 	}
-	p.mounted[dst] = true
+	p.mounted[dst] = ro
 	p.Mounts = append(p.Mounts, mount{src: src, dst: dst, ro: ro})
+
+	return nil
+}
+
+// addRaycastClipboard mounts the macOS Raycast clipboard directory read-only at
+// its real path, so a path copied from Raycast works without rewriting it. The
+// directory is optional: absence is silent, and anything unusable is skipped
+// with a warning instead of stopping the launch.
+func (p *launch) addRaycastClipboard(home string) error {
+	if hostOS != "darwin" {
+		return nil
+	}
+
+	dir := filepath.Join(home, raycastClipboard)
+	// Never follow a symlink below home: it could point at a directory far
+	// broader than the clipboard.
+	rel, err := filepath.Rel(home, dir)
+	if err != nil {
+		p.warn(fmt.Sprintf("raycast clipboard %s is outside $HOME; not mounting it", dir))
+
+		return nil
+	}
+	cur := home
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			p.warn(fmt.Sprintf("raycast clipboard %s is not readable (%v); not mounting it", dir, err))
+
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			p.warn(fmt.Sprintf("raycast clipboard %s has a symlinked path component; not mounting it", dir))
+
+			return nil
+		}
+		if !fi.IsDir() && i < len(parts)-1 {
+			p.warn(fmt.Sprintf("raycast clipboard %s has a non-directory path component; not mounting it", dir))
+
+			return nil
+		}
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		if err == nil {
+			p.warn(fmt.Sprintf("raycast clipboard %s is not a directory; not mounting it", dir))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			p.warn(fmt.Sprintf("raycast clipboard %s is not accessible (%v); not mounting it", dir, err))
+		}
+
+		return nil
+	}
+
+	// Writability at or below the clipboard would defeat the read-only mount.
+	if within(p.WorkDir, dir) {
+		return fmt.Errorf("workdir %s is inside the Raycast clipboard directory %s; cd into a project outside it", p.WorkDir, dir)
+	}
+	if within(p.State, dir) {
+		return fmt.Errorf("state directory %s is inside the Raycast clipboard directory %s; move XDG_STATE_HOME outside it", p.State, dir)
+	}
+
+	if err := p.addMount(dir, dir, true); err != nil {
+		return err
+	}
+	return nil
+}
+
+// warn records a problem that skipped an optional mount.
+func (p *launch) warn(msg string) {
+	p.Warnings = append(p.Warnings, msg)
 }
 
 // argv is the Podman command line, with this process's tau arguments at the end.

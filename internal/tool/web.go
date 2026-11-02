@@ -95,21 +95,21 @@ type searchResult struct {
 }
 
 // Run implements Tool.
-func (s Search) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (s Search) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	a, err := decode[searchArgs]("search", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.Query == "" {
-		return "", required("search", "query")
+		return core.ToolOutput{}, required("search", "query")
 	}
 
 	var resp searchResponse
 	if err := s.cfg.post(ctx, "/v1/tools/search", a, &resp); err != nil {
-		return "", fmt.Errorf("search: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("search: %w", err)
 	}
 
-	return formatResults(resp.Results), nil
+	return core.ToolOutput{Text: formatResults(resp.Results)}, nil
 }
 
 func formatResults(results []searchResult) string {
@@ -187,31 +187,31 @@ type fetchResponse struct {
 }
 
 // Run implements Tool.
-func (f Fetch) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (f Fetch) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	a, err := decode[fetchArgs]("fetch", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.URL == "" {
-		return "", required("fetch", "url")
+		return core.ToolOutput{}, required("fetch", "url")
 	}
 	if err := checkURL(a.URL); err != nil {
-		return "", fmt.Errorf("fetch: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("fetch: %w", err)
 	}
 
 	var resp fetchResponse
 	if err := f.cfg.post(ctx, "/v1/tools/fetch", fetchArgs{URL: a.URL}, &resp); err != nil {
-		return "", fmt.Errorf("fetch: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("fetch: %w", err)
 	}
 	if strings.TrimSpace(resp.Content) == "" {
-		return "", fmt.Errorf("fetch: %s returned no content", a.URL)
+		return core.ToolOutput{}, fmt.Errorf("fetch: %s returned no content", a.URL)
 	}
 
 	if !strings.HasSuffix(resp.Content, "\n") {
-		return resp.Content + "\n", nil
+		return core.ToolOutput{Text: resp.Content + "\n"}, nil
 	}
 
-	return resp.Content, nil
+	return core.ToolOutput{Text: resp.Content}, nil
 }
 
 func checkURL(raw string) error {

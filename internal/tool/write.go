@@ -45,36 +45,36 @@ type writeArgs struct {
 }
 
 // Run implements Tool.
-func (w Write) Run(ctx context.Context, args json.RawMessage) (string, error) {
+func (w Write) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	if !w.Meta(nil).Offered {
-		return "", fmt.Errorf("write: the session is read-only")
+		return core.ToolOutput{}, fmt.Errorf("write: the session is read-only")
 	}
 	a, err := decode[writeArgs]("write", args)
 	if err != nil {
-		return "", err
+		return core.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return "", required("write", "path")
+		return core.ToolOutput{}, required("write", "path")
 	}
 	if a.Content == nil {
-		return "", required("write", "content")
+		return core.ToolOutput{}, required("write", "content")
 	}
 
 	mode := os.FileMode(0o644)
 	content := *a.Content
 	if info, err := os.Stat(a.Path); err == nil {
 		if info.IsDir() {
-			return "", fmt.Errorf("write: %s is a directory", a.Path)
+			return core.ToolOutput{}, fmt.Errorf("write: %s is a directory", a.Path)
 		}
 		mode = info.Mode().Perm()
 		content = keepCRLF(a.Path, content)
 	}
 
 	if err := writeAtomic(a.Path, []byte(content), mode); err != nil {
-		return "", fmt.Errorf("write: %w", err)
+		return core.ToolOutput{}, fmt.Errorf("write: %w", err)
 	}
 
-	return fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path), nil
+	return core.ToolOutput{Text: fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path)}, nil
 }
 
 // keepCRLF restores the line endings of an existing CRLF file.

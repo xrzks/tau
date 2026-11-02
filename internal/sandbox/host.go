@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,14 @@ func isTerminal(f *os.File) bool {
 	fi, err := f.Stat()
 
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// reportWarnings prints the planning problems that skipped optional mounts, so
+// --dry-run exposes them too.
+func (p *launch) reportWarnings(w io.Writer) {
+	for _, warning := range p.Warnings {
+		fmt.Fprintf(w, "tau: %s\n", warning)
+	}
 }
 
 // command renders the plan as a reusable shell command line for --dry-run.

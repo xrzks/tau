@@ -27,7 +27,8 @@ func writeLines(t *testing.T, name string, n int) string {
 func read(t *testing.T, args string) string {
 	t.Helper()
 
-	out, err := (Read{}).Run(context.Background(), []byte(args))
+	res, err := (Read{}).Run(context.Background(), []byte(args))
+	out := res.Text
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}

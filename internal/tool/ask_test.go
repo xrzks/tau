@@ -37,11 +37,12 @@ func TestAskPassesTheFormToTheAsker(t *testing.T) {
 		return "- scope: tui\n- extras: read", nil
 	}}
 
-	out, err := a.Run(context.Background(), json.RawMessage(`{
+	res, err := a.Run(context.Background(), json.RawMessage(`{
 		"questions": [
 			{"question": "Scope?", "type": "single", "options": ["tool", "tui"], "default": "tui", "allow_other": true},
 			{"id": "extras", "question": "Extras?", "type": "multi", "options": ["read", "bash"]}
 		]}`))
+	out := res.Text
 	if err != nil {
 		t.Fatal(err)
 	}

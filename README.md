@@ -84,6 +84,73 @@ interrupted.
 While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
 and `ctrl+c` keeps its usual meaning.
 
+## Images
+
+A path in a prompt is ordinary text, not an attachment. When the pixels matter —
+a screenshot, a diagram, an error dialog — ask the model to read the path and it
+calls `read` on it. PNG and JPEG are supported; the tool recognizes them by their
+bytes, so a misleading or missing extension does not matter. The result carries
+the picture itself to the model, plus one line naming the format, source
+dimensions, transmitted dimensions, and whether the picture was resized or its
+EXIF orientation corrected.
+
+```text
+Explain the error in this screenshot:
+"$HOME/Library/Application Support/com.raycast.macos/clipboard/example.png"
+```
+
+The line goes to the model only: neither the TUI nor headless mode prints it, so
+a successful image read stays as quiet as any other read and `ctrl+o` is where
+the full line goes. Paths are quoted like any other file mention, and spaces or
+non-ASCII characters are fine.
+
+Limits, enforced locally before anything is sent:
+
+| Limit | Value |
+| --- | --- |
+| Source file | 8 MiB, the same cap as any other read |
+| Source image | positive dimensions, ≤ 8192 px per side, ≤ 25,000,000 pixels |
+| Transmitted image | longest edge ≤ 2048 px, aspect ratio kept, never upscaled |
+| Encoded image | ≤ 8 MiB after re-encoding |
+| Session images | ≤ 16 occurrences and ≤ 16 MiB of encoded payloads |
+| Serialized request | ≤ 40 MiB of JSON, including base64 expansion |
+
+Every image is re-encoded, even when it needs no resizing: PNG stays PNG with
+alpha preserved, JPEG is re-encoded at quality 90. EXIF, GPS, thumbnails,
+comments and other source metadata are dropped; colour-profile fidelity is not
+guaranteed, so do not rely on exact colour for colour-critical work. An
+oversized source must be reduced outside tau first, and animated PNG is rejected
+rather than silently reduced to its first frame. An image cannot be paged:
+supplying `offset` or `limit` to an image read is an error.
+
+Payloads live only in the conversation and in the requests in flight. Sessions
+and debug logs record the path, MIME type, dimensions, byte count and SHA-256,
+never the encoded image; neither can a session be replayed into pixels. A
+compaction summarizes the visual facts an image contributed before dropping it,
+so a later reread of a changed or deleted path sees the new file, not the old
+picture.
+
+A read that would push the session over its image limits first tries one
+compaction of older history. If the image still does not fit — no legal
+compaction, a failed summary, or a cap that remains crossed — the call fails with
+an explanatory result and the model continues without it. Start a new session,
+or read fewer or smaller images.
+
+Supported configuration: the default `deepseek-flash` model and the default
+`https://api.deepseek.com` endpoint, verified against tool-role image parts,
+streaming and replayed image history. Other models or endpoints are not claimed
+to accept images; a rejection is reported as a failure with the provider's
+category rather than shown as a text-only success. Because the request body can
+echo image data, provider error text is withheld for image-bearing requests, and
+the debug log carries metadata only.
+
+The Raycast clipboard path above works without changes on macOS: the sandbox
+mounts that one directory read-only at its real path (see
+[Container boundary](#container-boundary)). Everywhere else, a path must already
+be reachable inside the boundary — the launch directory, the state directory, or
+a path a mount exposes. A read that cannot open a path says so; copying the file
+into the project is the portable workaround.
+
 ## Container boundary
 
 tau runs its prebuilt Linux companion in rootless Podman. The process you start
@@ -109,6 +176,21 @@ runs as the host UID and GID, `/tmp` is a tmpfs, and the Go caches sit on named
 volumes that survive `--rm`. Container paths equal host paths, so mounts reuse
 the paths the agent sees on the host. No ports are published: the container has
 outbound network only. A launch directory that contains `$HOME` is refused.
+
+On macOS the Raycast clipboard directory,
+`$HOME/Library/Application Support/com.raycast.macos/clipboard`, is also mounted
+read-only at the same absolute path, so a path copied from Raycast works as-is.
+Absence is silent; a directory that is inaccessible, not a directory, or reached
+through a symlink below `$HOME` is skipped with a warning on stderr (and in
+`--dry-run`, which prints the mounts without contacting the engine). The whole
+directory becomes readable by every tool, including unrelated clipboard history:
+read-only prevents modification, not disclosure. A workdir or state directory at
+or inside that clipboard directory is refused at planning time rather than
+granting it write access. No other Raycast or `Library` path is mounted, and
+this applies to `--tmp` launches too. The mount uses the canonical `$HOME`, so a
+path spelled through a home-directory alias may not resolve; symlinks *inside*
+the clipboard authorize no extra mount, and a target outside it fails with the
+normal read error.
 
 The boundary protects the host, not the credential: `DEEPSEEK_API_KEY` is in the
 container's environment, so a prompt-injected `bash` command can print it.
@@ -355,6 +437,10 @@ providers.
   endings), 4 MiB per event data payload, and 8 MiB of arguments per tool call.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.
   Exceeding a limit fails the stream without executing its buffered calls.
+- Images read through `read` are normalized before they are sent: orientation
+  applied, longest edge capped at 2048 px with a high-quality filter, then
+  re-encoded in their own format. Only one image is decoded at a time, and a
+  failed or rejected read attaches no pixels. See [Images](#images).
 - There are no approval prompts or path confinement: the container is the
   boundary. A conversation that outgrows the model's context is summarized
   rather than dropped; see [Compaction](#compaction).

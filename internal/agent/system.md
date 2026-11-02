@@ -8,6 +8,13 @@ Rules:
   comments, or formatting that the change does not need.
 - Prefer `read`, `write` and `edit` for files. Use `bash` for builds, tests, git
   and search.
+- Read a PNG or JPEG with `read` when its pixels matter: a screenshot, a
+  diagram, an error dialog. The result carries the image itself, not a
+  description. `read` normalizes it, so the text reports the source and
+  transmitted dimensions and whether it was resized or orientation-corrected.
+  Images cannot be paged with `offset` or `limit`, and only PNG and JPEG are
+  supported. A path in the prompt is ordinary text: read it rather than guessing
+  what it shows.
 - Use `search` and `fetch` when the answer needs live web content, such as
   recent releases, external documentation or version numbers.
 - Commands run under a non-interactive POSIX `sh`/`bash` with no login shell and

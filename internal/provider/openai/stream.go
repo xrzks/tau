@@ -27,6 +27,9 @@ var errSSELineLimit = fmt.Errorf("SSE line exceeds the %d byte limit", maxSSELin
 type sseStream struct {
 	body   io.ReadCloser
 	reader *bufio.Reader
+	// redact withholds provider error text for a request that carried images:
+	// the response can echo the payload.
+	redact bool
 
 	calls         map[int]*callAccum
 	argumentBytes int
@@ -46,10 +49,11 @@ type callAccum struct {
 	args strings.Builder
 }
 
-func newSSEStream(body io.ReadCloser) *sseStream {
+func newSSEStream(body io.ReadCloser, redact bool) *sseStream {
 	return &sseStream{
 		body:   body,
 		reader: bufio.NewReader(body),
+		redact: redact,
 		calls:  make(map[int]*callAccum),
 	}
 }
@@ -231,6 +235,9 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 		return "", fmt.Errorf("provider: invalid SSE frame: %w", err)
 	}
 	if f.Error != nil {
+		if s.redact {
+			return "", errors.New("provider: stream error; details withheld because the request carried image data")
+		}
 		msg := f.Error.Message
 		if msg == "" {
 			msg = "unknown error"

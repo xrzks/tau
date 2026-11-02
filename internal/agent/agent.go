@@ -220,8 +220,10 @@ func (a *Agent) step(ctx context.Context, system string, compactions *int) (stri
 			a.promptTokens = usage.In
 		}
 		// Calls already assembled mean the failure path has to close them, and a
-		// compaction may not cut into an open call set.
-		if !errors.Is(err, core.ErrContext) || len(calls) > 0 || ctx.Err() != nil || *compactions >= maxContextRetries {
+		// compaction may not cut into an open call set. A prompt the provider
+		// rejected as too long or too large gets one legal compaction attempt,
+		// sharing the same per-run allowance.
+		if !recoverable(err) || len(calls) > 0 || ctx.Err() != nil || *compactions >= maxContextRetries {
 			return text, calls, usage, err
 		}
 		if _, cerr := a.compact(ctx); cerr != nil {
@@ -346,14 +348,114 @@ func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 		}
 
 		meta := a.startCall(call)
-		content, isErr := a.execCall(ctx, call, meta)
-		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: content, IsError: isErr})
-		a.appendResult(call, content, isErr)
+		out, isErr := a.execCall(ctx, call, meta)
+		out, isErr = a.admit(ctx, out, isErr)
+		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: out.Text, IsError: isErr})
+		a.appendResult(call, out, isErr)
 
 		if ctx.Err() != nil {
 			a.closeCalls(calls[i+1:], "interrupted")
 			return ctx.Err()
 		}
+	}
+
+	return nil
+}
+
+// admit decides whether the images a successful call produced fit the active
+// history. A candidate that does not fit gets one compaction of an older,
+// closed-turn prefix; if it still does not fit it is discarded and the call is
+// reported as a failure. This runs before any success event or session write.
+func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (core.ToolOutput, bool) {
+	if isErr || len(out.Images) == 0 {
+		out.Images = nil
+
+		return out, isErr
+	}
+	if err := validateImages(out.Images); err != nil {
+		out.Images = nil
+
+		return core.ToolOutput{Text: withNote(out.Text, "image not attached: "+err.Error())}, true
+	}
+	if reason := a.imageBudget(out.Images); reason != "" {
+		// One compaction of the older part of the transcript, with the current
+		// turn and this pending batch outside the summary input.
+		if _, err := a.compact(ctx); err != nil && a.cfg.Log != nil {
+			a.cfg.Log.Printf("compact: %v", err)
+		}
+		if reason = a.imageBudget(out.Images); reason != "" {
+			out.Images = nil
+
+			return core.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
+		}
+	}
+	if ctx.Err() != nil {
+		out.Images = nil
+
+		return out, true
+	}
+	return out, false
+}
+
+// imageBudget names the cap an extra set of images would cross, or the empty
+// string when they fit.
+func (a *Agent) imageBudget(extra []core.ImagePart) string {
+	count, bytes := a.activeImages()
+	count += len(extra)
+	for _, p := range extra {
+		bytes += len(p.Data)
+	}
+	if count > core.MaxActiveImages {
+		return fmt.Sprintf("the session holds %d images and the limit is %d", count, core.MaxActiveImages)
+	}
+	if bytes > core.MaxActiveImageBytes {
+		return fmt.Sprintf("the session's images would need %d bytes and the limit is %d", bytes, core.MaxActiveImageBytes)
+	}
+
+	return ""
+}
+
+// activeImages counts the image occurrences and encoded bytes in the history.
+func (a *Agent) activeImages() (int, int) {
+	count, bytes := 0, 0
+	for _, m := range a.messages {
+		for _, p := range m.Images {
+			count++
+			bytes += len(p.Data)
+		}
+		for _, r := range m.Results {
+			for _, p := range r.Images {
+				count++
+				bytes += len(p.Data)
+			}
+		}
+	}
+
+	return count, bytes
+}
+
+// validateImages checks that each payload is present and that the metadata
+// describes it. A payload is never reconstructed from its source path.
+func validateImages(images []core.ImagePart) error {
+	for i, p := range images {
+		if len(p.Data) == 0 {
+			return fmt.Errorf("image %d has no payload", i+1)
+		}
+		if p.Bytes != len(p.Data) {
+			return fmt.Errorf("image %d says %d bytes but carries %d", i+1, p.Bytes, len(p.Data))
+		}
+		if len(p.Data) > core.MaxImageBytes {
+			return fmt.Errorf("image %d is %d bytes; the limit is %d", i+1, len(p.Data), core.MaxImageBytes)
+		}
+		if p.Width <= 0 || p.Height <= 0 {
+			return fmt.Errorf("image %d has non-positive dimensions %dx%d", i+1, p.Width, p.Height)
+		}
+		if p.MIME != "image/png" && p.MIME != "image/jpeg" {
+			return fmt.Errorf("image %d has unsupported MIME type %q", i+1, p.MIME)
+		}
+	}
+	if len(images) > core.MaxActiveImages {
+		return fmt.Errorf("%d images in one result; the limit is %d", len(images), core.MaxActiveImages)
 	}
 
 	return nil
@@ -368,8 +470,8 @@ func (a *Agent) startCall(call core.CallPart) tool.Meta {
 }
 
 // execCall runs one tool with its effective timeout, applies the output
-// budget and returns the result text.
-func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (string, bool) {
+// budget to its text and returns the result.
+func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (core.ToolOutput, bool) {
 	if a.cfg.Log != nil {
 		a.cfg.Log.Printf("tool %s args=%s", call.Name, call.Args)
 	}
@@ -394,21 +496,26 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta
 	content, err := a.cfg.Tools.Run(callCtx, call.Name, call.Args)
 
 	if ctx.Err() != nil {
-		return "interrupted", true
+		return core.ToolOutput{Text: "interrupted"}, true
 	}
 
 	isErr := err != nil
+	out := content
 	switch {
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		// The single place a timeout becomes a result.
 		isErr = true
-		content = withNote(content, "timed out after "+timeout.String())
+		out.Text = withNote(out.Text, "timed out after "+timeout.String())
 	case err != nil:
 		// The tool's output stays; the error says how the call failed.
-		content = withNote(content, err.Error())
+		out.Text = withNote(out.Text, err.Error())
 	}
 
-	out, _ := tool.Truncate(content, a.toolBudget, isErr)
+	out.Text, _ = tool.Truncate(out.Text, a.toolBudget, isErr)
+	if isErr {
+		// Text truncation never touches images, and a failed call owns none.
+		out.Images = nil
+	}
 
 	return out, isErr
 }
@@ -428,7 +535,7 @@ func (a *Agent) closeCalls(calls []core.CallPart, reason string) {
 	for _, call := range calls {
 		a.startCall(call)
 		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: reason, IsError: true})
-		a.appendResult(call, reason, true)
+		a.appendResult(call, core.ToolOutput{Text: reason}, true)
 	}
 }
 
@@ -440,11 +547,12 @@ func (a *Agent) appendAssistant(text string, calls []core.CallPart, usage *core.
 	a.append(core.Message{Role: core.RoleAssistant, Text: text, Calls: calls, Usage: usage})
 }
 
-func (a *Agent) appendResult(call core.CallPart, content string, isErr bool) {
-	a.append(core.Message{
-		Role:    core.RoleTool,
-		Results: []core.ResultPart{{CallID: call.ID, Content: content, IsError: isErr}},
-	})
+func (a *Agent) appendResult(call core.CallPart, out core.ToolOutput, isErr bool) {
+	result := core.ResultPart{CallID: call.ID, Content: out.Text, IsError: isErr}
+	if !isErr {
+		result.Images = out.Images
+	}
+	a.append(core.Message{Role: core.RoleTool, Results: []core.ResultPart{result}})
 }
 
 // append adds one message to the transcript and records it in the session log.
