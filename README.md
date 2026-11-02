@@ -40,19 +40,49 @@ tau -p "fix the tests"   # headless, one turn
 tau -p "..." --debug     # also log under $XDG_STATE_HOME/tau/logs/
 ```
 
-Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort` and `-debug`.
-Launcher flags precede them and are described under "Container boundary".
-A failed tool call shows a status row — exit code, line count, duration — with
-the tail of its output; a successful call stays on its one call line, and
-`ctrl+o` shows a call's full output.
+Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`
+and `-debug`. Launcher flags precede them and are described under "Container
+boundary".
+
+A failed tool call keeps its call line, marked as failed, plus one hint row;
+`ctrl+o` opens the full output of the newest call that has any, and `esc` closes
+it. A successful call stays on its call line. In headless mode each call reports
+its status on stderr, followed by a short preview or, for a failure, the tail of
+its output.
+
 A rate limit, a server error or a connection dropped before the answer starts is
 retried up to three times with backoff, honouring `Retry-After`; the wait is
 reported as a notice, and a run only fails when the retries do.
-Headless mode is selected by passing `-p`, even with an empty prompt; otherwise
-tau starts the TUI. The answer goes to stdout and `[tool]` notices to stderr.
+
+Headless mode is selected by passing `-p` with a prompt; a blank prompt is a
+usage error that points at the TUI rather than running a turn with nothing in
+it. Otherwise tau starts the TUI. The answer goes to stdout and `[tool]` notices
+to stderr.
+The TUI needs a terminal on stdin, so a script that redirects it gets exit `2`
+with a pointer at `-p` instead of a program that waits forever.
 
 Exit codes: `0` clean, `1` run failed, `2` usage or environment error, `130`
 interrupted.
+
+### Keys
+
+| Key                                          | Effect                                                       |
+| -------------------------------------------- | ------------------------------------------------------------ |
+| `enter`                                      | submit the prompt                                            |
+| `shift+enter`, `alt+enter`, `ctrl+j`         | insert a newline in the prompt                               |
+| `tab`                                        | accept the highlighted completion                            |
+| `up`, `down`                                 | move the completion highlight                                |
+| `esc`                                        | close the result pane, else interrupt the run, else clear the prompt |
+| `ctrl+c`                                     | interrupt the run; twice within two seconds quits            |
+| `ctrl+o`                                     | show or hide the newest result in full                       |
+| `ctrl+r`                                     | toggle read-only mode                                        |
+| `ctrl+t`                                     | cycle the thinking level                                     |
+| `pgup`, `pgdown`                             | scroll the transcript                                        |
+| `ctrl+u`, `ctrl+d`                           | scroll half a page when the prompt is empty                  |
+| `home`, `end`                                | jump to the top or bottom of the result pane                 |
+
+While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
+and `ctrl+c` keeps its usual meaning.
 
 ## Container boundary
 
@@ -73,11 +103,12 @@ The launch directory and tau's state directory are writable; `~/.gitconfig` and
 binary bind-mounted at `/usr/local/bin/tau`. The rest of `$HOME` is an ephemeral
 tmpfs, and the rest of the host filesystem, host binaries, the SSH agent and the
 container-engine socket are not visible. The root filesystem is read-only, all
-capabilities are dropped, `no-new-privileges` is set, the process runs as the
-host UID and GID, `/tmp` is a tmpfs, and the Go caches sit on named volumes that
-survive `--rm`. Container paths equal host paths, so mounts reuse the paths the
-agent sees on the host. No ports are published: the container has outbound
-network only. A launch directory that contains `$HOME` is refused.
+capabilities are dropped, `no-new-privileges` is set, SELinux labels are
+disabled (`label=disable`) so the host mounts need no relabeling, the process
+runs as the host UID and GID, `/tmp` is a tmpfs, and the Go caches sit on named
+volumes that survive `--rm`. Container paths equal host paths, so mounts reuse
+the paths the agent sees on the host. No ports are published: the container has
+outbound network only. A launch directory that contains `$HOME` is refused.
 
 The boundary protects the host, not the credential: `DEEPSEEK_API_KEY` is in the
 container's environment, so a prompt-injected `bash` command can print it.
@@ -107,8 +138,10 @@ supplies raw Podman options, so it can weaken the boundary deliberately, e.g.
 
 `just sandbox-image` builds `localhost/tau:latest`, taking the Go version from
 `go.mod`. Rebuild it when the Containerfile or Go version changes; tau source
-changes need only `just build`. Every normal launch checks that the image exists.
-Running an installed pair needs neither Go nor a source checkout on the host.
+changes need only `just build`. Every normal launch checks that the image exists,
+and Podman is told never to pull, so a missing image is an error rather than a
+download. Running an installed pair needs neither Go nor a source checkout on the
+host.
 
 There is no runtime source discovery, binary cache, automatic build, or image-baked
 agent. The old `--build` flag and `TAUBUBBLE_*`, `TAU_SANDBOX_SRC`, and
@@ -165,11 +198,11 @@ explicitly enabled, missing Podman or a missing image is a failure.
 
 ## Commands
 
-A prompt that starts with `/` is a command, and is not sent to the model.
-Commands are TUI-only; headless mode takes the prompt literally. Typing `/`
-opens a completion menu above the prompt: Tab accepts the highlighted name and
-the arrow keys move the highlight. Enter submits only the text already in the
-prompt; it never accepts a completion or runs a partially typed command.
+A prompt that starts with `/` is read as a command. Commands are TUI-only;
+headless mode takes the prompt literally. Typing `/` opens a completion menu
+above the prompt: Tab accepts the highlighted name and the arrow keys move the
+highlight. Enter submits only the text already in the prompt; it never accepts a
+completion or runs a partially typed command.
 
 A command consumes only the words it understands; anything after them is sent
 to the model as the prompt. So `/ro explore the repo` switches read-only mode
@@ -192,14 +225,14 @@ sends "review this". `/skill` completes skill names after the colon, and `/ro`
 offers the mode that is *not* current, so the suggestion is never a no-op.
 
 `/ro` with no arguments toggles the mode; `/ro:on` and `/ro:off` set it
-explicitly and are safe to repeat. ctrl+r toggles it too, from anywhere in the
-TUI, without typing a command. The mode only changes while the TUI is idle: a
-running turn keeps the posture it started with, and ctrl+r mid-run leaves the
-mode alone and says so. The mode is a session property: `/new` keeps
-it, a restart clears it, and the status line shows `read-only` while it is on.
-Every flip is announced to the model as a `system` message in the transcript, so
-a switch made mid-conversation does not have to be inferred from a rebuilt
-prompt. Read-only is enforced, not asked for: `write` and `edit` are withheld
+explicitly and are safe to repeat. ctrl+r toggles it too, without typing a
+command. The mode only changes while the TUI is idle: a running turn keeps the
+posture it started with, so ctrl+r mid-run leaves the mode alone. The mode is a
+session property: `/new` keeps it, a restart clears it, and the status line
+shows `read-only` while it is on. Every flip is announced to the model as a
+`system` message at the start of the next turn, so a switch made
+mid-conversation does not have to be inferred from a rebuilt prompt.
+Read-only is enforced, not asked for: `write` and `edit` are withheld
 and refused, and every `bash` call is spawned inside
 `bwrap --ro-bind / / --dev /dev --die-with-parent`, so the working tree cannot be
 written from inside it (including `/tmp`, which means commands that need scratch
@@ -282,8 +315,8 @@ are no provider-specific fallbacks. Use `-model` / `TAU_MODEL` to select a
 DeepSeek model.
 
 Flags override the environment, which overrides the defaults. In the TUI,
-ctrl+t cycles the thinking level (`low`, `high`, `max`) for the next turn;
-the status line shows the current level.
+ctrl+t cycles the thinking level (`low`, `high`, `max`) for the next turn while
+no run is live; the status line shows the current level.
 
 | Variable                 | Default                              |
 | ------------------------ | ------------------------------------ |
@@ -313,10 +346,11 @@ providers.
 - `internal/agent` runs one step at a time: stream a generation, then run each
   tool call. It stops at 200 steps.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
-  out after 120 s, and a stream that goes silent for 90 s fails the run. `ask` is
-  the one call without a deadline: it ends when you answer, dismiss it with esc,
-  or cancel the run. Only the TUI offers it — a headless run has no prompt to
-  draw a form in, so `tau -p` never sees the tool.
+  out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
+  to one second up to ten minutes. A stream that goes silent for 90 s fails the
+  run. `ask` is the one call without a deadline: it ends when you answer,
+  dismiss it with esc, or cancel the run. Only the TUI offers it — a headless
+  run has no prompt to draw a form in, so `tau -p` never sees the tool.
 - Incoming model streams are capped at 1 MiB per SSE line (including line
   endings), 4 MiB per event data payload, and 8 MiB of arguments per tool call.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.
@@ -338,9 +372,10 @@ accounted for, so the indicator still shows peak on a holiday.
 Every run that reaches a message writes its transcript to
 `$XDG_STATE_HOME/tau/sessions/` (by default `~/.local/state/tau/sessions/`) as
 one file per process, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never sends
-a message is not persisted and leaves no file. One message per line. The first line is a
-`meta` record with the run's fixed inputs; every line, that one included, starts
-with the same envelope:
+a message is not persisted and leaves no file. One message per line. The first
+line is a `meta` record with the run's fixed inputs — effort, argv and the
+read-only posture, plus `base_url` or `no_sandbox` when either applies. Every
+line, that one included, starts with the same envelope:
 
 ```json
 {"v":1,"seq":1,"ts":"2026-10-28T12:00:00.123Z","sid":"20261028T120000.123-4821","model":"deepseek-flash","cwd":"/work","type":"meta","effort":"high","argv":["tau"],"read_only":false}
@@ -375,3 +410,7 @@ flip later is appended where it happened, as a `role: "system"` record.
 
 Files are write-only: tau neither resumes nor reads them back, and a failure to
 create one is not fatal. Like debug logs, they are never pruned.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

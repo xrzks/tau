@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -162,11 +163,26 @@ func (e *ProviderError) Unwrap() error {
 }
 
 // isWireError reports whether a failed round trip failed on the network rather
-// than on the request it carried.
+// than on the request it carried. http.Client wraps every round-trip failure in
+// a *url.Error, which satisfies net.Error whatever its cause, so the cause
+// decides: a malformed base URL must not pass as a dropped connection.
 func isWireError(err error) bool {
-	var ne net.Error
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) {
+			break
+		}
 
-	return errors.As(err, &ne)
+		err = ue.Err
+	}
+
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+
+	// A connection that dies mid-response surfaces as a plain EOF.
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe)
 }
 
 // retryAfter parses the Retry-After header, which a server sends either as a

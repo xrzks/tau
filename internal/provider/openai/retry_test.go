@@ -75,6 +75,17 @@ func TestConnectionFailureIsTransient(t *testing.T) {
 	}
 }
 
+func TestBadBaseURLIsNotTransient(t *testing.T) {
+	for _, base := range []string{"x", "localhost:1234", "://bad"} {
+		c := New(Config{APIKey: "test", BaseURL: base})
+		_, err := c.Stream(context.Background(), core.Request{Model: "m"})
+		var transient *core.TransientError
+		if err == nil || errors.As(err, &transient) {
+			t.Fatalf("%q: Stream = %v, want a permanent error", base, err)
+		}
+	}
+}
+
 func TestRetryAfter(t *testing.T) {
 	tests := []struct {
 		header string

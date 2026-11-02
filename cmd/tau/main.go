@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 
 	"github.com/xrzks/tau/internal/cli"
@@ -8,8 +9,11 @@ import (
 )
 
 func main() {
-	code := sandbox.Main(os.Args[1:], os.Stdout, os.Stderr, run)
-	os.Exit(code)
+	os.Exit(start(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func start(args []string, stdout, stderr io.Writer) int {
+	return sandbox.Main(args, stdout, stderr, run)
 }
 
 func run(args []string) int {

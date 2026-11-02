@@ -339,6 +339,55 @@ func TestHeadlessSinkReportsToolErrors(t *testing.T) {
 	}
 }
 
+func TestMainWithoutPromptRequiresATerminal(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "key")
+
+	for _, tc := range []struct {
+		name  string
+		stdin func(t *testing.T) (*os.File, func())
+	}{
+		{
+			name: "dev null",
+			stdin: func(t *testing.T) (*os.File, func()) {
+				f, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatalf("open %s: %v", os.DevNull, err)
+				}
+				return f, func() { _ = f.Close() }
+			},
+		},
+		{
+			name: "pipe",
+			stdin: func(t *testing.T) (*os.File, func()) {
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatalf("pipe: %v", err)
+				}
+				return r, func() { _ = r.Close(); _ = w.Close() }
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdin, closeStdin := tc.stdin(t)
+			defer closeStdin()
+			old := os.Stdin
+			os.Stdin = stdin
+			defer func() { os.Stdin = old }()
+
+			var stdout, stderr bytes.Buffer
+			if code := Main(nil, &stdout, &stderr); code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
+			}
+			if got := stderr.String(); got != "tau: stdin is not a terminal; use -p to run headless\n" {
+				t.Fatalf("stderr = %q, want the -p hint", got)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", stdout.String())
+			}
+		})
+	}
+}
+
 func TestMainHelpOnlyListsTerminalModes(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Main([]string{"-h"}, &stdout, &stderr); code != 0 {

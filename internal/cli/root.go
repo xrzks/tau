@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/tau/internal/agent"
@@ -63,6 +64,12 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 }
 
 func run(cfg config, stdout, stderr io.Writer) int {
+	// Bubbletea waits for keypresses that a pipe or a redirected /dev/null
+	// never delivers, so a non-terminal stdin would hang the TUI forever.
+	if !cfg.headless && !term.IsTerminal(os.Stdin.Fd()) {
+		return fail(stderr, 2, "stdin is not a terminal; use -p to run headless")
+	}
+
 	skills := agent.LoadSkills(agent.SkillsDir())
 
 	// Read-only mode is a session property that /ro flips, so one value is shared by
