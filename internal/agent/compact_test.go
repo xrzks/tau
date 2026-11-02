@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -43,14 +44,40 @@ func TestCutIndex(t *testing.T) {
 			keep: 2, want: 4, wantK: true,
 		},
 		{
-			name: "never cuts between a call and its result",
+			name: "never opens the kept tail with a result",
+			msgs: []core.Message{
+				{Role: core.RoleUser, Text: "read it"},
+				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
+				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "ok"}}},
+			},
+			keep: 1, want: 1, wantK: true,
+		},
+		{
+			// A long turn reaches this boundary over and over: everything the
+			// assistant called has answered, and the next call has not started.
+			name: "cuts inside a turn, between one batch of results and the next call",
+			msgs: []core.Message{
+				{Role: core.RoleUser, Text: "implement it"},
+				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
+				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "a"}}},
+				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c2", Name: "read"}}},
+				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c2", Content: "b"}}},
+				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c3", Name: "read"}}},
+				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c3", Content: "c"}}},
+			},
+			keep: 2, want: 5, wantK: true,
+		},
+		{
+			// The boundary at 2 sits between c1 and its result, and the one at 3
+			// opens the tail with a result: both are refused.
+			name: "refuses a boundary between a call and its result",
 			msgs: []core.Message{
 				{Role: core.RoleUser, Text: "read it"},
 				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
 				{Role: core.RoleUser, Text: "still going"},
 				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "ok"}}},
 			},
-			keep: 1,
+			keep: 1, want: 1, wantK: true,
 		},
 		{
 			name: "takes the latest safe cut, not the first one",
@@ -126,6 +153,166 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 	last := (*events)[len(*events)-1]
 	if last.Kind != EventDone || last.Err != nil {
 		t.Fatalf("last event = %+v, want done without an error", last)
+	}
+}
+
+// keepProvider answers with the input it was given, so a fact reaches the next
+// round unless the harness dropped it on the way in. A summarizer that forgets
+// nothing is what makes a missing fact the harness's loss rather than the
+// model's.
+type keepProvider struct {
+	reqs []core.Request
+}
+
+func (p *keepProvider) Stream(_ context.Context, req core.Request) (core.Stream, error) {
+	p.reqs = append(p.reqs, req)
+
+	return &fakeStream{step: fakeStep{chunks: []core.Chunk{{Text: req.Messages[0].Text}}}}, nil
+}
+
+// turn grows the transcript by four tool calls whose results are already in.
+func turn(msgs []core.Message, round int) []core.Message {
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("c%d_%d", round, i)
+		msgs = append(msgs,
+			core.Message{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: id, Name: "read", Args: json.RawMessage(`{"path":"a.go"}`)}}},
+			core.Message{Role: core.RoleTool, Results: []core.ResultPart{{CallID: id, Content: "package parser"}}},
+		)
+	}
+
+	return msgs
+}
+
+// A turn that never ends is the case the user message boundary could not serve:
+// the cut lands between two call sets and the request that started the turn
+// stays out of the summary, word for word.
+func TestCompactCutsInsideATurn(t *testing.T) {
+	const task = "implement the parser; keep the public API stable"
+	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "the parser is in place"}}}}}
+	a, _ := newTestAgent(t, p, nil, 5)
+	a.keepMessages = 2
+	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: task}}, 0)
+	a.promptTokens = 90_000
+
+	c, err := a.Compact(context.Background())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	// The cut takes six of the seven messages before it; the seventh is the task.
+	if c.Removed != 6 || c.Kept != 3 || c.Before != 90_000 {
+		t.Fatalf("compaction = %+v, want 6 removed, 3 kept, 90000 before", c)
+	}
+	if len(a.messages) != 4 {
+		t.Fatalf("messages = %d, want a summary, the task and the kept tail", len(a.messages))
+	}
+	if a.messages[0].Role != core.RoleSystem || !strings.Contains(a.messages[0].Text, "the parser is in place") {
+		t.Fatalf("messages[0] = %+v, want the summary", a.messages[0])
+	}
+	if a.messages[1].Role != core.RoleUser || a.messages[1].Text != task {
+		t.Fatalf("messages[1] = %+v, want the task verbatim", a.messages[1])
+	}
+	if !strings.Contains(a.messages[0].Text, "task in progress") {
+		t.Fatalf("summary note = %q, want it to point at the kept task", a.messages[0].Text)
+	}
+	checkInvariants(t, a.messages)
+
+	// The summarizer read the turn's work and never the task itself.
+	summarised := p.reqs[0].Messages[0].Text
+	if strings.Contains(summarised, task) {
+		t.Fatalf("summarizer input = %q, want the task left out", summarised)
+	}
+	if !strings.Contains(summarised, "package parser") {
+		t.Fatalf("summarizer input = %q, want the turn's results", summarised)
+	}
+}
+
+// Several compactions inside one long turn must not wear the task down: it is
+// pinned rather than summarized, so no round can lose a byte of it.
+func TestCompactKeepsTheActiveTaskAcrossRounds(t *testing.T) {
+	const requirement = "CONSTRAINT: never edit generated files"
+	task := "Implement the parser.\n" + strings.Repeat("context that does not matter. ", 200) + "\n" + requirement
+
+	p := &keepProvider{}
+	a := New(Config{Provider: p, Model: "test", System: "system"})
+	a.keepMessages = 4
+	a.messages = []core.Message{{Role: core.RoleUser, Text: task}}
+
+	for round := 0; round < 6; round++ {
+		a.messages = turn(a.messages, round)
+		if _, err := a.Compact(context.Background()); err != nil {
+			t.Fatalf("round %d: Compact: %v", round, err)
+		}
+
+		var users []string
+		for _, m := range a.messages {
+			if m.Role == core.RoleUser {
+				users = append(users, m.Text)
+			}
+		}
+		if len(users) != 1 || users[0] != task {
+			t.Fatalf("round %d: user messages = %d, want the task kept verbatim", round, len(users))
+		}
+		if !strings.Contains(users[0], requirement) {
+			t.Fatalf("round %d: the task lost its constraint", round)
+		}
+		checkInvariants(t, a.messages)
+	}
+
+	if len(p.reqs) != 6 {
+		t.Fatalf("summary requests = %d, want one per round", len(p.reqs))
+	}
+	for i, req := range p.reqs {
+		if strings.Contains(req.Messages[0].Text, requirement) {
+			t.Fatalf("round %d: the summarizer was given the task", i)
+		}
+	}
+}
+
+// An earlier summary is already condensed: clipping its tail throws away what a
+// previous compaction paid to keep, and every round would throw away more.
+func TestCompactKeepsTheTailOfAPriorSummary(t *testing.T) {
+	const marker = "the CI command is just test"
+	prior := "Earlier facts. " + strings.Repeat("x", 3_000) + " " + marker
+
+	p := &keepProvider{}
+	a := New(Config{Provider: p, Model: "test", System: "system"})
+	a.keepMessages = 2
+	a.messages = append([]core.Message{{Role: core.RoleSystem, Text: prior}},
+		turn([]core.Message{{Role: core.RoleUser, Text: "read it"}}, 0)...)
+	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
+
+	if _, err := a.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want one", len(p.reqs))
+	}
+	if got := p.reqs[0].Messages[0].Text; !strings.Contains(got, marker) {
+		t.Fatalf("summarizer input = %q, want the tail of the earlier summary", got)
+	}
+	if !strings.Contains(a.messages[0].Text, marker) {
+		t.Fatalf("summary = %q, want the tail of the earlier summary", a.messages[0].Text)
+	}
+}
+
+// A long request states its goal first and its constraints last, so a
+// compaction drops its middle and keeps both ends.
+func TestCompactKeepsBothEndsOfALongUserMessage(t *testing.T) {
+	const constraint = "CONSTRAINT: keep the public API stable"
+	request := "Implement the parser. " + strings.Repeat("detail. ", 500) + constraint
+
+	p := &keepProvider{}
+	a := New(Config{Provider: p, Model: "test", System: "system"})
+	a.keepMessages = 1
+	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: request}}, 0)
+	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
+
+	if _, err := a.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	got := p.reqs[0].Messages[0].Text
+	if !strings.Contains(got, "Implement the parser.") || !strings.Contains(got, constraint) {
+		t.Fatalf("summarizer input = %q, want both ends of the request", got)
 	}
 }
 
@@ -219,8 +406,8 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 		t.Fatalf("second request = %+v, want the summarizer", p.reqs[1].Messages)
 	}
 	retry := p.reqs[2].Messages
-	if retry[0].Role != core.RoleSystem || len(retry) != 4 {
-		t.Fatalf("retry messages = %+v, want a summary plus the three kept messages", retry)
+	if retry[0].Role != core.RoleSystem || len(retry) != 3 {
+		t.Fatalf("retry messages = %+v, want a summary plus the two kept messages", retry)
 	}
 	checkInvariants(t, a.messages)
 	if a.promptTokens != 40 {
