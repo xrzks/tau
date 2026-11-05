@@ -477,8 +477,9 @@ func messageContent(role core.Role, text string, images []core.ImagePart) (any, 
 	return parts, nil
 }
 
-// validateImages enforces the payload invariants at the wire boundary, so a
-// malformed history fails locally instead of being sent.
+// validateImages enforces the role rule at the wire boundary and applies the
+// shared payload invariants, so a malformed history fails locally instead of
+// being sent.
 func validateImages(role core.Role, images []core.ImagePart) error {
 	if len(images) == 0 {
 		return nil
@@ -486,33 +487,12 @@ func validateImages(role core.Role, images []core.ImagePart) error {
 	if role != core.RoleUser && role != core.RoleTool {
 		return fmt.Errorf("images are not allowed on a %s message", role)
 	}
-	if len(images) > core.MaxActiveImages {
-		return fmt.Errorf("%d images in one message; the limit is %d", len(images), core.MaxActiveImages)
-	}
-	total := 0
-	for i, p := range images {
-		if p.MIME != "image/png" && p.MIME != "image/jpeg" {
-			return fmt.Errorf("image %d has unsupported MIME type %q", i+1, p.MIME)
-		}
-		if len(p.Data) == 0 {
-			return fmt.Errorf("image %d has no payload", i+1)
-		}
-		if p.Bytes != len(p.Data) {
-			return fmt.Errorf("image %d says %d bytes but carries %d", i+1, p.Bytes, len(p.Data))
-		}
-		if len(p.Data) > core.MaxImageBytes {
-			return fmt.Errorf("image %d is %d bytes; the limit is %d", i+1, len(p.Data), core.MaxImageBytes)
-		}
-		if p.Width <= 0 || p.Height <= 0 {
-			return fmt.Errorf("image %d has non-positive dimensions", i+1)
-		}
-		total += len(p.Data)
-	}
-	if total > core.MaxActiveImageBytes {
-		return fmt.Errorf("images total %d bytes; the limit is %d", total, core.MaxActiveImageBytes)
-	}
 
-	return nil
+	return core.ValidateImages(images, core.ImageLimits{
+		MaxImages:     core.MaxActiveImages,
+		MaxBytes:      core.MaxImageBytes,
+		MaxTotalBytes: core.MaxActiveImageBytes,
+	})
 }
 
 // dataURL builds the inline data URL. This is the only place base64 exists.

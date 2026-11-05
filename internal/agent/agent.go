@@ -453,7 +453,12 @@ func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (cor
 
 		return out, isErr
 	}
-	if err := validateImages(out.Images); err != nil {
+	// The batch bounds its own payloads; the session-wide totals are imageBudget's
+	// account, so no total is passed here.
+	if err := core.ValidateImages(out.Images, core.ImageLimits{
+		MaxImages: core.MaxActiveImages,
+		MaxBytes:  core.MaxImageBytes,
+	}); err != nil {
 		out.Images = nil
 
 		return core.ToolOutput{Text: withNote(out.Text, "image not attached: "+err.Error())}, true
@@ -511,33 +516,6 @@ func (a *Agent) activeImages() (int, int) {
 	}
 
 	return count, bytes
-}
-
-// validateImages checks that each payload is present and that the metadata
-// describes it. A payload is never reconstructed from its source path.
-func validateImages(images []core.ImagePart) error {
-	for i, p := range images {
-		if len(p.Data) == 0 {
-			return fmt.Errorf("image %d has no payload", i+1)
-		}
-		if p.Bytes != len(p.Data) {
-			return fmt.Errorf("image %d says %d bytes but carries %d", i+1, p.Bytes, len(p.Data))
-		}
-		if len(p.Data) > core.MaxImageBytes {
-			return fmt.Errorf("image %d is %d bytes; the limit is %d", i+1, len(p.Data), core.MaxImageBytes)
-		}
-		if p.Width <= 0 || p.Height <= 0 {
-			return fmt.Errorf("image %d has non-positive dimensions %dx%d", i+1, p.Width, p.Height)
-		}
-		if p.MIME != "image/png" && p.MIME != "image/jpeg" {
-			return fmt.Errorf("image %d has unsupported MIME type %q", i+1, p.MIME)
-		}
-	}
-	if len(images) > core.MaxActiveImages {
-		return fmt.Errorf("%d images in one result; the limit is %d", len(images), core.MaxActiveImages)
-	}
-
-	return nil
 }
 
 // startCall announces a call and returns what the tool says about running it.

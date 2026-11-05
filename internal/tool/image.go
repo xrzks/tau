@@ -154,10 +154,15 @@ func readImage(ctx context.Context, path string, data []byte) (core.ToolOutput, 
 		return core.ToolOutput{}, fmt.Errorf("%s: encode image: %w", path, err)
 	}
 
+	mime := core.MIMEPNG
+	if format == "jpeg" {
+		mime = core.MIMEJPEG
+	}
+
 	sum := sha256.Sum256(payload)
 	part := core.ImagePart{
 		Source:       path,
-		MIME:         "image/" + format,
+		MIME:         mime,
 		SourceWidth:  cfg.Width,
 		SourceHeight: cfg.Height,
 		Width:        width,
