@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/text"
 )
 
 const (
@@ -56,7 +57,7 @@ func (a Ask) Meta(args json.RawMessage) Meta {
 		return meta
 	}
 
-	meta.Summary = oneLine(form.Questions[0].Question)
+	meta.Summary = text.OneLine(form.Questions[0].Question)
 	if rest := len(form.Questions) - 1; rest > 0 {
 		meta.Summary += fmt.Sprintf(" (+%d more)", rest)
 	}

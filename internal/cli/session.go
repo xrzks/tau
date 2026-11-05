@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -27,7 +28,7 @@ func resumePath(cfg config, cwd string) (string, error) {
 // sessionFiles lists the transcripts, newest first. The timestamp filename
 // prefix sorts lexicographically, so a reverse sort is chronological.
 func sessionFiles() ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(sessionDir(), "*.jsonl"))
+	paths, err := filepath.Glob(filepath.Join(fsutil.SessionDir(), "*.jsonl"))
 	if err != nil {
 		return nil, err
 	}

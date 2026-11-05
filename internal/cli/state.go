@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/sandbox"
+	"github.com/xrzks/tau/internal/fsutil"
 )
 
 // createStateFile makes dir and opens a new append-only state file in it.
@@ -17,11 +17,6 @@ func createStateFile(dir, name string) (*os.File, error) {
 	}
 
 	return os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-}
-
-// sessionDir returns the directory holding session transcripts.
-func sessionDir() string {
-	return filepath.Join(stateDir(), "sessions")
 }
 
 // lazyFile opens and locks its transcript on the first write, so a run that
@@ -64,7 +59,7 @@ func openSession(info agent.Info, meta agent.Meta) (*agent.Session, func()) {
 	// The timestamp orders sessions; the pid keeps two processes started in
 	// the same instant out of one file.
 	stem := fmt.Sprintf("%s-%d", time.Now().Format("20060102T150405.000"), os.Getpid())
-	f := &lazyFile{dir: sessionDir(), name: stem + ".jsonl"}
+	f := &lazyFile{dir: fsutil.SessionDir(), name: stem + ".jsonl"}
 
 	info.Session = stem
 	s := agent.NewSession(f, info)
@@ -73,9 +68,4 @@ func openSession(info agent.Info, meta agent.Meta) (*agent.Session, func()) {
 	_ = s.RecordMeta(meta)
 
 	return s, func() { _ = f.Close() }
-}
-
-// stateDir returns tau's state directory, the same one the sandbox mounts.
-func stateDir() string {
-	return sandbox.StateDir()
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
@@ -85,7 +84,7 @@ func (ts Tools) Meta(name string, args json.RawMessage) Meta {
 		}
 	}
 
-	return Meta{Summary: oneLine(string(args))}
+	return Meta{Summary: text.OneLine(string(args))}
 }
 
 // decode unmarshals one tool's arguments, naming the tool when they are malformed.
@@ -111,8 +110,4 @@ func pathSummary(args json.RawMessage) string {
 	_ = json.Unmarshal(args, &a)
 
 	return a.Path
-}
-
-func oneLine(s string) string {
-	return text.Clip(strings.Join(strings.Fields(s), " "), 120)
 }

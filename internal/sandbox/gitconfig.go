@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/xrzks/tau/internal/fsutil"
 )
 
 // protectGitPaths pins the effective core.hooksPath and every include target
@@ -123,9 +125,9 @@ func (p *launch) protectGitTarget(name, target, base string) error {
 // empty string when no writable mount does.
 func (p *launch) writableRoot(path string) string {
 	switch {
-	case within(path, p.WorkDir):
+	case fsutil.Within(path, p.WorkDir):
 		return "workdir " + p.WorkDir
-	case within(path, p.State):
+	case fsutil.Within(path, p.State):
 		return "state directory " + p.State
 	}
 
@@ -135,7 +137,7 @@ func (p *launch) writableRoot(path string) string {
 // readOnly reports whether an existing read-only mount already covers path.
 func (p *launch) readOnly(path string) bool {
 	for _, m := range p.Mounts {
-		if m.ro && within(path, m.dst) {
+		if m.ro && fsutil.Within(path, m.dst) {
 			return true
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/xrzks/tau/internal/fsutil"
 )
 
 const (
@@ -78,11 +80,11 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	if work, err = filepath.EvalSymlinks(work); err != nil {
 		return nil, err
 	}
-	if within(home, work) {
+	if fsutil.Within(home, work) {
 		return nil, errors.New("workdir contains $HOME, cd into a project")
 	}
 
-	state := StateDir()
+	state := fsutil.StateDir()
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
@@ -135,12 +137,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		if err := p.addMount(g.common, g.common, true); err != nil {
 			return nil, err
 		}
-		if !within(g.dir, g.common) {
+		if !fsutil.Within(g.dir, g.common) {
 			if err := p.addMount(g.dir, g.dir, true); err != nil {
 				return nil, err
 			}
 		}
-	case exists(filepath.Join(work, ".git")):
+	case fsutil.Exists(filepath.Join(work, ".git")):
 		// No usable host Git to resolve with; still never expose a writable .git.
 		if err := p.addMount(filepath.Join(work, ".git"), filepath.Join(work, ".git"), true); err != nil {
 			return nil, err
@@ -153,12 +155,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		return nil, err
 	}
 
-	if gitconfig := filepath.Join(home, ".gitconfig"); exists(gitconfig) {
+	if gitconfig := filepath.Join(home, ".gitconfig"); fsutil.Exists(gitconfig) {
 		if err := p.addMount(gitconfig, gitconfig, true); err != nil {
 			return nil, err
 		}
 	}
-	if skills := filepath.Join(home, ".agents", "skills"); isDir(skills) {
+	if skills := filepath.Join(home, ".agents", "skills"); fsutil.IsDir(skills) {
 		if err := p.addMount(skills, skills, true); err != nil {
 			return nil, err
 		}
@@ -215,7 +217,7 @@ func (p *launch) addInstructionMounts(work, root string) error {
 	}
 	// The climb starts above the working directory, whose own file is already
 	// inside the writable workdir mount, and stops at the project root.
-	for dir := filepath.Dir(work); within(dir, root); dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(work); fsutil.Within(dir, root); dir = filepath.Dir(dir) {
 		path := filepath.Join(dir, instructionName)
 		switch fi, err := os.Lstat(path); {
 		case err == nil && fi.Mode()&os.ModeSymlink != 0:
@@ -287,10 +289,10 @@ func (p *launch) addRaycastClipboard(home, goos string) error {
 	}
 
 	// Writability at or below the clipboard would defeat the read-only mount.
-	if within(p.WorkDir, dir) {
+	if fsutil.Within(p.WorkDir, dir) {
 		return fmt.Errorf("workdir %s is inside the Raycast clipboard directory %s; cd into a project outside it", p.WorkDir, dir)
 	}
-	if within(p.State, dir) {
+	if fsutil.Within(p.State, dir) {
 		return fmt.Errorf("state directory %s is inside the Raycast clipboard directory %s; move XDG_STATE_HOME outside it", p.State, dir)
 	}
 
@@ -363,7 +365,7 @@ func environment(home, state string) []string {
 		"GIT_CONFIG_VALUE_0=*",
 		"TERM=" + term,
 		// The state directory's resolved path, not the host's spelling of it:
-		// inside, StateDir re-derives it from this and the ephemeral $HOME, and
+		// inside, fsutil.StateDir re-derives it from this and the ephemeral $HOME, and
 		// a symlinked parent on the host would otherwise name a different path.
 		"XDG_STATE_HOME=" + filepath.Dir(state),
 		// The container it launches is the one boundary tau can vouch for.
@@ -462,23 +464,4 @@ func gitRepo(work string) gitInfo {
 	}
 
 	return info
-}
-
-// within reports whether path is dir or below it.
-func within(path, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-
-	return err == nil && (rel == "." || !strings.HasPrefix(rel, ".."))
-}
-
-func exists(path string) bool {
-	_, err := os.Stat(path)
-
-	return err == nil
-}
-
-func isDir(path string) bool {
-	fi, err := os.Stat(path)
-
-	return err == nil && fi.IsDir()
 }

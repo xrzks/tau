@@ -14,6 +14,7 @@ import (
 
 	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/httpx"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // The two web tools call the DeepSeek Search and Fetch APIs, which share the
@@ -52,7 +53,7 @@ func (Search) Name() string { return "search" }
 func (Search) Meta(args json.RawMessage) Meta {
 	a, _ := decode[searchArgs]("search", args)
 
-	return Meta{Offered: true, Summary: oneLine(a.Query)}
+	return Meta{Offered: true, Summary: text.OneLine(a.Query)}
 }
 
 // Schema implements Tool.
@@ -120,7 +121,7 @@ func formatResults(results []searchResult) string {
 	blocks := make([]string, 0, len(results))
 	for i, r := range results {
 		var b strings.Builder
-		_, _ = fmt.Fprintf(&b, "%d. %s\n%s\n", i+1, oneLine(r.Title), r.URL)
+		_, _ = fmt.Fprintf(&b, "%d. %s\n%s\n", i+1, text.OneLine(r.Title), r.URL)
 
 		meta := []string{fmt.Sprintf("score %g", r.RerankScore)}
 		if r.SiteName != nil && *r.SiteName != "" {
@@ -159,7 +160,7 @@ func (Fetch) Name() string { return "fetch" }
 func (Fetch) Meta(args json.RawMessage) Meta {
 	a, _ := decode[fetchArgs]("fetch", args)
 
-	return Meta{Offered: true, Summary: oneLine(a.URL)}
+	return Meta{Offered: true, Summary: text.OneLine(a.URL)}
 }
 
 // Schema implements Tool.
@@ -296,5 +297,5 @@ func errorMessage(data []byte) string {
 		return body.Error.Message
 	}
 
-	return oneLine(string(data))
+	return text.OneLine(string(data))
 }

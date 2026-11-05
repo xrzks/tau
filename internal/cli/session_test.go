@@ -14,6 +14,7 @@ import (
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -87,7 +88,7 @@ func TestSuccessfulResumeAdoptsAndRecordsConfiguration(t *testing.T) {
 func writeSession(t *testing.T, sid, cwd, effort string, readOnly bool, msgs []core.Message) string {
 	t.Helper()
 
-	path := filepath.Join(sessionDir(), sid+".jsonl")
+	path := filepath.Join(fsutil.SessionDir(), sid+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -274,7 +275,7 @@ func TestResumeTruncatesAPartialFinalRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(sessionDir(), "20261028T120000.000-9.jsonl")
+	path := filepath.Join(fsutil.SessionDir(), "20261028T120000.000-9.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +323,7 @@ func TestContinueReportsTheNewestUnresumableSession(t *testing.T) {
 	writeSession(t, "20261028T120000.000-1", cwd, "high", false, []core.Message{
 		{Role: core.RoleUser, Text: "older"},
 	})
-	newer := filepath.Join(sessionDir(), "20261029T120000.000-2.jsonl")
+	newer := filepath.Join(fsutil.SessionDir(), "20261029T120000.000-2.jsonl")
 	if err := os.MkdirAll(filepath.Dir(newer), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ func TestSessionSummariesFiltersByDirectory(t *testing.T) {
 	})
 	// A transcript from before the current envelope cannot be replayed, so the
 	// list does not offer it.
-	legacy := filepath.Join(sessionDir(), "20261031T120000.000-4.jsonl")
+	legacy := filepath.Join(fsutil.SessionDir(), "20261031T120000.000-4.jsonl")
 	if err := os.WriteFile(legacy, []byte(`{"kind":"header","cwd":"`+here+`"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

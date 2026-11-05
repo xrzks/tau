@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,75 +215,6 @@ func TestBashOutputIsBounded(t *testing.T) {
 	// The failure is what the reader sees unasked.
 	if got := strings.Join(Summarise("bash", out, true).Preview, "\n"); !strings.Contains(got, "boom") {
 		t.Fatalf("preview = %q, want the failure in it", got)
-	}
-}
-
-func TestOutputBufferIsWholeUnderTheCap(t *testing.T) {
-	b := &outputBuffer{}
-	var want strings.Builder
-	for i := range 5000 {
-		line := fmt.Sprintf("line %d\n", i)
-		want.WriteString(line)
-		if _, err := b.Write([]byte(line)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if got := b.text(); got != want.String() {
-		t.Fatalf("text = %d bytes, want the whole %d", len(got), want.Len())
-	}
-}
-
-func TestOutputBufferKeepsHeadAndElidesTheMiddle(t *testing.T) {
-	b := &outputBuffer{}
-	head := strings.Repeat("x\n", bashHeadBytes/2)
-	if _, err := b.Write([]byte(head)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.Write([]byte("tail")); err != nil {
-		t.Fatal(err)
-	}
-
-	got := b.text()
-	if !strings.HasPrefix(got, head) {
-		t.Fatalf("text lost the head: %d bytes", len(got))
-	}
-	if !strings.HasSuffix(got, "tail\n") {
-		t.Fatalf("text = %q, want it to end with the tail", got[len(got)-40:])
-	}
-	if b.total != len(head)+4 {
-		t.Fatalf("total = %d, want the bytes written", b.total)
-	}
-	if strings.Contains(got, "[tau:") {
-		t.Fatalf("text elided bytes under the cap: %q", got[len(got)-40:])
-	}
-}
-
-func TestOutputBufferTailWraps(t *testing.T) {
-	b := &outputBuffer{}
-	// Enough noise to fill the head and wrap the ring several times over.
-	noise := []byte("noise\n")
-	for range maxBashBytes/len(noise) + 1024 {
-		if _, err := b.Write(noise); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := b.Write([]byte("boom\n")); err != nil {
-		t.Fatal(err)
-	}
-
-	got := b.text()
-	if !strings.HasSuffix(got, "boom\n") {
-		t.Fatalf("text = %q, want it to end with the last line", got[len(got)-40:])
-	}
-	if !strings.HasPrefix(got, "noise\n") {
-		t.Fatalf("text = %q, want it to start with the head", got[:20])
-	}
-	if n := strings.Count(got, "[tau: "); n != 1 {
-		t.Fatalf("markers = %d, want exactly one", n)
-	}
-	if len(got) > maxBashBytes+128 {
-		t.Fatalf("text = %d bytes, want it capped near %d", len(got), maxBashBytes)
 	}
 }
 

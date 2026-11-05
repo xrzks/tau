@@ -30,11 +30,16 @@ const TranscriptBytes = 1024
 // Tail returns the last n rows, for a front end that has no key to reveal the
 // rest.
 func (r Result) Tail(n int) []string {
-	if n <= 0 || len(r.Lines) <= n {
-		return r.Lines
+	return lastRows(r.Lines, n)
+}
+
+// lastRows returns the last n rows, or all of them when there are fewer.
+func lastRows(lines []string, n int) []string {
+	if n <= 0 || len(lines) <= n {
+		return lines
 	}
 
-	return r.Lines[len(r.Lines)-n:]
+	return lines[len(lines)-n:]
 }
 
 const (
@@ -114,11 +119,7 @@ func transcript(s string) string {
 func previewLines(lines []string, isErr bool) []string {
 	switch {
 	case isErr:
-		if len(lines) > PreviewRows {
-			return lines[len(lines)-PreviewRows:]
-		}
-
-		return lines
+		return lastRows(lines, PreviewRows)
 	case len(lines) == 0 || len(lines) > ShortRows:
 		return nil
 	}

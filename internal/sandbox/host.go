@@ -40,20 +40,6 @@ func (p *launch) prepare() error {
 	return nil
 }
 
-// StateDir is tau's state directory: the one the CLI writes to and the one the
-// launch mounts writable. Defined once so the two cannot drift.
-func StateDir() string {
-	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
-		return filepath.Join(d, "tau")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
-
-	return filepath.Join(home, ".local", "state", "tau")
-}
-
 // tty reports whether Podman should allocate a pty for the run.
 func tty() bool {
 	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
