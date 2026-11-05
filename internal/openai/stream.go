@@ -9,8 +9,6 @@ import (
 	"io"
 	"net"
 	"strings"
-
-	"github.com/xrzks/tau/internal/core"
 )
 
 // Bound model-controlled buffers independently of the stream's idle timeout.
@@ -34,8 +32,8 @@ type sseStream struct {
 	calls         map[int]*callAccum
 	argumentBytes int
 	order         []int
-	usage         *core.Usage
-	pending       []core.Chunk
+	usage         *Usage
+	pending       []Chunk
 	finishReason  string
 	notice        string
 	readErr       error
@@ -58,8 +56,8 @@ func newSSEStream(body io.ReadCloser, redact bool) *sseStream {
 	}
 }
 
-// Recv implements core.Stream.
-func (s *sseStream) Recv() (core.Chunk, error) {
+// Recv implements Stream.
+func (s *sseStream) Recv() (Chunk, error) {
 	for {
 		if len(s.pending) > 0 {
 			chunk := s.pending[0]
@@ -68,16 +66,16 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 			return chunk, nil
 		}
 		if s.err != nil {
-			return core.Chunk{}, s.err
+			return Chunk{}, s.err
 		}
 		if s.done {
-			return core.Chunk{}, io.EOF
+			return Chunk{}, io.EOF
 		}
 
 		frame, err := s.nextData()
 		if err == io.EOF {
 			if s.finishReason == "" {
-				s.err = &core.TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
+				s.err = &TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
 			} else {
 				s.pending, s.err = s.finalize()
 			}
@@ -102,7 +100,7 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 			continue
 		}
 		if text != "" {
-			return core.Chunk{Text: text}, nil
+			return Chunk{Text: text}, nil
 		}
 	}
 }
@@ -112,7 +110,7 @@ func (s *sseStream) Recv() (core.Chunk, error) {
 func readError(err error) error {
 	werr := fmt.Errorf("provider: read stream: %w", err)
 	if transientRead(err) {
-		return &core.TransientError{Err: werr}
+		return &TransientError{Err: werr}
 	}
 
 	return werr
@@ -263,7 +261,7 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 			case "content_filter":
 				return "", fmt.Errorf("provider: response blocked by content filter (finish_reason: %s)", choice.FinishReason)
 			case "insufficient_system_resource":
-				return "", &core.TransientError{Err: fmt.Errorf("provider: insufficient system resource (finish_reason: %s)", choice.FinishReason)}
+				return "", &TransientError{Err: fmt.Errorf("provider: insufficient system resource (finish_reason: %s)", choice.FinishReason)}
 			default:
 				return "", fmt.Errorf("provider: incomplete response (finish_reason: %s)", choice.FinishReason)
 			}
@@ -298,7 +296,7 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 	}
 
 	if f.Usage != nil {
-		u := core.Usage{In: f.Usage.PromptTokens, Out: f.Usage.CompletionTokens}
+		u := Usage{In: f.Usage.PromptTokens, Out: f.Usage.CompletionTokens}
 		if f.Usage.PromptTokensDetails != nil {
 			u.CacheRead = f.Usage.PromptTokensDetails.CachedTokens
 		}
@@ -309,8 +307,8 @@ func (s *sseStream) handleFrame(frame []byte) (string, error) {
 }
 
 // finalize validates and assembles all calls before publishing any of them.
-func (s *sseStream) finalize() ([]core.Chunk, error) {
-	chunks := make([]core.Chunk, 0, len(s.order)+1)
+func (s *sseStream) finalize() ([]Chunk, error) {
+	chunks := make([]Chunk, 0, len(s.order)+1)
 	for _, index := range s.order {
 		acc := s.calls[index]
 		args := acc.args.String()
@@ -320,8 +318,8 @@ func (s *sseStream) finalize() ([]core.Chunk, error) {
 		if !json.Valid([]byte(args)) || strings.TrimSpace(args)[0] != '{' {
 			return nil, fmt.Errorf("provider: invalid arguments for tool call index %d (%s): expected a JSON object", index, acc.name)
 		}
-		chunks = append(chunks, core.Chunk{
-			Call: &core.CallPart{
+		chunks = append(chunks, Chunk{
+			Call: &CallPart{
 				ID:   acc.id,
 				Name: acc.name,
 				Args: json.RawMessage(args),
@@ -330,11 +328,11 @@ func (s *sseStream) finalize() ([]core.Chunk, error) {
 	}
 
 	if s.notice != "" {
-		chunks = append(chunks, core.Chunk{Notice: s.notice})
+		chunks = append(chunks, Chunk{Notice: s.notice})
 	}
 
 	if s.usage != nil {
-		chunks = append(chunks, core.Chunk{Usage: s.usage})
+		chunks = append(chunks, Chunk{Usage: s.usage})
 	}
 
 	s.done = true
@@ -342,7 +340,7 @@ func (s *sseStream) finalize() ([]core.Chunk, error) {
 	return chunks, nil
 }
 
-// Close implements core.Stream. It is safe to call more than once.
+// Close implements Stream. It is safe to call more than once.
 func (s *sseStream) Close() error {
 	return s.body.Close()
 }

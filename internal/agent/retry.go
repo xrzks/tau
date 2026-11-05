@@ -7,7 +7,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
@@ -17,7 +17,7 @@ const maxRetryWait = 30 * time.Second
 // transient returns the server's Retry-After hint and whether err is worth
 // another request.
 func transient(err error) (time.Duration, bool) {
-	var t *core.TransientError
+	var t *openai.TransientError
 	if !errors.As(err, &t) {
 		return 0, false
 	}

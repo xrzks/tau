@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	cmd "github.com/xrzks/tau/internal/command"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // Assemble the reference transcript without consulting either cache.
@@ -86,7 +86,7 @@ func TestRenderCacheInvalidation(t *testing.T) {
 func TestRenderCacheEmptyToolErrorInvalidatesMarker(t *testing.T) {
 	m := model{width: 40}
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{
-		Part:    core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)},
+		Part:    openai.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)},
 		Summary: "false",
 		Started: true,
 	}})

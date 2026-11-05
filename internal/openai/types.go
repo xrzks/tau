@@ -1,6 +1,4 @@
-// Package core holds the types shared by the agent loop, its providers and its
-// tools.
-package core
+package openai
 
 import (
 	"encoding/json"

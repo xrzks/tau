@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // maxReadLines bounds the lines one read call returns.
@@ -15,7 +15,7 @@ const maxReadLines = 2000
 
 // Read returns a text file's numbered lines, or a PNG/JPEG image's pixels.
 type Read struct {
-	// wireLimit bounds one encoded image payload; zero means core.MaxImageBytes.
+	// wireLimit bounds one encoded image payload; zero means openai.MaxImageBytes.
 	wireLimit int
 }
 
@@ -28,8 +28,8 @@ func (Read) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (r Read) Schema() core.Schema {
-	return core.Schema{
+func (r Read) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        r.Name(),
 		Description: "Read a file. Text files return numbered lines and are paged with offset and limit. PNG and JPEG images return the picture itself plus its dimensions; animated or other image formats are rejected.",
 		Params: json.RawMessage(`{
@@ -67,46 +67,46 @@ type readArgs struct {
 }
 
 // Run implements Tool.
-func (r Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	a, err := decode[readArgs]("read", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return core.ToolOutput{}, required("read", "path")
+		return openai.ToolOutput{}, required("read", "path")
 	}
 	// Paging arguments are validated before the file is opened, as they always
 	// were; an image then rejects even a supplied zero or null.
 	if a.Offset.Value < 0 {
-		return core.ToolOutput{}, fmt.Errorf("read: offset must not be negative")
+		return openai.ToolOutput{}, fmt.Errorf("read: offset must not be negative")
 	}
 	if a.Limit.Value < 0 {
-		return core.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
+		return openai.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
 	}
 
 	data, _, err := readFileBounded(a.Path)
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("read: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 	}
 
 	// Images are recognized by their bytes, never by their extension, and are
 	// decoded from the same bounded buffer that was read once.
 	if format, ok, unsupported := detectImage(data); ok {
 		if a.Offset.Set || a.Limit.Set {
-			return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; image reads cannot be paged with offset or limit", a.Path, format)
+			return openai.ToolOutput{}, fmt.Errorf("read: %s is a %s image; image reads cannot be paged with offset or limit", a.Path, format)
 		}
 		out, err := readImage(ctx, a.Path, format, data, r.wireLimit)
 		if err != nil {
-			return core.ToolOutput{}, fmt.Errorf("read: %w", err)
+			return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 		}
 
 		return out, nil
 	} else if unsupported != "" {
-		return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; only PNG and JPEG are supported", a.Path, unsupported)
+		return openai.ToolOutput{}, fmt.Errorf("read: %s is a %s image; only PNG and JPEG are supported", a.Path, unsupported)
 	}
 
 	if isBinary(data) {
-		return core.ToolOutput{}, fmt.Errorf("read: %s is binary", a.Path)
+		return openai.ToolOutput{}, fmt.Errorf("read: %s is binary", a.Path)
 	}
 
 	lines := splitLines(string(data))
@@ -122,10 +122,10 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 
 	if offset > len(lines) {
 		if len(lines) == 0 {
-			return core.ToolOutput{Text: fmt.Sprintf("[tau: %s is empty]\n", a.Path)}, nil
+			return openai.ToolOutput{Text: fmt.Sprintf("[tau: %s is empty]\n", a.Path)}, nil
 		}
 
-		return core.ToolOutput{Text: fmt.Sprintf("[tau: %s has %d lines; offset=%d is past the end]\n", a.Path, len(lines), offset)}, nil
+		return openai.ToolOutput{Text: fmt.Sprintf("[tau: %s has %d lines; offset=%d is past the end]\n", a.Path, len(lines), offset)}, nil
 	}
 
 	end := min(offset-1+limit, len(lines))
@@ -138,7 +138,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		_, _ = fmt.Fprintf(&b, "[tau: showing lines %d-%d; use offset=%d for more]\n", offset, end, end+1)
 	}
 
-	return core.ToolOutput{Text: b.String()}, nil
+	return openai.ToolOutput{Text: b.String()}, nil
 }
 
 // splitLines splits text into lines, dropping one trailing newline so a file that

@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // transcriptRebuilt reports whether the transcript changed since the last
@@ -71,9 +71,9 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 
 func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 	for _, event := range []agent.Event{
-		{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}, Summary: "file.go", Started: true}},
+		{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}, Summary: "file.go", Started: true}},
 		{Kind: agent.EventCall},
-		{Kind: agent.EventUsage, Usage: &core.Usage{Out: 12}},
+		{Kind: agent.EventUsage, Usage: &openai.Usage{Out: 12}},
 		{Kind: agent.EventDone, Err: errors.New("failure")},
 		{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeRetry, Text: "retrying in 2s"}},
 		{Kind: agent.EventNotice, Notice: agent.Notice{Text: "response truncated"}},
@@ -98,7 +98,7 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 func TestStreamKeepsTextOnEitherSideOfToolSeparate(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	sendText(m, "before")
-	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read"}, Started: true}}})
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "read"}, Started: true}}})
 	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCall}})
 	if sendText(m, "after") != nil {
 		t.Fatal("early flush armed a second timer while the first was outstanding")

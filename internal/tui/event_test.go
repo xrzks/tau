@@ -8,12 +8,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 func TestToolErrorMarksTheCall(t *testing.T) {
 	var m model
-	bash := core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
+	bash := openai.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Summary: "exit 1", Started: true}})
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "boom\nexit code 1\n", IsError: true}})
 
@@ -47,7 +47,7 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 // shows it behind ctrl+o rather than in a row of its own.
 func TestBareExitCodeIsBehindCtrlO(t *testing.T) {
 	var m model
-	call := core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
+	call := openai.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "false", Started: true}})
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: "exit code 1", IsError: true}})
 
@@ -69,7 +69,7 @@ func TestUsageLandsInTheStatusLine(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
 
-	m.handleEvent(agent.Event{Kind: agent.EventUsage, Usage: &core.Usage{In: 12_000, Out: 400, CacheRead: 9_000}})
+	m.handleEvent(agent.Event{Kind: agent.EventUsage, Usage: &openai.Usage{In: 12_000, Out: 400, CacheRead: 9_000}})
 	if len(m.transcript.blocks) != 0 {
 		t.Fatalf("blocks = %+v, want the usage event to add no block", m.transcript.blocks)
 	}

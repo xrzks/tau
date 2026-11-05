@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -53,7 +53,7 @@ type Notice struct {
 
 // Call is one tool call: the announcement of it, or its result.
 type Call struct {
-	Part core.CallPart
+	Part openai.CallPart
 	// Summary is the one-line description of the call, set on the
 	// announcement so a front end does not have to decode the call's args.
 	Summary string
@@ -77,11 +77,11 @@ type Event struct {
 	// Notice is set on EventNotice.
 	Notice Notice
 	// Usage is set on EventUsage, which a provider reports once per step.
-	Usage *core.Usage
+	Usage *openai.Usage
 	// Err is the terminal error, set on EventDone.
 	Err error
 	// Message is set on EventMessage.
-	Message *core.Message
+	Message *openai.Message
 	// Config is set on EventConfig.
 	Config *SessionConfig
 }

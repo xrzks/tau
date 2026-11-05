@@ -3,7 +3,7 @@ package tui
 import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // eventMsg carries one loop event.
@@ -46,7 +46,7 @@ func (s *sink) Notice(n agent.Notice) {
 	s.m.transcript.add(block{kind: blockNotice, text: text})
 }
 
-func (s *sink) Usage(usage *core.Usage) {
+func (s *sink) Usage(usage *openai.Usage) {
 	if usage != nil {
 		s.m.usage = usage
 	}

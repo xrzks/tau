@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // failureTail is how much of a failed call's output headless prints.
@@ -106,7 +106,7 @@ func (w *headlessWriter) Notice(n agent.Notice) {
 	}
 }
 
-func (w *headlessWriter) Usage(*core.Usage) {}
+func (w *headlessWriter) Usage(*openai.Usage) {}
 
 func (w *headlessWriter) Done(err error) {
 	// An interrupt is the user's own doing, so it gets no diagnostic.

@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // Replay is the usable state rebuilt from a session transcript. Messages is the
@@ -21,13 +21,13 @@ type Replay struct {
 	// ReadOnly is the posture the session ended in.
 	ReadOnly    bool
 	ReadOnlySet bool
-	Messages    []core.Message
-	History     []core.Message
+	Messages    []openai.Message
+	History     []openai.Message
 	// Repairs are synthetic results for calls that never resolved. A resuming
 	// process writes them to the file before it continues.
-	Repairs     []core.Message
+	Repairs     []openai.Message
 	Seq         int
-	Usage       *core.Usage
+	Usage       *openai.Usage
 	Compactions int
 	// PromptTokens is the last prompt size that describes the active context;
 	// a compaction resets it just as the live loop does.
@@ -70,7 +70,7 @@ func ReadSummary(r io.Reader) (SessionSummary, error) {
 				case "new":
 					out.First = ""
 				case "":
-					if out.First == "" && rec.Role == core.RoleUser {
+					if out.First == "" && rec.Role == openai.RoleUser {
 						out.First = firstPromptLine(rec.Text)
 					}
 				}
@@ -110,17 +110,17 @@ type sessionLine struct {
 	Cwd   string `json:"cwd"`
 	Type  string `json:"type"`
 
-	Role  core.Role       `json:"role"`
-	Text  string          `json:"text"`
-	Calls []core.CallPart `json:"calls"`
-	Usage *core.Usage     `json:"usage"`
+	Role  openai.Role       `json:"role"`
+	Text  string            `json:"text"`
+	Calls []openai.CallPart `json:"calls"`
+	Usage *openai.Usage     `json:"usage"`
 	// Call, Out, Err and Intr are the one result a version 2 tool record
 	// carries on the line itself.
-	Call    string            `json:"call"`
-	Out     string            `json:"out"`
-	Err     bool              `json:"err"`
-	Intr    bool              `json:"intr"`
-	Results []core.ResultPart `json:"results"`
+	Call    string              `json:"call"`
+	Out     string              `json:"out"`
+	Err     bool                `json:"err"`
+	Intr    bool                `json:"intr"`
+	Results []openai.ResultPart `json:"results"`
 
 	Effort        string   `json:"effort"`
 	BaseURL       string   `json:"base_url"`
@@ -238,14 +238,14 @@ func (r *Replay) apply(rec sessionLine) error {
 		}
 		results := rec.Results
 		if results == nil && rec.Call != "" {
-			results = []core.ResultPart{{
+			results = []openai.ResultPart{{
 				CallID:      rec.Call,
 				Content:     rec.Out,
 				IsError:     rec.Err,
 				Interrupted: rec.Intr,
 			}}
 		}
-		msg := core.Message{
+		msg := openai.Message{
 			Role:    rec.Role,
 			Text:    rec.Text,
 			Calls:   rec.Calls,
@@ -273,7 +273,7 @@ func (r *Replay) compact(rec sessionLine) error {
 	}
 
 	cut := rec.Removed
-	var task *core.Message
+	var task *openai.Message
 	if rec.Task {
 		cut++
 	}
@@ -289,8 +289,8 @@ func (r *Replay) compact(rec sessionLine) error {
 		task = &m
 	}
 
-	next := make([]core.Message, 0, rec.Kept+1)
-	next = append(next, core.Message{Role: core.RoleSystem, Text: summaryNote(rec.Summary, rec.Removed, rec.Task)})
+	next := make([]openai.Message, 0, rec.Kept+1)
+	next = append(next, openai.Message{Role: openai.RoleSystem, Text: summaryNote(rec.Summary, rec.Removed, rec.Task)})
 	if task != nil {
 		next = append(next, *task)
 	}
@@ -306,7 +306,7 @@ func (r *Replay) compact(rec sessionLine) error {
 // closeInterrupted gives every call that never received a result an error
 // result, so the next request is not missing an answer for a call it carries.
 func (r *Replay) closeInterrupted() {
-	open := make(map[string]core.CallPart)
+	open := make(map[string]openai.CallPart)
 	var order []string
 	for _, m := range r.Messages {
 		for _, c := range m.Calls {
@@ -320,13 +320,13 @@ func (r *Replay) closeInterrupted() {
 		}
 	}
 
-	var msg core.Message
-	msg.Role = core.RoleTool
+	var msg openai.Message
+	msg.Role = openai.RoleTool
 	for _, id := range order {
 		if _, ok := open[id]; !ok {
 			continue
 		}
-		msg.Results = append(msg.Results, core.ResultPart{
+		msg.Results = append(msg.Results, openai.ResultPart{
 			CallID:      id,
 			Content:     "interrupted: the transcript ended before this call returned",
 			IsError:     true,

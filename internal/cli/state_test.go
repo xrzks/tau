@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 func TestOpenSessionPersistsOnlyOnceAMessageArrives(t *testing.T) {
@@ -23,7 +23,7 @@ func TestOpenSessionPersistsOnlyOnceAMessageArrives(t *testing.T) {
 	}
 
 	s, closeSession := openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	closeSession()

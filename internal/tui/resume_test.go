@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -21,9 +21,9 @@ func resumeModel(sessions []agent.SessionSummary) *model {
 		return &agent.Replay{
 			Sid:    id,
 			Effort: "max",
-			History: []core.Message{
-				{Role: core.RoleUser, Text: "earlier question"},
-				{Role: core.RoleAssistant, Text: "earlier answer"},
+			History: []openai.Message{
+				{Role: openai.RoleUser, Text: "earlier question"},
+				{Role: openai.RoleAssistant, Text: "earlier answer"},
 			},
 		}, []string{"resumed session " + id}, nil
 	}

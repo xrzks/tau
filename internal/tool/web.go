@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/httpx"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
@@ -57,8 +57,8 @@ func (Search) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (s Search) Schema() core.Schema {
-	return core.Schema{
+func (s Search) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        s.Name(),
 		Description: "Search the web. Returns ranked results with a summary and optionally the page content. The query supports site:, -site:, -term, \"exact phrase\", lang:, after: and before:.",
 		Params: json.RawMessage(`{
@@ -96,21 +96,21 @@ type searchResult struct {
 }
 
 // Run implements Tool.
-func (s Search) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (s Search) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	a, err := decode[searchArgs]("search", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.Query == "" {
-		return core.ToolOutput{}, required("search", "query")
+		return openai.ToolOutput{}, required("search", "query")
 	}
 
 	var resp searchResponse
 	if err := s.cfg.post(ctx, "/v1/tools/search", a, &resp); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("search: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("search: %w", err)
 	}
 
-	return core.ToolOutput{Text: formatResults(resp.Results)}, nil
+	return openai.ToolOutput{Text: formatResults(resp.Results)}, nil
 }
 
 func formatResults(results []searchResult) string {
@@ -164,8 +164,8 @@ func (Fetch) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (f Fetch) Schema() core.Schema {
-	return core.Schema{
+func (f Fetch) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        f.Name(),
 		Description: "Fetch one web page and return its content as Markdown.",
 		Params: json.RawMessage(`{
@@ -188,31 +188,31 @@ type fetchResponse struct {
 }
 
 // Run implements Tool.
-func (f Fetch) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (f Fetch) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	a, err := decode[fetchArgs]("fetch", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.URL == "" {
-		return core.ToolOutput{}, required("fetch", "url")
+		return openai.ToolOutput{}, required("fetch", "url")
 	}
 	if err := checkURL(a.URL); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("fetch: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("fetch: %w", err)
 	}
 
 	var resp fetchResponse
 	if err := f.cfg.post(ctx, "/v1/tools/fetch", fetchArgs{URL: a.URL}, &resp); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("fetch: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("fetch: %w", err)
 	}
 	if strings.TrimSpace(resp.Content) == "" {
-		return core.ToolOutput{}, fmt.Errorf("fetch: %s returned no content", a.URL)
+		return openai.ToolOutput{}, fmt.Errorf("fetch: %s returned no content", a.URL)
 	}
 
 	if !strings.HasSuffix(resp.Content, "\n") {
-		return core.ToolOutput{Text: resp.Content + "\n"}, nil
+		return openai.ToolOutput{Text: resp.Content + "\n"}, nil
 	}
 
-	return core.ToolOutput{Text: resp.Content}, nil
+	return openai.ToolOutput{Text: resp.Content}, nil
 }
 
 func checkURL(raw string) error {

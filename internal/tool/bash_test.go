@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 func TestBashNonzeroExit(t *testing.T) {
@@ -167,7 +167,7 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		run  func(context.Context, json.RawMessage) (core.ToolOutput, error)
+		run  func(context.Context, json.RawMessage) (openai.ToolOutput, error)
 		args string
 	}{
 		{"read", (Read{}).Run, `{"path":"` + path + `"}`},

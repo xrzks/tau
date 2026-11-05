@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -12,13 +12,13 @@ type Sink interface {
 	Text(text string)
 	Call(c Call)
 	Notice(n Notice)
-	Usage(usage *core.Usage)
+	Usage(usage *openai.Usage)
 	Done(err error)
 }
 
 // Recorder is a transcript's view of a run: the facts a front end never draws.
 type Recorder interface {
-	Message(m core.Message)
+	Message(m openai.Message)
 	New()
 	Config(c SessionConfig)
 	Compacted(c Compaction)

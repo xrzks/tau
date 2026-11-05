@@ -14,17 +14,17 @@ import (
 	"time"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 func TestResumedSessionHasExclusiveOwnership(t *testing.T) {
 	isolateState(t)
-	var messages []core.Message
+	var messages []openai.Message
 	for range 5 {
 		messages = append(messages,
-			core.Message{Role: core.RoleUser, Text: "question"},
-			core.Message{Role: core.RoleAssistant, Text: "answer"})
+			openai.Message{Role: openai.RoleUser, Text: "question"},
+			openai.Message{Role: openai.RoleAssistant, Text: "answer"})
 	}
 	path := writeSession(t, "20261102T120000.000-1", t.TempDir(), "high", false, messages)
 	cfg := config{effort: "high"}
@@ -57,10 +57,10 @@ func TestResumedSessionHasExclusiveOwnership(t *testing.T) {
 
 	// The owner can continue and compact without another writer invalidating
 	// its message counts or sequence numbers.
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "next"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "next"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(core.Message{Role: core.RoleAssistant, Text: "done"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleAssistant, Text: "done"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordCompaction(agent.SessionCompaction{Removed: 4, Kept: 8, Summary: "first two turns"}); err != nil {
@@ -96,7 +96,7 @@ func TestFreshSessionIsLockedUntilClosed(t *testing.T) {
 	isolateState(t)
 	s, closeSession := openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
 	defer closeSession()
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hello"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := sessionFiles()
@@ -129,8 +129,8 @@ func TestFreshSessionIsLockedUntilClosed(t *testing.T) {
 
 func TestResumeLocksBeforeReadingOrRepairing(t *testing.T) {
 	isolateState(t)
-	path := writeSession(t, "20261102T120000.000-2", t.TempDir(), "low", false, []core.Message{
-		{Role: core.RoleUser, Text: "before"},
+	path := writeSession(t, "20261102T120000.000-2", t.TempDir(), "low", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "before"},
 	})
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
@@ -190,8 +190,8 @@ func TestSessionLockProcess(t *testing.T) {
 
 func TestSessionLockReleasedOnProcessExit(t *testing.T) {
 	isolateState(t)
-	path := writeSession(t, "20261102T120000.000-3", t.TempDir(), "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "hello"},
+	path := writeSession(t, "20261102T120000.000-3", t.TempDir(), "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "hello"},
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

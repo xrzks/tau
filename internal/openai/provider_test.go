@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/xrzks/tau/internal/core"
 )
 
 func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
@@ -88,7 +86,7 @@ func finishFrame(t *testing.T, reason string) string {
 	return string(b)
 }
 
-func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.Usage) {
+func collect(t *testing.T, stream Stream) (string, []*CallPart, *Usage) {
 	t.Helper()
 	text, calls, usage, err := collectResult(t, stream)
 	if err != io.EOF {
@@ -98,14 +96,14 @@ func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.
 }
 
 // collectResult preserves both emitted chunks and the terminal error.
-func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.Usage, error) {
+func collectResult(t *testing.T, stream Stream) (string, []*CallPart, *Usage, error) {
 	t.Helper()
 	defer func() { _ = stream.Close() }()
 
 	var (
 		text  strings.Builder
-		calls []*core.CallPart
-		usage *core.Usage
+		calls []*CallPart
+		usage *Usage
 	)
 	for {
 		chunk, err := stream.Recv()
@@ -123,13 +121,13 @@ func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, 
 }
 
 // collectNotices also returns the harness-facing notices a stream emits.
-func collectNotices(t *testing.T, stream core.Stream) (string, []*core.CallPart, []string, error) {
+func collectNotices(t *testing.T, stream Stream) (string, []*CallPart, []string, error) {
 	t.Helper()
 	defer func() { _ = stream.Close() }()
 
 	var (
 		text    strings.Builder
-		calls   []*core.CallPart
+		calls   []*CallPart
 		notices []string
 	)
 	for {
@@ -147,11 +145,11 @@ func collectNotices(t *testing.T, stream core.Stream) (string, []*core.CallPart,
 	}
 }
 
-func start(t *testing.T, c *Client) core.Stream {
+func start(t *testing.T, c *Client) Stream {
 	t.Helper()
-	stream, err := c.Stream(context.Background(), core.Request{
+	stream, err := c.Stream(context.Background(), Request{
 		Model:    "test",
-		Messages: []core.Message{{Role: core.RoleUser, Text: "hi"}},
+		Messages: []Message{{Role: RoleUser, Text: "hi"}},
 	})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
@@ -246,7 +244,7 @@ func TestSSEInsufficientSystemResourceIsTransient(t *testing.T) {
 		writeSSE(t, w, "[DONE]")
 	})
 	_, _, _, err := collectResult(t, start(t, c))
-	var transient *core.TransientError
+	var transient *TransientError
 	if !errors.As(err, &transient) || !strings.Contains(err.Error(), "insufficient system resource") {
 		t.Fatalf("error = %v, want a transient insufficient system resource error", err)
 	}
@@ -258,7 +256,7 @@ func TestSSEContentFilterIsTerminal(t *testing.T) {
 		writeSSE(t, w, "[DONE]")
 	})
 	_, _, _, err := collectResult(t, start(t, c))
-	var transient *core.TransientError
+	var transient *TransientError
 	if err == nil || errors.As(err, &transient) || !strings.Contains(err.Error(), "content filter") {
 		t.Fatalf("error = %v, want a terminal content filter error", err)
 	}
@@ -461,7 +459,7 @@ func TestContextLength400(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"message":"maximum context length is 8192 tokens"}}`)
 	})
 
-	stream, err := c.Stream(context.Background(), core.Request{Model: "test"})
+	stream, err := c.Stream(context.Background(), Request{Model: "test"})
 	if stream != nil {
 		t.Fatal("stream is non-nil on a provider error")
 	}
@@ -492,17 +490,17 @@ func TestRequestWireFormat(t *testing.T) {
 		writeSSE(t, w, "[DONE]")
 	})
 
-	stream, err := c.Stream(context.Background(), core.Request{
+	stream, err := c.Stream(context.Background(), Request{
 		Model:  "test-model",
 		System: "sys",
-		Messages: []core.Message{
-			{Role: core.RoleUser, Text: "hi"},
-			{Role: core.RoleAssistant, Text: "calling", Calls: []core.CallPart{
+		Messages: []Message{
+			{Role: RoleUser, Text: "hi"},
+			{Role: RoleAssistant, Text: "calling", Calls: []CallPart{
 				{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"x"}`)},
 			}},
-			{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "ok"}}},
+			{Role: RoleTool, Results: []ResultPart{{CallID: "c1", Content: "ok"}}},
 		},
-		Tools:           []core.Schema{{Name: "read", Description: "read a file", Params: json.RawMessage(`{"type":"object"}`)}},
+		Tools:           []Schema{{Name: "read", Description: "read a file", Params: json.RawMessage(`{"type":"object"}`)}},
 		ReasoningEffort: "max",
 	})
 	if err != nil {
@@ -564,10 +562,10 @@ func TestRequestWireFormat(t *testing.T) {
 
 func TestSystemMessageMidTranscript(t *testing.T) {
 	note := "Read-only mode is now on."
-	out, err := newWireRequest(core.Request{Messages: []core.Message{
-		{Role: core.RoleUser, Text: "hi"},
-		{Role: core.RoleSystem, Text: note},
-		{Role: core.RoleUser, Text: "plan"},
+	out, err := newWireRequest(Request{Messages: []Message{
+		{Role: RoleUser, Text: "hi"},
+		{Role: RoleSystem, Text: note},
+		{Role: RoleUser, Text: "plan"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -583,7 +581,7 @@ func TestSystemMessageMidTranscript(t *testing.T) {
 }
 
 func TestEmptyReasoningEffortIsOmitted(t *testing.T) {
-	req, err := newWireRequest(core.Request{Model: "m"})
+	req, err := newWireRequest(Request{Model: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +700,7 @@ func TestErrorBodyReadIsBounded(t *testing.T) {
 
 	c := New(Config{APIKey: "test", BaseURL: srv.URL, IdleTimeout: 100 * time.Millisecond})
 	began := time.Now()
-	_, err := c.Stream(context.Background(), core.Request{Model: "test"})
+	_, err := c.Stream(context.Background(), Request{Model: "test"})
 	if err == nil {
 		t.Fatal("error = nil, want a provider error")
 	}

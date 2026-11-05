@@ -17,7 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	cmd "github.com/xrzks/tau/internal/command"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -35,12 +35,12 @@ type Options struct {
 	// Notice starts the transcript with a single notice, before any turn.
 	Notice string
 	// History is a resumed conversation to show before the first new turn.
-	History []core.Message
+	History []openai.Message
 	// Notices follow the restored history, so a resume note sits where the
 	// conversation stopped.
 	Notices []string
 	// Usage is the last token accounting carried by the resumed session.
-	Usage *core.Usage
+	Usage *openai.Usage
 	// Sessions lists the transcripts recorded in the working directory, newest
 	// first, for /resume.
 	Sessions func() ([]agent.SessionSummary, error)
@@ -70,7 +70,7 @@ type model struct {
 	vp viewport.Model
 
 	// usage is the last step's token accounting, if the provider reported it.
-	usage *core.Usage
+	usage *openai.Usage
 
 	// skills are the user-level skills /skill offers, loaded once at startup.
 	skills []agent.Skill
@@ -818,16 +818,16 @@ func Run(opts Options) error {
 
 // restore redraws a resumed conversation. Calls are joined to their results by
 // id, and the tool names come from the call that issued them.
-func (m *model) restore(history []core.Message) {
+func (m *model) restore(history []openai.Message) {
 	names := make(map[string]string)
 	for _, msg := range history {
 		switch msg.Role {
-		case core.RoleUser:
+		case openai.RoleUser:
 			if msg.Text != "" {
 				m.transcript.add(block{kind: blockUserText, text: msg.Text})
 			}
 
-		case core.RoleAssistant:
+		case openai.RoleAssistant:
 			if msg.Text != "" {
 				m.transcript.add(block{kind: blockAssistantText, text: msg.Text})
 			}
@@ -841,7 +841,7 @@ func (m *model) restore(history []core.Message) {
 				})
 			}
 
-		case core.RoleTool:
+		case openai.RoleTool:
 			for _, result := range msg.Results {
 				res := tool.Summarise(names[result.CallID], result.Content, result.IsError)
 				m.transcript.finishCall(result.CallID, result.IsError, res)

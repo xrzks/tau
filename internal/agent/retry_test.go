@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // rateLimited is what a provider returns for a 429 with a Retry-After hint.
 func rateLimited(after time.Duration) error {
-	return fmt.Errorf("provider: %w", &core.TransientError{
+	return fmt.Errorf("provider: %w", &openai.TransientError{
 		Err:        errors.New("provider: 429: slow down"),
 		RetryAfter: after,
 	})
@@ -32,7 +32,7 @@ func newRetryAgent(t *testing.T, p *fakeProvider, maxSteps int) (*Agent, *[]Even
 func TestTransientFailureIsRetriedWithoutSpendingAStep(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
 		{streamErr: rateLimited(0)},
-		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
 	}}
 	// One step of budget: the retry must happen inside it.
 	a, events := newRetryAgent(t, p, 1)
@@ -89,9 +89,9 @@ func TestNonTransientFailureIsNotRetried(t *testing.T) {
 
 func TestTransientFailureAfterTextIsNotRetried(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{
-		chunks:  []core.Chunk{{Text: "par"}},
+		chunks:  []openai.Chunk{{Text: "par"}},
 		failAt:  1,
-		recvErr: &core.TransientError{Err: errors.New("connection reset")},
+		recvErr: &openai.TransientError{Err: errors.New("connection reset")},
 	}}}
 	a, _ := newRetryAgent(t, p, 5)
 
@@ -107,7 +107,7 @@ func TestTransientFailureAfterTextIsNotRetried(t *testing.T) {
 func TestRetryStopsWhenTheRunIsCancelled(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
 		{streamErr: rateLimited(time.Hour)},
-		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
 	}}
 	a, _ := newRetryAgent(t, p, 5)
 

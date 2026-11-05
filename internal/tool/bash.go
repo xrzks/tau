@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
@@ -64,8 +64,8 @@ func outputText(buf *text.Buffer) string {
 func (Bash) Name() string { return "bash" }
 
 // Schema implements Tool.
-func (r Bash) Schema() core.Schema {
-	return core.Schema{
+func (r Bash) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        r.Name(),
 		Description: "Run one shell command. Non-interactive, no rc files, stdin is /dev/null. Returns stdout and stderr.",
 		Params: json.RawMessage(`{
@@ -113,13 +113,13 @@ func timeoutOverride(ms int) time.Duration {
 }
 
 // Run implements Tool.
-func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (b Bash) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	a, err := decode[bashArgs]("bash", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.Command == "" {
-		return core.ToolOutput{}, required("bash", "command")
+		return openai.ToolOutput{}, required("bash", "command")
 	}
 
 	argv := b.argv(a.Command)
@@ -133,7 +133,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 	cmd.Stderr = buf
 
 	if err := cmd.Start(); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("bash: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("bash: %w", err)
 	}
 
 	done := make(chan struct{})
@@ -149,17 +149,17 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		if errors.Is(err, exec.ErrWaitDelay) {
 			// The shell exited cleanly, but a background child still held the
 			// output pipes, so WaitDelay closed them.
-			return core.ToolOutput{Text: outputText(buf) + "[tau: command exited; background children still hold the output]\n"}, nil
+			return openai.ToolOutput{Text: outputText(buf) + "[tau: command exited; background children still hold the output]\n"}, nil
 		}
 		if err == nil {
-			return core.ToolOutput{Text: outputText(buf)}, nil
+			return openai.ToolOutput{Text: outputText(buf)}, nil
 		}
 		code := -1
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			code = exit.ExitCode()
 		}
-		return core.ToolOutput{Text: outputText(buf)}, &ExitError{Code: code}
+		return openai.ToolOutput{Text: outputText(buf)}, &ExitError{Code: code}
 
 	case <-ctx.Done():
 		// Kill the whole process group so background children die too.
@@ -170,11 +170,11 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// The agent renders the timeout message; the tool reports what the
 			// command managed to print before the deadline.
-			return core.ToolOutput{Text: outputText(buf)}, ctx.Err()
+			return openai.ToolOutput{Text: outputText(buf)}, ctx.Err()
 		}
 
 		// Interrupted: partial output is discarded.
-		return core.ToolOutput{}, ctx.Err()
+		return openai.ToolOutput{}, ctx.Err()
 	}
 }
 

@@ -7,15 +7,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
 // Tool is one capability offered to the model.
 type Tool interface {
 	Name() string
-	Schema() core.Schema
-	Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error)
+	Schema() openai.Schema
+	Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error)
 	// Meta describes one call: how to label it, whether the session offers it, and
 	// how it is bounded in time. args is nil when only the tool is described.
 	Meta(args json.RawMessage) Meta
@@ -52,8 +52,8 @@ func Default(cfg Config) Tools {
 
 // Schemas returns the tool schemas in the order they were declared, leaving out
 // the tools the session withholds: the model is not offered what it cannot run.
-func (ts Tools) Schemas() []core.Schema {
-	out := make([]core.Schema, 0, len(ts))
+func (ts Tools) Schemas() []openai.Schema {
+	out := make([]openai.Schema, 0, len(ts))
 	for _, t := range ts {
 		if !t.Meta(nil).Offered {
 			continue
@@ -65,14 +65,14 @@ func (ts Tools) Schemas() []core.Schema {
 }
 
 // Run dispatches one call.
-func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (core.ToolOutput, error) {
+func (ts Tools) Run(ctx context.Context, name string, args json.RawMessage) (openai.ToolOutput, error) {
 	for _, t := range ts {
 		if t.Name() == name {
 			return t.Run(ctx, args)
 		}
 	}
 
-	return core.ToolOutput{}, fmt.Errorf("unknown tool %q", name)
+	return openai.ToolOutput{}, fmt.Errorf("unknown tool %q", name)
 }
 
 // Meta returns the tool's description of one call. An unknown tool has none, so

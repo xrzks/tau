@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -219,12 +219,12 @@ type pathTool struct{}
 
 func (pathTool) Name() string { return "touch" }
 
-func (pathTool) Schema() core.Schema {
-	return core.Schema{Name: "touch", Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
+func (pathTool) Schema() openai.Schema {
+	return openai.Schema{Name: "touch", Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
 }
 
-func (pathTool) Run(context.Context, json.RawMessage) (core.ToolOutput, error) {
-	return core.ToolOutput{Text: "ok"}, nil
+func (pathTool) Run(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+	return openai.ToolOutput{Text: "ok"}, nil
 }
 
 func (pathTool) Meta(json.RawMessage) tool.Meta { return tool.Meta{Offered: true} }
@@ -236,8 +236,8 @@ func TestRunAddsScopedInstructionsAfterTheResults(t *testing.T) {
 	args := `{"path":` + quoteJSON(t, target) + `}`
 
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "touch", args)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "touch", args)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	var notices []string
 	a := New(Config{
@@ -262,11 +262,11 @@ func TestRunAddsScopedInstructionsAfterTheResults(t *testing.T) {
 	if len(msgs) != 4 {
 		t.Fatalf("messages = %+v, want a user turn, a call, a result and a note", msgs)
 	}
-	if msgs[2].Role != core.RoleTool {
+	if msgs[2].Role != openai.RoleTool {
 		t.Fatalf("message 3 = %q, want the tool result first", msgs[2].Role)
 	}
 	note := msgs[3]
-	if note.Role != core.RoleSystem || !strings.Contains(note.Text, "## a/AGENTS.md\n\na rules") {
+	if note.Role != openai.RoleSystem || !strings.Contains(note.Text, "## a/AGENTS.md\n\na rules") {
 		t.Fatalf("note = %+v, want the scoped instructions", note)
 	}
 	if got := notices; len(got) != 1 || got[0] != "project instructions: a/AGENTS.md" {
@@ -279,10 +279,10 @@ func TestRunDoesNotRepeatInstructionsAcrossTurns(t *testing.T) {
 	writeInstructions(t, filepath.Join(dir, "a"), "a rules\n")
 	args := `{"path":` + quoteJSON(t, filepath.Join(dir, "a", "file.go")) + `}`
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "touch", args)}}},
-		{chunks: []core.Chunk{{Text: "one"}}},
-		{chunks: []core.Chunk{{Call: call("c2", "touch", args)}}},
-		{chunks: []core.Chunk{{Text: "two"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "touch", args)}}},
+		{chunks: []openai.Chunk{{Text: "one"}}},
+		{chunks: []openai.Chunk{{Call: call("c2", "touch", args)}}},
+		{chunks: []openai.Chunk{{Text: "two"}}},
 	}}
 	a := New(Config{
 		Provider:     p,
@@ -301,7 +301,7 @@ func TestRunDoesNotRepeatInstructionsAcrossTurns(t *testing.T) {
 
 	notes := 0
 	for _, m := range p.reqs[3].Messages {
-		if m.Role == core.RoleSystem && strings.Contains(m.Text, "a rules") {
+		if m.Role == openai.RoleSystem && strings.Contains(m.Text, "a rules") {
 			notes++
 		}
 	}
@@ -313,7 +313,7 @@ func TestRunDoesNotRepeatInstructionsAcrossTurns(t *testing.T) {
 func TestRunSystemPromptCarriesInstructions(t *testing.T) {
 	dir := t.TempDir()
 	writeInstructions(t, dir, "root rules\n")
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
 	a := New(Config{Provider: p, Model: "test", System: "system", Instructions: LoadInstructions(dir)})
 
 	if err := a.Run(context.Background(), "hi"); err != nil {
@@ -331,8 +331,8 @@ func TestResetReloadsProjectInstructions(t *testing.T) {
 	dir := t.TempDir()
 	writeInstructions(t, dir, "old rules\n")
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "ok"}}},
-		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
 	}}
 	var notices []string
 	a := New(Config{Provider: p, Model: "test", System: "system", Instructions: LoadInstructions(dir),

@@ -14,13 +14,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // imageOf builds a metadata-consistent image part with size encoded bytes.
-func imageOf(path string, size int) core.ImagePart {
-	return core.ImagePart{
+func imageOf(path string, size int) openai.ImagePart {
+	return openai.ImagePart{
 		Source:       path,
 		MIME:         "image/png",
 		SourceWidth:  4,
@@ -32,20 +32,20 @@ func imageOf(path string, size int) core.ImagePart {
 }
 
 func imageTool(path string, size int) *fakeTool {
-	return &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
-		return core.ToolOutput{Text: "PNG image: 4x4; source: " + path, Images: []core.ImagePart{imageOf(path, size)}}, nil
+	return &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+		return openai.ToolOutput{Text: "PNG image: 4x4; source: " + path, Images: []openai.ImagePart{imageOf(path, size)}}, nil
 	}}
 }
 
 // callOnce is a provider step that asks for one tool call.
 func callStep(id, name string) fakeStep {
-	return fakeStep{chunks: []core.Chunk{{Call: call(id, name, `{}`)}}}
+	return fakeStep{chunks: []openai.Chunk{{Call: call(id, name, `{}`)}}}
 }
 
 func TestToolImagesAreAppendedWithoutANotice(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
 		callStep("c1", "read"),
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, events := newTestAgent(t, p, []tool.Tool{imageTool("/tmp/shot.png", 64)}, 5)
 
@@ -77,13 +77,13 @@ func TestImageAdmissionFailsBeforeSuccessEvents(t *testing.T) {
 	}{
 		{
 			name: "count cap",
-			tool: &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
-				images := make([]core.ImagePart, core.MaxActiveImages+1)
+			tool: &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+				images := make([]openai.ImagePart, openai.MaxActiveImages+1)
 				for i := range images {
 					images[i] = imageOf("/tmp/x.png", 64)
 				}
 
-				return core.ToolOutput{Text: "PNG image: 4x4", Images: images}, nil
+				return openai.ToolOutput{Text: "PNG image: 4x4", Images: images}, nil
 			}},
 			want: "limit is 16",
 		},
@@ -97,17 +97,17 @@ func TestImageAdmissionFailsBeforeSuccessEvents(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.bytes > 0 {
-				imgs := make([]core.ImagePart, tc.bytes)
+				imgs := make([]openai.ImagePart, tc.bytes)
 				for i := range imgs {
 					imgs[i] = imageOf("/tmp/big.png", 6<<20)
 				}
-				tc.tool = &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
-					return core.ToolOutput{Text: "PNG image: 2048x2048", Images: imgs}, nil
+				tc.tool = &fakeTool{name: "read", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+					return openai.ToolOutput{Text: "PNG image: 2048x2048", Images: imgs}, nil
 				}}
 			}
 			p := &fakeProvider{steps: []fakeStep{
 				callStep("c1", "read"),
-				{chunks: []core.Chunk{{Text: "done"}}},
+				{chunks: []openai.Chunk{{Text: "done"}}},
 			}}
 			a, events := newTestAgent(t, p, []tool.Tool{tc.tool}, 5)
 
@@ -136,27 +136,27 @@ func TestImageAdmissionFailsBeforeSuccessEvents(t *testing.T) {
 
 // admittedHistory is a transcript with an old image and a current batch, long
 // enough for a compaction to cut at its middle user turn.
-func admittedHistory(image core.ImagePart) []core.Message {
-	return []core.Message{
-		{Role: core.RoleUser, Text: "old"},
-		{Role: core.RoleAssistant, Text: "ok"},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "PNG image: 4x4", Images: []core.ImagePart{image}}}},
-		{Role: core.RoleUser, Text: "middle"},
-		{Role: core.RoleAssistant, Text: "ok"},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c2", Content: "text"}}},
-		{Role: core.RoleUser, Text: "current"},
-		{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c3", Name: "read"}}},
+func admittedHistory(image openai.ImagePart) []openai.Message {
+	return []openai.Message{
+		{Role: openai.RoleUser, Text: "old"},
+		{Role: openai.RoleAssistant, Text: "ok"},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "PNG image: 4x4", Images: []openai.ImagePart{image}}}},
+		{Role: openai.RoleUser, Text: "middle"},
+		{Role: openai.RoleAssistant, Text: "ok"},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c2", Content: "text"}}},
+		{Role: openai.RoleUser, Text: "current"},
+		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c3", Name: "read"}}},
 	}
 }
 
 func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "they looked at an old picture"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "they looked at an old picture"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
 
-	out, isErr := a.admit(context.Background(), core.ToolOutput{Text: "PNG image: 4x4", Images: []core.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
+	out, isErr := a.admit(context.Background(), openai.ToolOutput{Text: "PNG image: 4x4", Images: []openai.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
 	if isErr || len(out.Images) != 1 {
 		t.Fatalf("admit = %+v, %v; want the candidate accepted", len(out.Images), isErr)
 	}
@@ -175,7 +175,7 @@ func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
 	if summary.ReasoningEffort != "low" {
 		t.Fatalf("summary effort = %q", summary.ReasoningEffort)
 	}
-	if len(a.messages) != 3 || a.messages[0].Role != core.RoleSystem || !strings.Contains(a.messages[0].Text, "Summary of the 6 messages") {
+	if len(a.messages) != 3 || a.messages[0].Role != openai.RoleSystem || !strings.Contains(a.messages[0].Text, "Summary of the 6 messages") {
 		t.Fatalf("history = %+v, want the summary plus the current turn", a.messages)
 	}
 	if n, _ := a.activeImages(); n != 0 {
@@ -191,7 +191,7 @@ func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 	a.messages = admittedHistory(old)
 	before := len(a.messages)
 
-	out, isErr := a.admit(context.Background(), core.ToolOutput{Text: "PNG image: 4x4", Images: []core.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
+	out, isErr := a.admit(context.Background(), openai.ToolOutput{Text: "PNG image: 4x4", Images: []openai.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
 	if !isErr || len(out.Images) != 0 {
 		t.Fatalf("admit = %+v, %v; want rejection", len(out.Images), isErr)
 	}
@@ -217,7 +217,7 @@ func TestSessionRecordsNoImageData(t *testing.T) {
 	var log bytes.Buffer
 	p := &fakeProvider{steps: []fakeStep{
 		callStep("c1", "read"),
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{imageTool("/tmp/shot.png", 64)}, 5)
 	attachSession(a, NewSession(&log, Info{Session: "s"}))
@@ -241,22 +241,22 @@ func TestSessionRecordsNoImageData(t *testing.T) {
 }
 
 func TestCompactionSummarizesImagesAndKeepsRecentOnes(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "summary"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "summary"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 3})
 
 	old := imageOf("/tmp/old.png", 128)
 	recent := imageOf("/tmp/recent.png", 256)
-	a.messages = []core.Message{
-		{Role: core.RoleUser, Text: "start"},
-		{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "PNG image: 4x4", Images: []core.ImagePart{old}}}},
-		{Role: core.RoleUser, Text: "middle"},
-		{Role: core.RoleAssistant, Text: "ok"},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c2", Content: "text"}}},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c3", Content: "PNG image: 4x4", Images: []core.ImagePart{recent}}}},
-		{Role: core.RoleUser, Text: "now"},
-		{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c4", Name: "read"}}},
+	a.messages = []openai.Message{
+		{Role: openai.RoleUser, Text: "start"},
+		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "PNG image: 4x4", Images: []openai.ImagePart{old}}}},
+		{Role: openai.RoleUser, Text: "middle"},
+		{Role: openai.RoleAssistant, Text: "ok"},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c2", Content: "text"}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c3", Content: "PNG image: 4x4", Images: []openai.ImagePart{recent}}}},
+		{Role: openai.RoleUser, Text: "now"},
+		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c4", Name: "read"}}},
 	}
 
 	if _, err := a.compact(context.Background()); err != nil {
@@ -315,9 +315,9 @@ func TestCompactionFailureLeavesImagesAlone(t *testing.T) {
 
 func TestRequestTooLargeGetsOneCompaction(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: fmt.Errorf("provider: %w", core.ErrRequestTooLarge)},
-		{chunks: []core.Chunk{{Text: "summary"}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
+		{chunks: []openai.Chunk{{Text: "summary"}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
@@ -332,24 +332,24 @@ func TestRequestTooLargeGetsOneCompaction(t *testing.T) {
 	if p.reqs[1].ReasoningEffort != "low" || len(p.reqs[1].Messages) != 1 {
 		t.Fatalf("summary request = %+v", p.reqs[1])
 	}
-	if p.reqs[2].Messages[0].Role != core.RoleSystem || !strings.Contains(p.reqs[2].Messages[0].Text, "Summary of") {
+	if p.reqs[2].Messages[0].Role != openai.RoleSystem || !strings.Contains(p.reqs[2].Messages[0].Text, "Summary of") {
 		t.Fatalf("retry messages = %+v, want the summary at the head", p.reqs[2].Messages)
 	}
 }
 
 func TestRequestTooLargeRetryIsBounded(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: fmt.Errorf("provider: %w", core.ErrRequestTooLarge)},
-		{chunks: []core.Chunk{{Text: "summary"}}},
-		{streamErr: fmt.Errorf("provider: %w", core.ErrRequestTooLarge)},
-		{chunks: []core.Chunk{{Text: "never"}}},
+		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
+		{chunks: []openai.Chunk{{Text: "summary"}}},
+		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
+		{chunks: []openai.Chunk{{Text: "never"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "continue")
-	if !errors.Is(err, core.ErrRequestTooLarge) {
+	if !errors.Is(err, openai.ErrRequestTooLarge) {
 		t.Fatalf("error = %v, want ErrRequestTooLarge", err)
 	}
 	if len(p.reqs) != 3 {
@@ -376,9 +376,9 @@ func TestImageSnapshotSurvivesSourceDeletion(t *testing.T) {
 	want := append([]byte{}, buf.Bytes()...)
 
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: &core.CallPart{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"` + path + `"}`)}}}},
-		{chunks: []core.Chunk{{Text: "first"}}},
-		{chunks: []core.Chunk{{Text: "second"}}},
+		{chunks: []openai.Chunk{{Call: &openai.CallPart{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"` + path + `"}`)}}}},
+		{chunks: []openai.Chunk{{Text: "first"}}},
+		{chunks: []openai.Chunk{{Text: "second"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{tool.Read{}}, 5)
 

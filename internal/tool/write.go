@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // Write overwrites a file atomically.
@@ -24,8 +24,8 @@ func (w Write) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (r Write) Schema() core.Schema {
-	return core.Schema{
+func (r Write) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        r.Name(),
 		Description: "Write a complete file, creating parent directories. Overwrites existing content. An existing CRLF file keeps its CRLF line endings; new files are written with LF.",
 		Params: json.RawMessage(`{
@@ -45,36 +45,36 @@ type writeArgs struct {
 }
 
 // Run implements Tool.
-func (w Write) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (w Write) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	if !w.Meta(nil).Offered {
-		return core.ToolOutput{}, fmt.Errorf("write: the session is read-only")
+		return openai.ToolOutput{}, fmt.Errorf("write: the session is read-only")
 	}
 	a, err := decode[writeArgs]("write", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return core.ToolOutput{}, required("write", "path")
+		return openai.ToolOutput{}, required("write", "path")
 	}
 	if a.Content == nil {
-		return core.ToolOutput{}, required("write", "content")
+		return openai.ToolOutput{}, required("write", "content")
 	}
 
 	mode := os.FileMode(0o644)
 	content := *a.Content
 	if info, err := os.Stat(a.Path); err == nil {
 		if info.IsDir() {
-			return core.ToolOutput{}, fmt.Errorf("write: %s is a directory", a.Path)
+			return openai.ToolOutput{}, fmt.Errorf("write: %s is a directory", a.Path)
 		}
 		mode = info.Mode().Perm()
 		content = keepCRLF(a.Path, content)
 	}
 
 	if err := writeAtomic(a.Path, []byte(content), mode); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("write: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("write: %w", err)
 	}
 
-	return core.ToolOutput{Text: fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path)}, nil
+	return openai.ToolOutput{Text: fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path)}, nil
 }
 
 // keepCRLF restores the line endings of an existing CRLF file.

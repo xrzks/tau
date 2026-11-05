@@ -7,16 +7,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // A resumed compaction rebuilds the same active context the live loop had, not
 // merely the same message count.
 func TestLoadSessionRebuildsCompactedContext(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "the parser is in place"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "the parser is in place"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
-	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: "implement the parser"}}, 0)
+	a.messages = turn([]openai.Message{{Role: openai.RoleUser, Text: "implement the parser"}}, 0)
 
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
@@ -132,7 +132,7 @@ func TestLoadSessionClosesInterruptedCalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if len(replay.Messages) != 2 || replay.Messages[1].Role != core.RoleTool {
+	if len(replay.Messages) != 2 || replay.Messages[1].Role != openai.RoleTool {
 		t.Fatalf("messages = %+v, want the call and its repair", replay.Messages)
 	}
 	result := replay.Messages[1].Results[0]
@@ -252,10 +252,10 @@ func TestReadSummaryReadsTheHeader(t *testing.T) {
 func TestSessionRecordRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
-	msgs := []core.Message{
-		{Role: core.RoleUser, Text: "go"},
-		{Role: core.RoleAssistant, Text: "reading", Calls: []core.CallPart{{ID: "c1", Name: "read", Args: json.RawMessage(`{}`)}}},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: strings.Repeat("x", 4096)}}},
+	msgs := []openai.Message{
+		{Role: openai.RoleUser, Text: "go"},
+		{Role: openai.RoleAssistant, Text: "reading", Calls: []openai.CallPart{{ID: "c1", Name: "read", Args: json.RawMessage(`{}`)}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: strings.Repeat("x", 4096)}}},
 	}
 	for _, m := range msgs {
 		if err := s.Record(m); err != nil {

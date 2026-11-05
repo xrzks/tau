@@ -16,8 +16,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
-	"github.com/xrzks/tau/internal/provider/openai"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/sandbox"
 	"github.com/xrzks/tau/internal/tool"
 	"github.com/xrzks/tau/internal/tui"
@@ -163,8 +162,8 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	}
 
 	if !cfg.headless {
-		var history []core.Message
-		var usage *core.Usage
+		var history []openai.Message
+		var usage *openai.Usage
 		if replay != nil {
 			history, usage = replay.History, replay.Usage
 		}

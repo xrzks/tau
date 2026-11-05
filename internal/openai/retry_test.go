@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/xrzks/tau/internal/core"
 )
 
 func TestRateLimitIsTransient(t *testing.T) {
@@ -19,8 +17,8 @@ func TestRateLimitIsTransient(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
 
-	_, err := c.Stream(context.Background(), core.Request{Model: "m"})
-	var transient *core.TransientError
+	_, err := c.Stream(context.Background(), Request{Model: "m"})
+	var transient *TransientError
 	if !errors.As(err, &transient) {
 		t.Fatalf("Stream = %v, want a transient error", err)
 	}
@@ -38,8 +36,8 @@ func TestServerErrorIsTransient(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	})
 
-	_, err := c.Stream(context.Background(), core.Request{Model: "m"})
-	var transient *core.TransientError
+	_, err := c.Stream(context.Background(), Request{Model: "m"})
+	var transient *TransientError
 	if !errors.As(err, &transient) {
 		t.Fatalf("Stream = %v, want a transient error", err)
 	}
@@ -54,8 +52,8 @@ func TestClientErrorIsNotTransient(t *testing.T) {
 			w.WriteHeader(status)
 		})
 
-		_, err := c.Stream(context.Background(), core.Request{Model: "m"})
-		var transient *core.TransientError
+		_, err := c.Stream(context.Background(), Request{Model: "m"})
+		var transient *TransientError
 		if errors.As(err, &transient) {
 			t.Fatalf("%d: Stream = %v, want no retry", status, err)
 		}
@@ -68,8 +66,8 @@ func TestConnectionFailureIsTransient(t *testing.T) {
 	srv.Close()
 
 	c := New(Config{APIKey: "test", BaseURL: base})
-	_, err := c.Stream(context.Background(), core.Request{Model: "m"})
-	var transient *core.TransientError
+	_, err := c.Stream(context.Background(), Request{Model: "m"})
+	var transient *TransientError
 	if !errors.As(err, &transient) {
 		t.Fatalf("Stream = %v, want a transient error", err)
 	}
@@ -78,8 +76,8 @@ func TestConnectionFailureIsTransient(t *testing.T) {
 func TestBadBaseURLIsNotTransient(t *testing.T) {
 	for _, base := range []string{"x", "localhost:1234", "://bad"} {
 		c := New(Config{APIKey: "test", BaseURL: base})
-		_, err := c.Stream(context.Background(), core.Request{Model: "m"})
-		var transient *core.TransientError
+		_, err := c.Stream(context.Background(), Request{Model: "m"})
+		var transient *TransientError
 		if err == nil || errors.As(err, &transient) {
 			t.Fatalf("%q: Stream = %v, want a permanent error", base, err)
 		}
@@ -116,7 +114,7 @@ func TestRetryAfter(t *testing.T) {
 func TestTruncatedStreamIsTransient(t *testing.T) {
 	stream := newSSEStream(io.NopCloser(strings.NewReader("data: "+textFrame(t, "par")+"\n\n")), false)
 	_, _, _, err := collectResult(t, stream)
-	var transient *core.TransientError
+	var transient *TransientError
 	if !errors.As(err, &transient) {
 		t.Fatalf("Recv = %v, want a transient error", err)
 	}

@@ -1,0 +1,4 @@
+[tool] bash -> 1 line
+  ok
+[tool] bash -> exit 1 · 1 line
+  boom

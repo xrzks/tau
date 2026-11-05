@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 	"github.com/xrzks/tau/internal/tool"
 )
@@ -88,8 +88,8 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 		kept++
 	}
 	c := Compaction{Removed: removed, Kept: kept, Before: a.promptTokens, Summary: summary, Task: task != nil}
-	next := make([]core.Message, 0, kept+1)
-	next = append(next, core.Message{Role: core.RoleSystem, Text: summaryNote(summary, removed, task != nil)})
+	next := make([]openai.Message, 0, kept+1)
+	next = append(next, openai.Message{Role: openai.RoleSystem, Text: summaryNote(summary, removed, task != nil)})
 	if task != nil {
 		next = append(next, *task)
 	}
@@ -109,7 +109,7 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 // least keep messages and leaves no call in the head unanswered, so a long turn
 // has boundaries of its own: between one batch of results and the next, instead
 // of only where a user message starts a turn.
-func cutIndex(msgs []core.Message, keep int) (int, bool) {
+func cutIndex(msgs []openai.Message, keep int) (int, bool) {
 	if len(msgs) <= keep {
 		return 0, false
 	}
@@ -135,7 +135,7 @@ func cutIndex(msgs []core.Message, keep int) (int, bool) {
 	}
 	for i := last; i > 0; i-- {
 		// A result never opens the kept tail: its call would stay behind.
-		if paired[i] && msgs[i].Role != core.RoleTool {
+		if paired[i] && msgs[i].Role != openai.RoleTool {
 			return i, true
 		}
 	}
@@ -150,14 +150,14 @@ func cutIndex(msgs []core.Message, keep int) (int, bool) {
 // every round. The message itself is kept verbatim, right after the summary, so
 // the model keeps reading the user's own words. A tail that still holds a user
 // message needs none of this: that message is the active task already.
-func activeTask(msgs []core.Message, cut int) (head []core.Message, task *core.Message) {
+func activeTask(msgs []openai.Message, cut int) (head []openai.Message, task *openai.Message) {
 	u := lastUserIndex(msgs)
 	if u < 0 || u >= cut {
 		return msgs[:cut], nil
 	}
 
 	m := msgs[u]
-	head = make([]core.Message, 0, cut-1)
+	head = make([]openai.Message, 0, cut-1)
 	head = append(head, msgs[:u]...)
 	head = append(head, msgs[u+1:cut]...)
 
@@ -166,9 +166,9 @@ func activeTask(msgs []core.Message, cut int) (head []core.Message, task *core.M
 
 // lastUserIndex returns the index of the newest user message, or -1 when the
 // transcript has none.
-func lastUserIndex(msgs []core.Message) int {
+func lastUserIndex(msgs []openai.Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == core.RoleUser {
+		if msgs[i].Role == openai.RoleUser {
 			return i
 		}
 	}
@@ -187,7 +187,7 @@ func summaryNote(summary string, removed int, task bool) string {
 }
 
 // summarise folds the head into one summary.
-func (a *Agent) summarise(ctx context.Context, head []core.Message) (string, error) {
+func (a *Agent) summarise(ctx context.Context, head []openai.Message) (string, error) {
 	var summary string
 
 	for _, window := range summaryWindows(head, maxSummaryInput) {
@@ -213,12 +213,12 @@ func (a *Agent) summariseWindow(ctx context.Context, before string, window summa
 	b.WriteString("Transcript:\n\n")
 	b.WriteString(window.text)
 
-	summary, err := a.collect(ctx, core.Request{
+	summary, err := a.collect(ctx, openai.Request{
 		Model:  a.cfg.Model,
 		System: summarySystem,
 		// The summary input is text only: each image is named by its metadata
 		// line, so a summarizer reads what a picture was without carrying it.
-		Messages:        []core.Message{{Role: core.RoleUser, Text: b.String()}},
+		Messages:        []openai.Message{{Role: openai.RoleUser, Text: b.String()}},
 		ReasoningEffort: "low",
 	})
 	if err != nil {
@@ -246,7 +246,7 @@ type summaryWindow struct {
 // summaryWindows renders the head for the summarizer in chunks bounded by text,
 // without cutting a unit in half. It may split a rendered message into result
 // units, which a canonical cut may not do.
-func summaryWindows(msgs []core.Message, max int) []summaryWindow {
+func summaryWindows(msgs []openai.Message, max int) []summaryWindow {
 	var (
 		windows []summaryWindow
 		cur     summaryWindow
@@ -284,14 +284,14 @@ func summaryWindows(msgs []core.Message, max int) []summaryWindow {
 // summaryUnits renders one message. A tool message becomes one unit per result,
 // so a request that would otherwise exceed the window can split between results
 // while keeping each result's call ID and images together.
-func summaryUnits(m core.Message) []summaryUnit {
+func summaryUnits(m openai.Message) []summaryUnit {
 	var units []summaryUnit
 
 	switch m.Role {
-	case core.RoleUser:
+	case openai.RoleUser:
 		units = append(units, summaryUnit{text: "user: " + summaryText(m.Text)})
 
-	case core.RoleAssistant:
+	case openai.RoleAssistant:
 		var b strings.Builder
 		if m.Text != "" {
 			_, _ = fmt.Fprintf(&b, "assistant: %s", summaryText(m.Text))
@@ -303,13 +303,13 @@ func summaryUnits(m core.Message) []summaryUnit {
 			units = append(units, summaryUnit{text: s})
 		}
 
-	case core.RoleSystem:
+	case openai.RoleSystem:
 		// A harness note is already condensed and is often an earlier summary.
 		// Clipping it would drop what an earlier compaction paid to keep, and
 		// every later round would drop a little more of the same account.
 		units = append(units, summaryUnit{text: "note: " + m.Text})
 
-	case core.RoleTool:
+	case openai.RoleTool:
 		for _, r := range m.Results {
 			var b strings.Builder
 			out, _ := tool.Truncate(r.Content, summaryResultLimit, r.IsError)

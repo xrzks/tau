@@ -1,4 +1,4 @@
-package core
+package openai
 
 import "fmt"
 

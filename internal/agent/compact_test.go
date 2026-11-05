@@ -8,27 +8,27 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // history is a well-formed transcript: two exchanges, the first with a tool
 // call, so there is something a compaction can cut away.
-func history() []core.Message {
-	return []core.Message{
-		{Role: core.RoleUser, Text: "read the config"},
-		{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"config.go"}`)}}},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "package config"}}},
-		{Role: core.RoleAssistant, Text: "the config is small"},
-		{Role: core.RoleUser, Text: "now change it"},
-		{Role: core.RoleAssistant, Text: "which value?"},
+func history() []openai.Message {
+	return []openai.Message{
+		{Role: openai.RoleUser, Text: "read the config"},
+		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"config.go"}`)}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "package config"}}},
+		{Role: openai.RoleAssistant, Text: "the config is small"},
+		{Role: openai.RoleUser, Text: "now change it"},
+		{Role: openai.RoleAssistant, Text: "which value?"},
 	}
 }
 
 func TestCutIndex(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		msgs  []core.Message
+		msgs  []openai.Message
 		keep  int
 		want  int
 		wantK bool
@@ -45,10 +45,10 @@ func TestCutIndex(t *testing.T) {
 		},
 		{
 			name: "never opens the kept tail with a result",
-			msgs: []core.Message{
-				{Role: core.RoleUser, Text: "read it"},
-				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
-				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "ok"}}},
+			msgs: []openai.Message{
+				{Role: openai.RoleUser, Text: "read it"},
+				{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
+				{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "ok"}}},
 			},
 			keep: 1, want: 1, wantK: true,
 		},
@@ -56,14 +56,14 @@ func TestCutIndex(t *testing.T) {
 			// A long turn reaches this boundary over and over: everything the
 			// assistant called has answered, and the next call has not started.
 			name: "cuts inside a turn, between one batch of results and the next call",
-			msgs: []core.Message{
-				{Role: core.RoleUser, Text: "implement it"},
-				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
-				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "a"}}},
-				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c2", Name: "read"}}},
-				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c2", Content: "b"}}},
-				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c3", Name: "read"}}},
-				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c3", Content: "c"}}},
+			msgs: []openai.Message{
+				{Role: openai.RoleUser, Text: "implement it"},
+				{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
+				{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "a"}}},
+				{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c2", Name: "read"}}},
+				{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c2", Content: "b"}}},
+				{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c3", Name: "read"}}},
+				{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c3", Content: "c"}}},
 			},
 			keep: 2, want: 5, wantK: true,
 		},
@@ -71,17 +71,17 @@ func TestCutIndex(t *testing.T) {
 			// The boundary at 2 sits between c1 and its result, and the one at 3
 			// opens the tail with a result: both are refused.
 			name: "refuses a boundary between a call and its result",
-			msgs: []core.Message{
-				{Role: core.RoleUser, Text: "read it"},
-				{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: "c1", Name: "read"}}},
-				{Role: core.RoleUser, Text: "still going"},
-				{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "ok"}}},
+			msgs: []openai.Message{
+				{Role: openai.RoleUser, Text: "read it"},
+				{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
+				{Role: openai.RoleUser, Text: "still going"},
+				{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "ok"}}},
 			},
 			keep: 1, want: 1, wantK: true,
 		},
 		{
 			name: "takes the latest safe cut, not the first one",
-			msgs: append(history(), core.Message{Role: core.RoleUser, Text: "and another"}),
+			msgs: append(history(), openai.Message{Role: openai.RoleUser, Text: "and another"}),
 			keep: 3, want: 4, wantK: true,
 		},
 	} {
@@ -95,7 +95,7 @@ func TestCutIndex(t *testing.T) {
 }
 
 func TestCompactRewritesTheTranscript(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "they read config.go"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "they read config.go"}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
@@ -112,7 +112,7 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 	if len(a.messages) != 3 {
 		t.Fatalf("messages = %d, want the summary plus the kept tail", len(a.messages))
 	}
-	if a.messages[0].Role != core.RoleSystem || !strings.Contains(a.messages[0].Text, "they read config.go") {
+	if a.messages[0].Role != openai.RoleSystem || !strings.Contains(a.messages[0].Text, "they read config.go") {
 		t.Fatalf("summary = %+v, want a system message carrying the summary", a.messages[0])
 	}
 	if got, want := a.messages[2].Text, "which value?"; got != want {
@@ -126,7 +126,7 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 		t.Fatalf("requests = %d, want 1", len(p.reqs))
 	}
 	req := p.reqs[0]
-	if len(req.Messages) != 1 || req.Messages[0].Role != core.RoleUser {
+	if len(req.Messages) != 1 || req.Messages[0].Role != openai.RoleUser {
 		t.Fatalf("summarizer messages = %+v, want one user message", req.Messages)
 	}
 	if !strings.Contains(req.Messages[0].Text, "read the config") || !strings.Contains(req.Messages[0].Text, "package config") {
@@ -161,22 +161,22 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 // nothing is what makes a missing fact the harness's loss rather than the
 // model's.
 type keepProvider struct {
-	reqs []core.Request
+	reqs []openai.Request
 }
 
-func (p *keepProvider) Stream(_ context.Context, req core.Request) (core.Stream, error) {
+func (p *keepProvider) Stream(_ context.Context, req openai.Request) (openai.Stream, error) {
 	p.reqs = append(p.reqs, req)
 
-	return &fakeStream{step: fakeStep{chunks: []core.Chunk{{Text: req.Messages[0].Text}}}}, nil
+	return &fakeStream{step: fakeStep{chunks: []openai.Chunk{{Text: req.Messages[0].Text}}}}, nil
 }
 
 // turn grows the transcript by four tool calls whose results are already in.
-func turn(msgs []core.Message, round int) []core.Message {
+func turn(msgs []openai.Message, round int) []openai.Message {
 	for i := 0; i < 4; i++ {
 		id := fmt.Sprintf("c%d_%d", round, i)
 		msgs = append(msgs,
-			core.Message{Role: core.RoleAssistant, Calls: []core.CallPart{{ID: id, Name: "read", Args: json.RawMessage(`{"path":"a.go"}`)}}},
-			core.Message{Role: core.RoleTool, Results: []core.ResultPart{{CallID: id, Content: "package parser"}}},
+			openai.Message{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: id, Name: "read", Args: json.RawMessage(`{"path":"a.go"}`)}}},
+			openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: id, Content: "package parser"}}},
 		)
 	}
 
@@ -188,10 +188,10 @@ func turn(msgs []core.Message, round int) []core.Message {
 // stays out of the summary, word for word.
 func TestCompactCutsInsideATurn(t *testing.T) {
 	const task = "implement the parser; keep the public API stable"
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "the parser is in place"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "the parser is in place"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
-	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: task}}, 0)
+	a.messages = turn([]openai.Message{{Role: openai.RoleUser, Text: task}}, 0)
 	a.promptTokens = 90_000
 
 	c, err := a.Compact(context.Background())
@@ -205,10 +205,10 @@ func TestCompactCutsInsideATurn(t *testing.T) {
 	if len(a.messages) != 4 {
 		t.Fatalf("messages = %d, want a summary, the task and the kept tail", len(a.messages))
 	}
-	if a.messages[0].Role != core.RoleSystem || !strings.Contains(a.messages[0].Text, "the parser is in place") {
+	if a.messages[0].Role != openai.RoleSystem || !strings.Contains(a.messages[0].Text, "the parser is in place") {
 		t.Fatalf("messages[0] = %+v, want the summary", a.messages[0])
 	}
-	if a.messages[1].Role != core.RoleUser || a.messages[1].Text != task {
+	if a.messages[1].Role != openai.RoleUser || a.messages[1].Text != task {
 		t.Fatalf("messages[1] = %+v, want the task verbatim", a.messages[1])
 	}
 	if !strings.Contains(a.messages[0].Text, "task in progress") {
@@ -235,7 +235,7 @@ func TestCompactKeepsTheActiveTaskAcrossRounds(t *testing.T) {
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
 	tune(a, agentOpts{keepMessages: 4})
-	a.messages = []core.Message{{Role: core.RoleUser, Text: task}}
+	a.messages = []openai.Message{{Role: openai.RoleUser, Text: task}}
 
 	for round := 0; round < 6; round++ {
 		a.messages = turn(a.messages, round)
@@ -245,7 +245,7 @@ func TestCompactKeepsTheActiveTaskAcrossRounds(t *testing.T) {
 
 		var users []string
 		for _, m := range a.messages {
-			if m.Role == core.RoleUser {
+			if m.Role == openai.RoleUser {
 				users = append(users, m.Text)
 			}
 		}
@@ -277,9 +277,9 @@ func TestCompactKeepsTheTailOfAPriorSummary(t *testing.T) {
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
 	tune(a, agentOpts{keepMessages: 2})
-	a.messages = append([]core.Message{{Role: core.RoleSystem, Text: prior}},
-		turn([]core.Message{{Role: core.RoleUser, Text: "read it"}}, 0)...)
-	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
+	a.messages = append([]openai.Message{{Role: openai.RoleSystem, Text: prior}},
+		turn([]openai.Message{{Role: openai.RoleUser, Text: "read it"}}, 0)...)
+	a.messages = append(a.messages, openai.Message{Role: openai.RoleUser, Text: "go on"})
 
 	if _, err := a.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -304,8 +304,8 @@ func TestCompactKeepsBothEndsOfALongUserMessage(t *testing.T) {
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
 	tune(a, agentOpts{keepMessages: 1})
-	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: request}}, 0)
-	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
+	a.messages = turn([]openai.Message{{Role: openai.RoleUser, Text: request}}, 0)
+	a.messages = append(a.messages, openai.Message{Role: openai.RoleUser, Text: "go on"})
 
 	if _, err := a.Compact(context.Background()); err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -321,7 +321,7 @@ func TestCompactKeepsTheTranscriptOnFailure(t *testing.T) {
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
-	before := append([]core.Message(nil), a.messages...)
+	before := append([]openai.Message(nil), a.messages...)
 
 	if _, err := a.Compact(context.Background()); err == nil {
 		t.Fatal("Compact succeeded, want the provider error")
@@ -337,7 +337,7 @@ func TestCompactKeepsTheTranscriptOnFailure(t *testing.T) {
 }
 
 func TestCompactReportsNothingToCompact(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "unused"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "unused"}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
 	a.messages = history()[:2]
 
@@ -385,9 +385,9 @@ func TestCompactEndsWithDone(t *testing.T) {
 // behind, so the same step runs again over a compacted history.
 func TestRunRecoversFromAContextRejection(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: core.ErrContext},
-		{chunks: []core.Chunk{{Text: "they read config.go"}}},
-		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40, Out: 2}}}},
+		{streamErr: openai.ErrContext},
+		{chunks: []openai.Chunk{{Text: "they read config.go"}}},
+		{chunks: []openai.Chunk{{Text: "done", Usage: &openai.Usage{In: 40, Out: 2}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
@@ -406,7 +406,7 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 		t.Fatalf("second request = %+v, want the summarizer", p.reqs[1].Messages)
 	}
 	retry := p.reqs[2].Messages
-	if retry[0].Role != core.RoleSystem || len(retry) != 3 {
+	if retry[0].Role != openai.RoleSystem || len(retry) != 3 {
 		t.Fatalf("retry messages = %+v, want a summary plus the two kept messages", retry)
 	}
 	checkInvariants(t, a.messages)
@@ -427,16 +427,16 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 
 func TestRunStopsAfterOneRetry(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: core.ErrContext},
-		{chunks: []core.Chunk{{Text: "they read config.go"}}},
-		{streamErr: core.ErrContext},
+		{streamErr: openai.ErrContext},
+		{chunks: []openai.Chunk{{Text: "they read config.go"}}},
+		{streamErr: openai.ErrContext},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
-	if !errors.Is(err, core.ErrContext) {
+	if !errors.Is(err, openai.ErrContext) {
 		t.Fatalf("Run = %v, want ErrContext", err)
 	}
 	if len(p.reqs) != 3 {
@@ -451,16 +451,16 @@ func TestRunStopsAfterOneRetry(t *testing.T) {
 // close them, so it cannot be retried over a compacted history.
 func TestRunDoesNotCompactWithOpenCalls(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{
-		chunks:  []core.Chunk{{Call: call("c2", "echo", `{"x":"hi"}`)}},
+		chunks:  []openai.Chunk{{Call: call("c2", "echo", `{"x":"hi"}`)}},
 		failAt:  1,
-		recvErr: core.ErrContext,
+		recvErr: openai.ErrContext,
 	}}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
-	if !errors.Is(err, core.ErrContext) {
+	if !errors.Is(err, openai.ErrContext) {
 		t.Fatalf("Run = %v, want ErrContext", err)
 	}
 	if len(p.reqs) != 1 {
@@ -471,8 +471,8 @@ func TestRunDoesNotCompactWithOpenCalls(t *testing.T) {
 
 func TestRunCompactsAtTheThreshold(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "they read config.go"}}},
-		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}},
+		{chunks: []openai.Chunk{{Text: "they read config.go"}}},
+		{chunks: []openai.Chunk{{Text: "done", Usage: &openai.Usage{In: 40}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2, compactAtTokens: 100})
@@ -488,7 +488,7 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 	if len(p.reqs[0].Messages) != 1 {
 		t.Fatalf("first request = %+v, want the summarizer before the step", p.reqs[0].Messages)
 	}
-	if p.reqs[1].Messages[0].Role != core.RoleSystem {
+	if p.reqs[1].Messages[0].Role != openai.RoleSystem {
 		t.Fatalf("step messages = %+v, want the summary first", p.reqs[1].Messages)
 	}
 	if a.promptTokens != 40 {
@@ -508,7 +508,7 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 
 // Below the threshold the transcript is untouched: no request and no event.
 func TestRunLeavesASmallContextAlone(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "done", Usage: &openai.Usage{In: 40}}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{compactAtTokens: 100})
 	a.messages = history()
@@ -528,9 +528,9 @@ func TestRunLeavesASmallContextAlone(t *testing.T) {
 }
 
 func TestSummaryWindowsRespectTheLimit(t *testing.T) {
-	head := make([]core.Message, 0, 40)
+	head := make([]openai.Message, 0, 40)
 	for i := 0; i < 40; i++ {
-		head = append(head, core.Message{Role: core.RoleUser, Text: strings.Repeat("x", 1_000)})
+		head = append(head, openai.Message{Role: openai.RoleUser, Text: strings.Repeat("x", 1_000)})
 	}
 
 	windows := summaryWindows(head, 5_000)

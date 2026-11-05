@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // imageFile writes payload under name and returns its path.
@@ -52,14 +52,14 @@ func encodeJPEG(t *testing.T, img image.Image) []byte {
 }
 
 // runRead returns the output of one read call and fails on a missing path.
-func runRead(t *testing.T, path string, extra string) (core.ToolOutput, error) {
+func runRead(t *testing.T, path string, extra string) (openai.ToolOutput, error) {
 	t.Helper()
 	args := fmt.Sprintf(`{"path":%q%s}`, path, extra)
 
 	return (Read{}).Run(context.Background(), []byte(args))
 }
 
-func mustReadImage(t *testing.T, path string) core.ToolOutput {
+func mustReadImage(t *testing.T, path string) openai.ToolOutput {
 	t.Helper()
 	out, err := runRead(t, path, "")
 	if err != nil {
@@ -610,7 +610,7 @@ func BenchmarkEncodeImageWorstEncoded(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		// Noise at this size is expected to reach the cap: the benchmark measures
 		// the bounded encoder, including its refusal.
-		if _, err := encodeImage("png", img, core.MaxImageBytes); err != nil && !errors.Is(err, errImageTooLarge) {
+		if _, err := encodeImage("png", img, openai.MaxImageBytes); err != nil && !errors.Is(err, errImageTooLarge) {
 			b.Fatal(err)
 		}
 	}

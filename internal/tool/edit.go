@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // Edit applies a set of exact replacements to one file in a single write.
@@ -25,8 +25,8 @@ func (e Edit) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (r Edit) Schema() core.Schema {
-	return core.Schema{
+func (r Edit) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        r.Name(),
 		Description: "Replace text in a file. Every replacement is validated against the original content first, and either all of them are applied or none. Each old must match exactly once, and replacements must not overlap.",
 		Params: json.RawMessage(`{
@@ -69,27 +69,27 @@ type replacement struct {
 }
 
 // Run implements Tool.
-func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (e Edit) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	if !e.Meta(nil).Offered {
-		return core.ToolOutput{}, fmt.Errorf("edit: the session is read-only")
+		return openai.ToolOutput{}, fmt.Errorf("edit: the session is read-only")
 	}
 	a, err := decode[editArgs]("edit", args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if a.Path == "" {
-		return core.ToolOutput{}, required("edit", "path")
+		return openai.ToolOutput{}, required("edit", "path")
 	}
 	if len(a.Edits) == 0 {
-		return core.ToolOutput{}, required("edit", "edits")
+		return openai.ToolOutput{}, required("edit", "edits")
 	}
 
 	data, info, err := readFileBounded(a.Path)
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("edit: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("edit: %w", err)
 	}
 	if isBinary(data) {
-		return core.ToolOutput{}, fmt.Errorf("edit: %s is binary", a.Path)
+		return openai.ToolOutput{}, fmt.Errorf("edit: %s is binary", a.Path)
 	}
 
 	content := string(data)
@@ -103,7 +103,7 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 				msg = label + ": " + msg
 			}
 
-			return core.ToolOutput{}, fmt.Errorf("edit: %s", msg)
+			return openai.ToolOutput{}, fmt.Errorf("edit: %s", msg)
 		}
 		r.n = i
 		reps = append(reps, r)
@@ -113,7 +113,7 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 	// can claim the same bytes. Rejecting that is what lets the batch be applied
 	// as a whole instead of one call at a time.
 	if msg := overlapping(content, a.Path, reps); msg != "" {
-		return core.ToolOutput{}, fmt.Errorf("edit: %s", msg)
+		return openai.ToolOutput{}, fmt.Errorf("edit: %s", msg)
 	}
 
 	// Applying from the end keeps every earlier offset valid, so the content is
@@ -125,7 +125,7 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 	}
 
 	if err := writeAtomic(a.Path, []byte(updated), info.Mode().Perm()); err != nil {
-		return core.ToolOutput{}, fmt.Errorf("edit: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("edit: %w", err)
 	}
 
 	noun := "occurrences"
@@ -133,7 +133,7 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		noun = "occurrence"
 	}
 
-	return core.ToolOutput{Text: fmt.Sprintf("replaced %d %s in %s", len(reps), noun, a.Path)}, nil
+	return openai.ToolOutput{Text: fmt.Sprintf("replaced %d %s in %s", len(reps), noun, a.Path)}, nil
 }
 
 // label names one replacement in an error, counting from one so the model can

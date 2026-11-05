@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	cmd "github.com/xrzks/tau/internal/command"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -111,7 +111,7 @@ func TestSlashNewClearsTheTranscript(t *testing.T) {
 	m.agent = agent.New(agent.Config{})
 	m.transcript.add(block{kind: blockUserText, text: "hello"})
 	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
-	m.usage = &core.Usage{In: 10, Out: 5}
+	m.usage = &openai.Usage{In: 10, Out: 5}
 
 	m.composer.input.SetValue("/new")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

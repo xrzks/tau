@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
 	"github.com/xrzks/tau/internal/fsutil"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -53,8 +53,8 @@ func TestSuccessfulResumeAdoptsAndRecordsConfiguration(t *testing.T) {
 	for _, readOnly := range []bool{false, true} {
 		t.Run(fmt.Sprint(readOnly), func(t *testing.T) {
 			isolateState(t)
-			path := writeSession(t, "20261102T120000.000-4", t.TempDir(), "low", readOnly, []core.Message{
-				{Role: core.RoleUser, Text: "before"},
+			path := writeSession(t, "20261102T120000.000-4", t.TempDir(), "low", readOnly, []openai.Message{
+				{Role: openai.RoleUser, Text: "before"},
 			})
 			cfg := config{effort: "max", baseURL: "https://example.invalid", budget: 1234}
 			mode := tool.NewMode(true)
@@ -85,7 +85,7 @@ func TestSuccessfulResumeAdoptsAndRecordsConfiguration(t *testing.T) {
 }
 
 // writeSession creates one transcript in the configured state directory.
-func writeSession(t *testing.T, sid, cwd, effort string, readOnly bool, msgs []core.Message) string {
+func writeSession(t *testing.T, sid, cwd, effort string, readOnly bool, msgs []openai.Message) string {
 	t.Helper()
 
 	path := filepath.Join(fsutil.SessionDir(), sid+".jsonl")
@@ -124,9 +124,9 @@ func TestMainContinuesTheNewestSessionInTheDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSession(t, "20261028T120000.000-1", cwd, "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "earlier question"},
-		{Role: core.RoleAssistant, Text: "earlier answer"},
+	writeSession(t, "20261028T120000.000-1", cwd, "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "earlier question"},
+		{Role: openai.RoleAssistant, Text: "earlier answer"},
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -192,8 +192,8 @@ func TestMainResumeRestoresRuntimeConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := writeSession(t, "20261028T120000.123-2", cwd, "low", false, []core.Message{
-		{Role: core.RoleUser, Text: "before"},
+	path := writeSession(t, "20261028T120000.123-2", cwd, "low", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "before"},
 	})
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -320,8 +320,8 @@ func TestContinueReportsTheNewestUnresumableSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSession(t, "20261028T120000.000-1", cwd, "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "older"},
+	writeSession(t, "20261028T120000.000-1", cwd, "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "older"},
 	})
 	newer := filepath.Join(fsutil.SessionDir(), "20261029T120000.000-2.jsonl")
 	if err := os.MkdirAll(filepath.Dir(newer), 0o700); err != nil {
@@ -350,14 +350,14 @@ func TestSessionSummariesFiltersByDirectory(t *testing.T) {
 	here := t.TempDir()
 	elsewhere := t.TempDir()
 
-	writeSession(t, "20261028T120000.000-1", here, "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "older"},
+	writeSession(t, "20261028T120000.000-1", here, "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "older"},
 	})
-	writeSession(t, "20261029T120000.000-2", here, "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "newer"},
+	writeSession(t, "20261029T120000.000-2", here, "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "newer"},
 	})
-	writeSession(t, "20261030T120000.000-3", elsewhere, "high", false, []core.Message{
-		{Role: core.RoleUser, Text: "other directory"},
+	writeSession(t, "20261030T120000.000-3", elsewhere, "high", false, []openai.Message{
+		{Role: openai.RoleUser, Text: "other directory"},
 	})
 	// A transcript from before the current envelope cannot be replayed, so the
 	// list does not offer it.

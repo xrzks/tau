@@ -11,25 +11,25 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 type fakeProvider struct {
 	steps  []fakeStep
 	index  int
-	reqs   []core.Request
+	reqs   []openai.Request
 	cancel context.CancelFunc
 }
 
 type fakeStep struct {
-	chunks    []core.Chunk
+	chunks    []openai.Chunk
 	streamErr error
 	failAt    int
 	recvErr   error
 }
 
-func (p *fakeProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+func (p *fakeProvider) Stream(ctx context.Context, req openai.Request) (openai.Stream, error) {
 	p.reqs = append(p.reqs, req)
 	if p.index >= len(p.steps) {
 		return nil, errors.New("fake: no more steps")
@@ -51,15 +51,15 @@ type fakeStream struct {
 	closed bool
 }
 
-func (s *fakeStream) Recv() (core.Chunk, error) {
+func (s *fakeStream) Recv() (openai.Chunk, error) {
 	if s.step.failAt > 0 && s.index == s.step.failAt {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		return core.Chunk{}, s.step.recvErr
+		return openai.Chunk{}, s.step.recvErr
 	}
 	if s.index >= len(s.step.chunks) {
-		return core.Chunk{}, io.EOF
+		return openai.Chunk{}, io.EOF
 	}
 	chunk := s.step.chunks[s.index]
 	s.index++
@@ -75,41 +75,41 @@ func (s *fakeStream) Close() error {
 
 type fakeTool struct {
 	name string
-	run  func(context.Context, json.RawMessage) (core.ToolOutput, error)
+	run  func(context.Context, json.RawMessage) (openai.ToolOutput, error)
 }
 
 func (f *fakeTool) Name() string { return f.name }
 
-func (f *fakeTool) Schema() core.Schema {
-	return core.Schema{Name: f.name, Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
+func (f *fakeTool) Schema() openai.Schema {
+	return openai.Schema{Name: f.name, Description: "test tool", Params: json.RawMessage(`{"type":"object"}`)}
 }
 
-func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	return f.run(ctx, args)
 }
 
 func (f *fakeTool) Meta(json.RawMessage) tool.Meta { return tool.Meta{Offered: true} }
 
-func call(id, name, args string) *core.CallPart {
-	return &core.CallPart{ID: id, Name: name, Args: json.RawMessage(args)}
+func call(id, name, args string) *openai.CallPart {
+	return &openai.CallPart{ID: id, Name: name, Args: json.RawMessage(args)}
 }
 
 func echoTool() *fakeTool {
-	return &fakeTool{name: "echo", run: func(_ context.Context, args json.RawMessage) (core.ToolOutput, error) {
+	return &fakeTool{name: "echo", run: func(_ context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 		var a struct {
 			X string `json:"x"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
-			return core.ToolOutput{}, fmt.Errorf("echo: invalid arguments: %w", err)
+			return openai.ToolOutput{}, fmt.Errorf("echo: invalid arguments: %w", err)
 		}
 
-		return core.ToolOutput{Text: a.X}, nil
+		return openai.ToolOutput{Text: a.X}, nil
 	}}
 }
 
 func failTool() *fakeTool {
-	return &fakeTool{name: "fail", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
-		return core.ToolOutput{}, errors.New("boom")
+	return &fakeTool{name: "fail", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+		return openai.ToolOutput{}, errors.New("boom")
 	}}
 }
 
@@ -149,7 +149,7 @@ func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSt
 }
 
 func TestReasoningEffortReachesTheProvider(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
 	a := New(Config{
 		Provider:        p,
 		Model:           "test",
@@ -166,7 +166,7 @@ func TestReasoningEffortReachesTheProvider(t *testing.T) {
 }
 
 func TestSetReasoningEffortAppliesToTheNextRun(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
 	a := New(Config{
 		Provider:        p,
 		Model:           "test",
@@ -185,7 +185,7 @@ func TestSetReasoningEffortAppliesToTheNextRun(t *testing.T) {
 
 func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 	system := func(mode *tool.Mode) string {
-		p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+		p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
 		a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
 		if err := a.Run(context.Background(), "hi"); err != nil {
 			t.Fatalf("Run: %v", err)
@@ -207,9 +207,9 @@ func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 
 func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "ok"}}},
-		{chunks: []core.Chunk{{Text: "ok"}}},
-		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
 	}}
 	mode := tool.NewMode(true)
 	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
@@ -226,7 +226,7 @@ func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	msgs := p.reqs[1].Messages
-	if note := msgs[len(msgs)-2]; note.Role != core.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now on") {
+	if note := msgs[len(msgs)-2]; note.Role != openai.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now on") {
 		t.Fatalf("flip on = %+v, want a system message before the prompt", note)
 	}
 
@@ -235,18 +235,18 @@ func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	msgs = p.reqs[2].Messages
-	if note := msgs[len(msgs)-2]; note.Role != core.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now off") {
+	if note := msgs[len(msgs)-2]; note.Role != openai.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now off") {
 		t.Fatalf("flip off = %+v, want a system message before the prompt", note)
 	}
-	if last := msgs[len(msgs)-1]; last.Role != core.RoleUser || last.Text != "edit" {
+	if last := msgs[len(msgs)-1]; last.Role != openai.RoleUser || last.Text != "edit" {
 		t.Fatalf("last message = %+v, want the user turn after the note", last)
 	}
 }
 
 func TestResetForgetsTheModeFlip(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "ok"}}},
-		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
 	}}
 	mode := tool.NewMode(true)
 	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
@@ -262,7 +262,7 @@ func TestResetForgetsTheModeFlip(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	for _, m := range p.reqs[1].Messages {
-		if m.Role == core.RoleSystem {
+		if m.Role == openai.RoleSystem {
 			t.Fatalf("message after reset = %+v, want no mode note", m)
 		}
 	}
@@ -280,22 +280,22 @@ func TestRunOutcomes(t *testing.T) {
 	}{
 		{
 			name: "text only",
-			steps: []fakeStep{{chunks: []core.Chunk{
+			steps: []fakeStep{{chunks: []openai.Chunk{
 				{Text: "hel"},
 				{Text: "lo"},
-				{Usage: &core.Usage{In: 3, Out: 4}},
+				{Usage: &openai.Usage{In: 3, Out: 4}},
 			}}},
 			maxSteps: 5,
 		},
 		{
 			name: "single call",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{
+				{chunks: []openai.Chunk{
 					{Text: "thinking"},
 					{Call: call("c1", "echo", `{"x":"hi"}`)},
 					{},
 				}},
-				{chunks: []core.Chunk{{Text: "done"}, {}}},
+				{chunks: []openai.Chunk{{Text: "done"}, {}}},
 			},
 			tools:      []tool.Tool{echoTool()},
 			maxSteps:   5,
@@ -305,11 +305,11 @@ func TestRunOutcomes(t *testing.T) {
 		{
 			name: "parallel calls keep order",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{
+				{chunks: []openai.Chunk{
 					{Call: call("c1", "echo", `{"x":"one"}`)},
 					{Call: call("c2", "echo", `{"x":"two"}`)},
 				}},
-				{chunks: []core.Chunk{{Text: "done"}}},
+				{chunks: []openai.Chunk{{Text: "done"}}},
 			},
 			tools:     []tool.Tool{echoTool()},
 			maxSteps:  5,
@@ -318,8 +318,8 @@ func TestRunOutcomes(t *testing.T) {
 		{
 			name: "tool error becomes a result",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{{Call: call("c1", "fail", `{}`)}}},
-				{chunks: []core.Chunk{{Text: "recovered"}}},
+				{chunks: []openai.Chunk{{Call: call("c1", "fail", `{}`)}}},
+				{chunks: []openai.Chunk{{Text: "recovered"}}},
 			},
 			tools:      []tool.Tool{failTool()},
 			maxSteps:   5,
@@ -329,8 +329,8 @@ func TestRunOutcomes(t *testing.T) {
 		{
 			name: "unknown tool",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{{Call: call("c1", "nope", `{}`)}}},
-				{chunks: []core.Chunk{{Text: "ok"}}},
+				{chunks: []openai.Chunk{{Call: call("c1", "nope", `{}`)}}},
+				{chunks: []openai.Chunk{{Text: "ok"}}},
 			},
 			maxSteps:   5,
 			wantCalls:  1,
@@ -339,8 +339,8 @@ func TestRunOutcomes(t *testing.T) {
 		{
 			name: "malformed args",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":`)}}},
-				{chunks: []core.Chunk{{Text: "ok"}}},
+				{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":`)}}},
+				{chunks: []openai.Chunk{{Text: "ok"}}},
 			},
 			tools:      []tool.Tool{echoTool()},
 			maxSteps:   5,
@@ -350,9 +350,9 @@ func TestRunOutcomes(t *testing.T) {
 		{
 			name: "step limit",
 			steps: []fakeStep{
-				{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":"1"}`)}}},
-				{chunks: []core.Chunk{{Call: call("c2", "echo", `{"x":"2"}`)}}},
-				{chunks: []core.Chunk{{Call: call("c3", "echo", `{"x":"3"}`)}}},
+				{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"1"}`)}}},
+				{chunks: []openai.Chunk{{Call: call("c2", "echo", `{"x":"2"}`)}}},
+				{chunks: []openai.Chunk{{Call: call("c3", "echo", `{"x":"3"}`)}}},
 			},
 			tools:     []tool.Tool{echoTool()},
 			maxSteps:  2,
@@ -363,18 +363,18 @@ func TestRunOutcomes(t *testing.T) {
 			name:     "context overflow",
 			steps:    []fakeStep{{streamErr: &fakeHTTPError{status: 400, body: "maximum context length is 8192 tokens"}}},
 			maxSteps: 5,
-			wantErr:  core.ErrContext,
+			wantErr:  openai.ErrContext,
 		},
 		{
 			name: "context overflow after assembled call still closes the call",
 			steps: []fakeStep{{
-				chunks:  []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
+				chunks:  []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
 				failAt:  1,
 				recvErr: &fakeHTTPError{status: 400, body: "context_length_exceeded"},
 			}},
 			tools:     []tool.Tool{echoTool()},
 			maxSteps:  5,
-			wantErr:   core.ErrContext,
+			wantErr:   openai.ErrContext,
 			wantCalls: 1,
 		},
 	}
@@ -406,8 +406,8 @@ func TestRunOutcomes(t *testing.T) {
 // downstream footer is never left with a stale count for a finished step.
 func TestUsageIsEmittedPerStep(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}, {Usage: &core.Usage{In: 10, Out: 2}}}},
-		{chunks: []core.Chunk{{Text: "done"}, {Usage: &core.Usage{In: 20, Out: 3}}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}, {Usage: &openai.Usage{In: 10, Out: 2}}}},
+		{chunks: []openai.Chunk{{Text: "done"}, {Usage: &openai.Usage{In: 20, Out: 3}}}},
 	}}
 	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
@@ -415,14 +415,14 @@ func TestUsageIsEmittedPerStep(t *testing.T) {
 		t.Fatalf("Run error = %v", err)
 	}
 
-	var got []core.Usage
+	var got []openai.Usage
 	for _, e := range *events {
 		if e.Kind == EventUsage {
 			got = append(got, *e.Usage)
 		}
 	}
 
-	want := []core.Usage{{In: 10, Out: 2}, {In: 20, Out: 3}}
+	want := []openai.Usage{{In: 10, Out: 2}, {In: 20, Out: 3}}
 	if len(got) != len(want) {
 		t.Fatalf("usage events = %+v, want %+v", got, want)
 	}
@@ -437,10 +437,10 @@ func TestUsageIsEmittedPerStep(t *testing.T) {
 // kept and the note reaches the front end.
 func TestNoticeIsEmittedAndDoesNotFailTheStep(t *testing.T) {
 	const notice = "provider: response truncated (finish_reason: length)"
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{
 		{Text: "partial"},
 		{Notice: notice},
-		{Usage: &core.Usage{In: 10, Out: 5}},
+		{Usage: &openai.Usage{In: 10, Out: 5}},
 	}}}}
 	a, events := newTestAgent(t, p, nil, 5)
 
@@ -473,9 +473,9 @@ func TestRunEndsWithOneDone(t *testing.T) {
 		canceled bool
 		want     error
 	}{
-		{name: "success", steps: []fakeStep{{chunks: []core.Chunk{{Text: "done"}}}}, want: nil},
+		{name: "success", steps: []fakeStep{{chunks: []openai.Chunk{{Text: "done"}}}}, want: nil},
 		{name: "failure", steps: []fakeStep{{streamErr: failure}}, want: failure},
-		{name: "canceled", steps: []fakeStep{{chunks: []core.Chunk{{Text: "par"}}}}, canceled: true, want: context.Canceled},
+		{name: "canceled", steps: []fakeStep{{chunks: []openai.Chunk{{Text: "par"}}}}, canceled: true, want: context.Canceled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &fakeProvider{steps: tt.steps}
@@ -514,7 +514,7 @@ func TestCancelMidStreamClosesCalls(t *testing.T) {
 	p := &fakeProvider{
 		cancel: cancel,
 		steps: []fakeStep{{
-			chunks:  []core.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
+			chunks:  []openai.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
 			failAt:  2,
 			recvErr: context.Canceled,
 		}},
@@ -540,14 +540,14 @@ func TestCancelMidToolClosesEveryCall(t *testing.T) {
 	started := make(chan struct{})
 	var once sync.Once
 
-	blocking := &fakeTool{name: "block", run: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
+	blocking := &fakeTool{name: "block", run: func(ctx context.Context, _ json.RawMessage) (openai.ToolOutput, error) {
 		once.Do(func() { close(started) })
 		<-ctx.Done()
-		return core.ToolOutput{}, ctx.Err()
+		return openai.ToolOutput{}, ctx.Err()
 	}}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{
 		{Call: call("c1", "block", `{}`)},
 		{Call: call("c2", "echo", `{"x":"never"}`)},
 	}}}}
@@ -595,13 +595,13 @@ func (e *fakeHTTPError) Error() string { return e.body }
 // Unwrap mirrors the provider: a 400 naming the context length is ErrContext.
 func (e *fakeHTTPError) Unwrap() error {
 	if e.status == 400 {
-		return core.ErrContext
+		return openai.ErrContext
 	}
 
 	return nil
 }
 
-func countResults(msgs []core.Message) int {
+func countResults(msgs []openai.Message) int {
 	n := 0
 	for _, m := range msgs {
 		n += len(m.Results)
@@ -610,20 +610,20 @@ func countResults(msgs []core.Message) int {
 	return n
 }
 
-func lastResult(msgs []core.Message) core.ResultPart {
+func lastResult(msgs []openai.Message) openai.ResultPart {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if n := len(msgs[i].Results); n > 0 {
 			return msgs[i].Results[n-1]
 		}
 	}
 
-	return core.ResultPart{}
+	return openai.ResultPart{}
 }
 
-func assistantText(msgs []core.Message) string {
+func assistantText(msgs []openai.Message) string {
 	var b strings.Builder
 	for _, m := range msgs {
-		if m.Role == core.RoleAssistant {
+		if m.Role == openai.RoleAssistant {
 			b.WriteString(m.Text)
 		}
 	}
@@ -632,7 +632,7 @@ func assistantText(msgs []core.Message) string {
 }
 
 // checkInvariants verifies message invariants 1-5 on a transcript.
-func checkInvariants(t *testing.T, msgs []core.Message) {
+func checkInvariants(t *testing.T, msgs []openai.Message) {
 	t.Helper()
 
 	seenIDs := map[string]bool{}
@@ -640,7 +640,7 @@ func checkInvariants(t *testing.T, msgs []core.Message) {
 
 	for i, m := range msgs {
 		switch m.Role {
-		case core.RoleAssistant:
+		case openai.RoleAssistant:
 			if m.Text == "" && len(m.Calls) == 0 {
 				t.Fatalf("message %d: empty assistant message", i)
 			}
@@ -658,7 +658,7 @@ func checkInvariants(t *testing.T, msgs []core.Message) {
 				open = append(open, call.ID)
 			}
 
-		case core.RoleTool:
+		case openai.RoleTool:
 			if len(open) == 0 {
 				t.Fatalf("message %d: tool message with no open call", i)
 			}
@@ -670,7 +670,7 @@ func checkInvariants(t *testing.T, msgs []core.Message) {
 			}
 			open = open[1:]
 
-		case core.RoleUser:
+		case openai.RoleUser:
 			if m.Text == "" {
 				t.Fatalf("message %d: empty user message", i)
 			}
@@ -686,7 +686,7 @@ func checkInvariants(t *testing.T, msgs []core.Message) {
 }
 
 func TestRunEmptyInputKeepsInvariants(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "ok"}}}}}
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
 
 	if err := a.Run(context.Background(), ""); err != nil {
@@ -694,7 +694,7 @@ func TestRunEmptyInputKeepsInvariants(t *testing.T) {
 	}
 	checkInvariants(t, a.messages)
 	for _, m := range a.messages {
-		if m.Role == core.RoleUser {
+		if m.Role == openai.RoleUser {
 			t.Fatal("empty input appended a user message")
 		}
 	}
@@ -702,9 +702,9 @@ func TestRunEmptyInputKeepsInvariants(t *testing.T) {
 
 func TestDuplicateCallIDsAreNormalizedAcrossSteps(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("call_0", "echo", `{"x":"one"}`)}}},
-		{chunks: []core.Chunk{{Call: call("call_0", "echo", `{"x":"two"}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("call_0", "echo", `{"x":"one"}`)}}},
+		{chunks: []openai.Chunk{{Call: call("call_0", "echo", `{"x":"two"}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
@@ -728,18 +728,18 @@ func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
 	for _, reset := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reset=%t", reset), func(t *testing.T) {
 			p := &fakeProvider{steps: []fakeStep{
-				{chunks: []core.Chunk{
+				{chunks: []openai.Chunk{
 					{Call: call("call_1", "echo", `{"x":"one"}`)},
 					{Call: call("", "echo", `{"x":"two"}`)},
 					{Call: call("call_1", "echo", `{"x":"three"}`)},
 				}},
-				{chunks: []core.Chunk{{Text: "done"}}},
-				{chunks: []core.Chunk{
+				{chunks: []openai.Chunk{{Text: "done"}}},
+				{chunks: []openai.Chunk{
 					{Call: call("", "echo", `{"x":"four"}`)},
 					{Call: call("call_1", "echo", `{"x":"five"}`)},
 					{Call: call("provided", "echo", `{"x":"six"}`)},
 				}},
-				{chunks: []core.Chunk{{Text: "done"}}},
+				{chunks: []openai.Chunk{{Text: "done"}}},
 			}}
 			a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
@@ -778,8 +778,8 @@ func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
 // a front end shows the call without decoding them itself.
 func TestCallStartCarriesTheToolSummary(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "read", `{"path":"file.go"}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "read", `{"path":"file.go"}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, events := newTestAgent(t, p, []tool.Tool{tool.Read{}}, 5)
 
@@ -799,14 +799,14 @@ func TestCallStartCarriesTheToolSummary(t *testing.T) {
 }
 
 func TestToolTimeoutForUncooperativeTool(t *testing.T) {
-	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
+	stubborn := &fakeTool{name: "stubborn", run: func(ctx context.Context, _ json.RawMessage) (openai.ToolOutput, error) {
 		<-ctx.Done()
 
-		return core.ToolOutput{}, ctx.Err()
+		return openai.ToolOutput{}, ctx.Err()
 	}}
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "stubborn", `{}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "stubborn", `{}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgentTimeout(t, p, []tool.Tool{stubborn}, 5, 50*time.Millisecond)
 
@@ -828,12 +828,12 @@ func TestToolTimeoutForUncooperativeTool(t *testing.T) {
 // A tool that returns output and an error keeps its output, and the loop
 // appends the error once, for the model.
 func TestToolErrorNoteJoinsTheOutput(t *testing.T) {
-	partial := &fakeTool{name: "partial", run: func(context.Context, json.RawMessage) (core.ToolOutput, error) {
-		return core.ToolOutput{Text: "kept\n"}, &tool.ExitError{Code: 3}
+	partial := &fakeTool{name: "partial", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+		return openai.ToolOutput{Text: "kept\n"}, &tool.ExitError{Code: 3}
 	}}
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "partial", `{}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "partial", `{}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{partial}, 5)
 
@@ -849,7 +849,7 @@ func TestToolErrorNoteJoinsTheOutput(t *testing.T) {
 
 func TestSyntheticCallEndIsAnError(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{
-		chunks:  []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
+		chunks:  []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
 		failAt:  1,
 		recvErr: errors.New("connection reset"),
 	}}}
@@ -880,8 +880,8 @@ func TestSyntheticCallEndIsAnError(t *testing.T) {
 
 func TestStreamFailureDropsPartialText(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "par"}}, failAt: 1, recvErr: errors.New("connection reset")},
-		{chunks: []core.Chunk{{Text: "whole"}}},
+		{chunks: []openai.Chunk{{Text: "par"}}, failAt: 1, recvErr: errors.New("connection reset")},
+		{chunks: []openai.Chunk{{Text: "whole"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 
@@ -890,7 +890,7 @@ func TestStreamFailureDropsPartialText(t *testing.T) {
 	}
 	checkInvariants(t, a.messages)
 	for _, m := range a.messages {
-		if m.Role == core.RoleAssistant {
+		if m.Role == openai.RoleAssistant {
 			t.Fatalf("partial assistant message kept after a failed step: %+v", m)
 		}
 	}
@@ -899,7 +899,7 @@ func TestStreamFailureDropsPartialText(t *testing.T) {
 		t.Fatalf("second Run: %v", err)
 	}
 	for _, m := range p.reqs[1].Messages {
-		if m.Role == core.RoleAssistant {
+		if m.Role == openai.RoleAssistant {
 			t.Fatalf("next turn sent the partial generation as history: %+v", m)
 		}
 	}
@@ -907,7 +907,7 @@ func TestStreamFailureDropsPartialText(t *testing.T) {
 
 func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{
-		chunks:  []core.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
+		chunks:  []openai.Chunk{{Text: "par"}, {Call: call("c1", "echo", `{"x":"hi"}`)}},
 		failAt:  2,
 		recvErr: errors.New("connection reset"),
 	}}}
@@ -929,8 +929,8 @@ func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
 
 func TestResetDropsHistory(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "hi"}}},
-		{chunks: []core.Chunk{{Text: "again"}}},
+		{chunks: []openai.Chunk{{Text: "hi"}}},
+		{chunks: []openai.Chunk{{Text: "again"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 
@@ -943,7 +943,7 @@ func TestResetDropsHistory(t *testing.T) {
 	}
 
 	msgs := p.reqs[1].Messages
-	if len(msgs) != 1 || msgs[0].Role != core.RoleUser || msgs[0].Text != "second" {
+	if len(msgs) != 1 || msgs[0].Role != openai.RoleUser || msgs[0].Text != "second" {
 		t.Fatalf("messages = %+v, want only the new user message", msgs)
 	}
 }
@@ -959,19 +959,19 @@ func (t *unboundedTool) Meta(json.RawMessage) tool.Meta {
 	return tool.Meta{Offered: true, Unbounded: true}
 }
 
-func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
+func (t *unboundedTool) Run(ctx context.Context, _ json.RawMessage) (openai.ToolOutput, error) {
 	select {
 	case <-t.release:
-		return core.ToolOutput{Text: "- scope: tui"}, nil
+		return openai.ToolOutput{Text: "- scope: tui"}, nil
 	case <-ctx.Done():
-		return core.ToolOutput{}, ctx.Err()
+		return openai.ToolOutput{}, ctx.Err()
 	}
 }
 
 func TestAskOutlivesTheToolTimeout(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "ask", `{"questions":[{"question":"Scope?","type":"text"}]}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "ask", `{"questions":[{"question":"Scope?","type":"text"}]}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	ut := &unboundedTool{
 		fakeTool: &fakeTool{name: "ask"},

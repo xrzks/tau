@@ -36,10 +36,7 @@ func TestBlocksAreSpacedExceptToolCalls(t *testing.T) {
 		got = append(got, ansi.Strip(line))
 	}
 
-	want := []string{"before", "", "· read a.go", "· grep tau", "", "after"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("lines = %q, want %q", got, want)
-	}
+	golden(t, "blocks-spaced-except-tool-calls", strings.Join(got, "\n"))
 }
 
 func TestUserMessageSpacedLikeOtherBlocks(t *testing.T) {
@@ -55,10 +52,7 @@ func TestUserMessageSpacedLikeOtherBlocks(t *testing.T) {
 		got = append(got, strings.TrimRight(ansi.Strip(line), " "))
 	}
 
-	want := []string{"before", "", "", " question", "", "", "answer"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("lines = %q, want %q", got, want)
-	}
+	golden(t, "user-message-spaced-like-other-blocks", strings.Join(got, "\n"))
 }
 
 func TestUserMessageKeepsInnerBlankLines(t *testing.T) {
@@ -72,10 +66,7 @@ func TestUserMessageKeepsInnerBlankLines(t *testing.T) {
 		got = append(got, strings.TrimRight(ansi.Strip(line), " "))
 	}
 
-	want := []string{"", " first", "", "", " second", ""}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("lines = %q, want %q", got, want)
-	}
+	golden(t, "user-message-keeps-inner-blank-lines", strings.Join(got, "\n"))
 }
 
 func TestUserMessageFillsItsRow(t *testing.T) {

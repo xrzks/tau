@@ -12,7 +12,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // Image processing limits. The source cap (maxFileBytes) applies before any of
@@ -71,52 +71,52 @@ func isHEIFBrand(brand string) bool {
 // readImage turns one bounded file's bytes into a normalized image plus the
 // text that describes it. format is detectImage's verdict, so the decoder is
 // never asked what it is. wireLimit bounds one encoded payload; zero means
-// core.MaxImageBytes. The original file is never written.
-func readImage(ctx context.Context, path, format string, data []byte, wireLimit int) (core.ToolOutput, error) {
+// openai.MaxImageBytes. The original file is never written.
+func readImage(ctx context.Context, path, format string, data []byte, wireLimit int) (openai.ToolOutput, error) {
 	if wireLimit <= 0 {
-		wireLimit = core.MaxImageBytes
+		wireLimit = openai.MaxImageBytes
 	}
 	if err := ctx.Err(); err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
+		return openai.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return core.ToolOutput{}, fmt.Errorf("%s: image dimensions %dx%d are not positive", path, cfg.Width, cfg.Height)
+		return openai.ToolOutput{}, fmt.Errorf("%s: image dimensions %dx%d are not positive", path, cfg.Width, cfg.Height)
 	}
 	if cfg.Width > maxImageSide || cfg.Height > maxImageSide {
-		return core.ToolOutput{}, fmt.Errorf("%s: image is %dx%d; the limit is %d pixels per side", path, cfg.Width, cfg.Height, maxImageSide)
+		return openai.ToolOutput{}, fmt.Errorf("%s: image is %dx%d; the limit is %d pixels per side", path, cfg.Width, cfg.Height, maxImageSide)
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-		return core.ToolOutput{}, fmt.Errorf("%s: image is %dx%d (%d pixels); the limit is %d pixels; reduce it outside tau", path, cfg.Width, cfg.Height, int64(cfg.Width)*int64(cfg.Height), maxImagePixels)
+		return openai.ToolOutput{}, fmt.Errorf("%s: image is %dx%d (%d pixels); the limit is %d pixels; reduce it outside tau", path, cfg.Width, cfg.Height, int64(cfg.Width)*int64(cfg.Height), maxImagePixels)
 	}
 	if format == "png" && isAPNG(data) {
-		return core.ToolOutput{}, fmt.Errorf("%s: animated PNG is not supported", path)
+		return openai.ToolOutput{}, fmt.Errorf("%s: animated PNG is not supported", path)
 	}
 
 	orientation := 1
 	if format == "jpeg" {
 		if orientation, err = exifOrientation(data); err != nil {
-			return core.ToolOutput{}, fmt.Errorf("%s: %w", path, err)
+			return openai.ToolOutput{}, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
+		return openai.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
 	}
 
 	rotated := orientation > 1
 	if rotated {
 		if err := ctx.Err(); err != nil {
-			return core.ToolOutput{}, err
+			return openai.ToolOutput{}, err
 		}
 		img = applyOrientation(img, orientation)
 	}
@@ -124,30 +124,30 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 
 	if width > maxImageEdge || height > maxImageEdge {
 		if err := ctx.Err(); err != nil {
-			return core.ToolOutput{}, err
+			return openai.ToolOutput{}, err
 		}
 		img, width, height = shrinkImage(img)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 
 	payload, err := encodeImage(format, img, wireLimit)
 	if err != nil {
 		if errors.Is(err, errImageTooLarge) {
-			return core.ToolOutput{}, fmt.Errorf("%s: re-encoded image exceeds the %d byte limit; reduce the image's size or detail", path, wireLimit)
+			return openai.ToolOutput{}, fmt.Errorf("%s: re-encoded image exceeds the %d byte limit; reduce the image's size or detail", path, wireLimit)
 		}
 
-		return core.ToolOutput{}, fmt.Errorf("%s: encode image: %w", path, err)
+		return openai.ToolOutput{}, fmt.Errorf("%s: encode image: %w", path, err)
 	}
 
-	mime := core.MIMEPNG
+	mime := openai.MIMEPNG
 	if format == "jpeg" {
-		mime = core.MIMEJPEG
+		mime = openai.MIMEJPEG
 	}
 
-	part := core.ImagePart{
+	part := openai.ImagePart{
 		Source:       path,
 		MIME:         mime,
 		SourceWidth:  cfg.Width,
@@ -158,7 +158,7 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 		Data:         payload,
 	}
 
-	return core.ToolOutput{Text: part.Describe() + "; source: " + path, Images: []core.ImagePart{part}}, nil
+	return openai.ToolOutput{Text: part.Describe() + "; source: " + path, Images: []openai.ImagePart{part}}, nil
 }
 
 // applyOrientation rewrites a raster according to the EXIF orientation. The

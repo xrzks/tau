@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -46,10 +46,10 @@ func (r *recorder) Notice(n Notice) {
 	}
 }
 
-func (r *recorder) Usage(*core.Usage)      { r.log("usage", nil) }
-func (r *recorder) Done(error)             { r.calls = append(r.calls, "done") }
-func (r *recorder) Message(m core.Message) { r.log("message", m.Text) }
-func (r *recorder) New()                   { r.log("new", nil) }
+func (r *recorder) Usage(*openai.Usage)      { r.log("usage", nil) }
+func (r *recorder) Done(error)               { r.calls = append(r.calls, "done") }
+func (r *recorder) Message(m openai.Message) { r.log("message", m.Text) }
+func (r *recorder) New()                     { r.log("new", nil) }
 
 func (r *recorder) Config(c SessionConfig) { r.log("config", c.Effort) }
 
@@ -58,9 +58,9 @@ func (r *recorder) Compacted(c Compaction) { r.log("compacted", c.Removed) }
 func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 	events := []Event{
 		{Kind: EventText, Text: "hi"},
-		{Kind: EventCall, Call: Call{Part: core.CallPart{ID: "c1", Name: "bash"}, Summary: "go test", Started: true}},
-		{Kind: EventCall, Call: Call{Part: core.CallPart{ID: "c1", Name: "bash"}, Text: "ok\nexit code 1\n", IsError: true}},
-		{Kind: EventUsage, Usage: &core.Usage{Out: 3}},
+		{Kind: EventCall, Call: Call{Part: openai.CallPart{ID: "c1", Name: "bash"}, Summary: "go test", Started: true}},
+		{Kind: EventCall, Call: Call{Part: openai.CallPart{ID: "c1", Name: "bash"}, Text: "ok\nexit code 1\n", IsError: true}},
+		{Kind: EventUsage, Usage: &openai.Usage{Out: 3}},
 		{Kind: EventNotice, Notice: Notice{Text: "truncated"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: "slow down"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2}}},
@@ -81,7 +81,7 @@ func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 // The transcript's own facts reach a recorder, and a front end never sees them.
 func TestRecordRoutesEveryTranscriptFact(t *testing.T) {
 	events := []Event{
-		{Kind: EventMessage, Message: &core.Message{Role: core.RoleUser, Text: "hi"}},
+		{Kind: EventMessage, Message: &openai.Message{Role: openai.RoleUser, Text: "hi"}},
 		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2}}},
 		{Kind: EventNew},
@@ -102,7 +102,7 @@ func TestRecordRoutesEveryTranscriptFact(t *testing.T) {
 // never summarises a result a second time.
 func TestPresentResolvesTheCallResult(t *testing.T) {
 	var r recorder
-	call := core.CallPart{ID: "c1", Name: "bash"}
+	call := openai.CallPart{ID: "c1", Name: "bash"}
 	Event{Kind: EventCall, Call: Call{Part: call, Text: "boom\nexit code 1\n", IsError: true}}.Present(&r)
 
 	res, ok := r.last.(tool.Result)

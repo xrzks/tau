@@ -2,12 +2,15 @@ package sandbox
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/xrzks/tau/internal/testutil"
 )
 
 // originalEnv is the environment the test binary started with, before any test
@@ -161,16 +164,60 @@ func runGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestPlan(t *testing.T) {
+	got := make(map[string]planSnapshot)
 	for _, c := range bubbleCases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, c)
+			clearForwardedEnv(t)
 			t.Chdir(f.cwd)
 			p, err := newLaunch(Options{Args: []string{"argument with spaces"}}, f.binary)
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertCommand(t, f, c, p.argv())
+			got[c.name] = snapshot(f, p)
 		})
+	}
+	data, err := json.MarshalIndent(got, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.Golden(t, filepath.Join("testdata", "plan.json"), data)
+}
+
+// planSnapshot is the part of a launch that TestPlan compares. Fixture paths
+// become $BASE, so the fixture is stable across runs.
+type planSnapshot struct {
+	Argv     []string `json:"argv"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+func snapshot(f *fixture, p *launch) planSnapshot {
+	normal := func(s string) string { return strings.ReplaceAll(s, f.base, "$BASE") }
+	var s planSnapshot
+	for _, arg := range p.argv() {
+		s.Argv = append(s.Argv, normal(arg))
+	}
+	for _, warning := range p.Warnings {
+		s.Warnings = append(s.Warnings, normal(warning))
+	}
+
+	return s
+}
+
+// clearForwardedEnv drops the optional variables a host may set, so the planned
+// argv is the same on every machine. The fixture sets LANG and LC_ALL itself.
+func clearForwardedEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"COLORTERM", "NO_COLOR", "TZ",
+		"TAU_MODEL", "TAU_BASE_URL", "TAU_REASONING_EFFORT", "TAU_SYSTEM_PROMPT_FILE",
+		"DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+		"TAU_SANDBOX_ARGS", "TAU_SANDBOX_ENV",
+	} {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Cleanup(func() { os.Setenv(name, value) })
+			os.Unsetenv(name)
+		}
 	}
 }
 
@@ -211,99 +258,6 @@ func bubbleMounts(t *testing.T, args []string) map[string]bubbleMount {
 	}
 
 	return mounts
-}
-
-func assertCommand(t *testing.T, f *fixture, c bubbleCase, args []string) {
-	t.Helper()
-	has := func(parts ...string) bool {
-		for i := 0; i+len(parts) <= len(args); i++ {
-			if strings.Join(args[i:i+len(parts)], "\x00") == strings.Join(parts, "\x00") {
-				return true
-			}
-		}
-
-		return false
-	}
-	for _, parts := range [][]string{
-		{"podman", "run"}, {"--rm"}, {"--init"}, {"--pull=never"},
-		{"--userns=keep-id"}, {"--cap-drop=all"}, {"--security-opt", "no-new-privileges"},
-		{"--security-opt", "label=disable"}, {"--read-only"},
-		{"--tmpfs=/tmp:rw,exec,mode=1777"},
-		{"--mount", "type=tmpfs,dst=" + f.home + ",tmpfs-mode=0755,exec,U=true"},
-		{"-w", f.cwd}, {"-e", "HOME=" + f.home},
-		// The state directory is named by its resolved path, since inside tau
-		// re-derives it from $XDG_STATE_HOME and an ephemeral $HOME.
-		{"-e", "XDG_STATE_HOME=" + filepath.Dir(f.state)},
-		// The container says it is tau's own, not somebody else's.
-		{"-e", SandboxedEnv + "=1"},
-		{image, "argument with spaces"},
-	} {
-		if !has(parts...) {
-			t.Errorf("missing exact arguments %q", parts)
-		}
-	}
-	if f.common != "" {
-		for _, parts := range [][]string{
-			{"-e", "GIT_DISCOVERY_ACROSS_FILESYSTEM=1"}, {"-e", "GIT_OPTIONAL_LOCKS=0"},
-		} {
-			if !has(parts...) {
-				t.Errorf("missing exact arguments %q", parts)
-			}
-		}
-	}
-	mounts := bubbleMounts(t, args)
-	wantMount := func(src, dst string, ro bool) {
-		t.Helper()
-		if got, ok := mounts[dst]; !ok || got != (bubbleMount{src, dst, ro}) {
-			t.Errorf("mount %s = %+v (present %v), want src=%s ro=%v", dst, got, ok, src, ro)
-		}
-	}
-	wantMount("", f.home, false)
-	wantMount(f.cwd, f.cwd, false)
-	wantMount(f.state, f.state, false)
-	wantMount(f.binary, "/usr/local/bin/tau", true)
-	for _, name := range []string{".env", ".env.local"} {
-		wantMount("/dev/null", filepath.Join(f.cwd, name), true)
-	}
-	for _, name := range []string{".env.example", ".env.sample", ".env.template"} {
-		if _, ok := mounts[filepath.Join(f.cwd, name)]; ok {
-			t.Errorf("example file masked: %s", name)
-		}
-	}
-	if f.common != "" {
-		// Git metadata is read-only as a whole; the per-file masks are gone.
-		wantMount(filepath.Join(f.root, ".git"), filepath.Join(f.root, ".git"), true)
-		wantMount(f.common, f.common, true)
-		if c.linked {
-			// The worktree's git dir is inside the common dir, so it needs no
-			// separate mount.
-			if _, ok := mounts[f.gitdir]; ok {
-				t.Errorf("redundant mount inside the common dir: %s", f.gitdir)
-			}
-		}
-	}
-	// Ancestor guidance is mounted because a nested launch loads instructions
-	// from the project root down; the working directory's own file is already
-	// covered by its writable mount.
-	guidance := filepath.Join(f.root, instructionName)
-	if c.nested {
-		wantMount(guidance, guidance, true)
-	} else if _, ok := mounts[guidance]; ok {
-		t.Errorf("redundant guidance mount inside the workdir: %s", guidance)
-	}
-	// Only the workdir, state, ephemeral home and Go volumes may be writable.
-	for dst, m := range mounts {
-		switch dst {
-		case f.home, f.cwd, f.state, "/tmp/go/pkg/mod", "/tmp/go-cache":
-			if m.ro {
-				t.Errorf("unexpected read-only mount: %+v", m)
-			}
-		default:
-			if !m.ro {
-				t.Errorf("unexpected writable/broad mount: %+v", m)
-			}
-		}
-	}
 }
 
 // Guidance loads from the project root down to the working directory, so every

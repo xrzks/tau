@@ -4,8 +4,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
+
+	"github.com/xrzks/tau/internal/testutil"
 )
+
+// golden compares headless output with one file per case.
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	testutil.Golden(t, filepath.Join("testdata", "headless", name+".golden"), []byte(got))
+}
 
 // isolateState points the session store at a fresh directory and returns it.
 func isolateState(t *testing.T) string {

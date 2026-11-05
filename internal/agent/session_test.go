@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -27,13 +27,13 @@ func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
 
-	msgs := []core.Message{
-		{Role: core.RoleUser, Text: "hi\nthere"},
-		{Role: core.RoleAssistant, Text: "working", Calls: []core.CallPart{
+	msgs := []openai.Message{
+		{Role: openai.RoleUser, Text: "hi\nthere"},
+		{Role: openai.RoleAssistant, Text: "working", Calls: []openai.CallPart{
 			{ID: "c1", Name: "echo", Args: json.RawMessage(`{"x":"hi"}`)},
 		}},
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "hi"}}},
-		{Role: core.RoleAssistant, Text: "done"},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "hi"}}},
+		{Role: openai.RoleAssistant, Text: "done"},
 	}
 	for _, m := range msgs {
 		if err := s.Record(m); err != nil {
@@ -91,8 +91,8 @@ func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 
 func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}}},
-		{chunks: []core.Chunk{{Text: "done"}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
@@ -109,7 +109,7 @@ func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 		t.Fatalf("session has %d records, transcript has %d messages", len(lines), len(a.messages))
 	}
 	for i, line := range lines {
-		var rec core.Message
+		var rec openai.Message
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
@@ -123,7 +123,7 @@ func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 // rather than a join against a separate event stream.
 func TestRunRecordsUsageOnTheAssistantMessage(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "done"}, {Usage: &core.Usage{In: 10, Out: 2, CacheRead: 7}}}},
+		{chunks: []openai.Chunk{{Text: "done"}, {Usage: &openai.Usage{In: 10, Out: 2, CacheRead: 7}}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
 
@@ -140,12 +140,12 @@ func TestRunRecordsUsageOnTheAssistantMessage(t *testing.T) {
 	}
 
 	var rec struct {
-		Usage *core.Usage `json:"usage"`
+		Usage *openai.Usage `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
 		t.Fatalf("assistant record: %v", err)
 	}
-	if rec.Usage == nil || *rec.Usage != (core.Usage{In: 10, Out: 2, CacheRead: 7}) {
+	if rec.Usage == nil || *rec.Usage != (openai.Usage{In: 10, Out: 2, CacheRead: 7}) {
 		t.Fatalf("usage = %+v", rec.Usage)
 	}
 	// The user record is not billed and carries no usage.
@@ -161,7 +161,7 @@ func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
 	if err := s.RecordMeta(Meta{Effort: "high", ReadOnly: true}); err != nil {
 		t.Fatalf("RecordMeta: %v", err)
 	}
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -208,7 +208,7 @@ func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
 		t.Fatalf("meta alone wrote %q, want nothing", buf.String())
 	}
 
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -234,7 +234,7 @@ func TestSessionRecordsCompaction(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
 	_ = s.RecordMeta(Meta{})
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if err := s.RecordCompaction(SessionCompaction{Removed: 4, Kept: 2}); err != nil {
@@ -275,7 +275,7 @@ func TestSessionSinkRecordsTheTranscript(t *testing.T) {
 
 	for _, e := range []Event{
 		{Kind: EventText, Text: "streamed"},
-		{Kind: EventMessage, Message: &core.Message{Role: core.RoleUser, Text: "hi"}},
+		{Kind: EventMessage, Message: &openai.Message{Role: openai.RoleUser, Text: "hi"}},
 		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2, Summary: "what happened", Task: true}}},
 		{Kind: EventNew},
@@ -326,7 +326,7 @@ func TestConfigChangesAreRecorded(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
 	attachSession(a, s)
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -367,7 +367,7 @@ func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
 		t.Fatalf("staged records wrote %q, want nothing before the first message", buf.String())
 	}
 
-	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
@@ -387,8 +387,8 @@ func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
 func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
 	var notices []string
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []core.Chunk{{Text: "one"}}},
-		{chunks: []core.Chunk{{Text: "two"}}},
+		{chunks: []openai.Chunk{{Text: "one"}}},
+		{chunks: []openai.Chunk{{Text: "two"}}},
 	}}
 	a := New(Config{
 		Provider: p,
@@ -424,7 +424,7 @@ func TestRecordClipsToolOutput(t *testing.T) {
 	s := newTestSession(&buf)
 
 	long := strings.Repeat("a line of output\n", 400)
-	msg := core.Message{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: long}}}
+	msg := openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: long}}}
 	if err := s.Record(msg); err != nil {
 		t.Fatalf("Record: %v", err)
 	}

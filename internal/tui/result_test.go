@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -24,7 +24,7 @@ func resultModel(t *testing.T) *model {
 
 func callStart(name, id, command string) agent.Event {
 	return agent.Event{Kind: agent.EventCall, Call: agent.Call{
-		Part:    core.CallPart{ID: id, Name: name, Args: []byte(`{"command":"` + command + `"}`)},
+		Part:    openai.CallPart{ID: id, Name: name, Args: []byte(`{"command":"` + command + `"}`)},
 		Summary: command,
 		Started: true,
 	}}
@@ -32,7 +32,7 @@ func callStart(name, id, command string) agent.Event {
 
 func callEnd(name, id, text string, isErr bool) agent.Event {
 	return agent.Event{Kind: agent.EventCall, Call: agent.Call{
-		Part:    core.CallPart{ID: id, Name: name},
+		Part:    openai.CallPart{ID: id, Name: name},
 		Text:    text,
 		IsError: isErr,
 	}}
@@ -52,11 +52,7 @@ func TestFailureShowsTheCallAndTheHint(t *testing.T) {
 	m.handleEvent(callStart("bash", "1", "go build ./..."))
 	m.handleEvent(callEnd("bash", "1", "building\nexit code 1\n", true))
 
-	got := transcriptText(m)
-	want := failedMark + "bash go build ./...\n    … ctrl+o for the full output"
-	if got != want {
-		t.Fatalf("transcript = %q, want %q", got, want)
-	}
+	golden(t, "failure-call-and-hint", transcriptText(m))
 }
 
 // A failure with no output at all still shows the hint: its exit code is the
@@ -66,22 +62,23 @@ func TestFailureWithoutOutputStillPointsAtThePane(t *testing.T) {
 	m.handleEvent(callStart("bash", "1", "noop"))
 	m.handleEvent(callEnd("bash", "1", "", true))
 
-	if got, want := transcriptText(m), failedMark+"bash noop\n    … ctrl+o for the full output"; got != want {
-		t.Fatalf("transcript = %q, want %q", got, want)
-	}
+	golden(t, "failure-without-output", transcriptText(m))
 }
 
 // A success stays on its call line: there is nothing a reader cannot predict,
 // and the output is a ctrl+o away.
 func TestSuccessShowsOnlyTheCall(t *testing.T) {
-	for _, text := range []string{"ok\n", "a\nb\nc\nd\n"} {
-		m := resultModel(t)
-		m.handleEvent(callStart("bash", "1", "go test ./..."))
-		m.handleEvent(callEnd("bash", "1", text, false))
+	for name, text := range map[string]string{
+		"short": "ok\n",
+		"long":  "a\nb\nc\nd\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := resultModel(t)
+			m.handleEvent(callStart("bash", "1", "go test ./..."))
+			m.handleEvent(callEnd("bash", "1", text, false))
 
-		if got, want := transcriptText(m), callMark+"bash go test ./..."; got != want {
-			t.Fatalf("transcript = %q, want %q", got, want)
-		}
+			golden(t, "success-shows-only-the-call-"+name, transcriptText(m))
+		})
 	}
 }
 
@@ -90,15 +87,13 @@ func TestSuccessShowsOnlyTheCall(t *testing.T) {
 func TestReadShowsOnlyTheCall(t *testing.T) {
 	m := resultModel(t)
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{
-		Part:    core.CallPart{Name: "read", ID: "1", Args: []byte(`{"path":"a.go"}`)},
+		Part:    openai.CallPart{Name: "read", ID: "1", Args: []byte(`{"path":"a.go"}`)},
 		Summary: "a.go",
 		Started: true,
 	}})
 	m.handleEvent(callEnd("read", "1", "package main\n", false))
 
-	if got, want := transcriptText(m), callMark+"read a.go"; got != want {
-		t.Fatalf("transcript = %q, want %q", got, want)
-	}
+	golden(t, "read-shows-only-the-call", transcriptText(m))
 }
 
 // Results are paired by call id: closeCalls emits a start and an end for calls

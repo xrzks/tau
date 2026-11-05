@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
@@ -122,33 +122,33 @@ func (s *Session) event(kind string) event {
 // messageRecord is one message as the file keeps it: the role and only the
 // fields that role carries.
 type messageRecord struct {
-	Seq  int       `json:"seq"`
-	Role core.Role `json:"role"`
+	Seq  int         `json:"seq"`
+	Role openai.Role `json:"role"`
 	// Ts marks the step boundaries, which is where the wall clock measures
 	// something; a prompt or a result is timed by the step it sits in.
-	Ts    string          `json:"ts,omitempty"`
-	Text  string          `json:"text,omitempty"`
-	Calls []core.CallPart `json:"calls,omitempty"`
-	Usage *core.Usage     `json:"usage,omitempty"`
+	Ts    string            `json:"ts,omitempty"`
+	Text  string            `json:"text,omitempty"`
+	Calls []openai.CallPart `json:"calls,omitempty"`
+	Usage *openai.Usage     `json:"usage,omitempty"`
 	// A tool message carries one result, so it is flattened onto the record and
 	// its call id is written once. A message that carries several keeps the
 	// array: splitting them across lines would change the message count a
 	// compaction counts.
-	Call        string            `json:"call,omitempty"`
-	Out         string            `json:"out,omitempty"`
-	IsError     bool              `json:"err,omitempty"`
-	Interrupted bool              `json:"intr,omitempty"`
-	Results     []core.ResultPart `json:"results,omitempty"`
+	Call        string              `json:"call,omitempty"`
+	Out         string              `json:"out,omitempty"`
+	IsError     bool                `json:"err,omitempty"`
+	Interrupted bool                `json:"intr,omitempty"`
+	Results     []openai.ResultPart `json:"results,omitempty"`
 }
 
 // Record writes one message.
-func (s *Session) Record(m core.Message) error {
+func (s *Session) Record(m openai.Message) error {
 	if err := s.flushMeta(); err != nil {
 		return err
 	}
 
 	rec := messageRecord{Seq: s.stamp(), Role: m.Role, Text: m.Text, Calls: m.Calls, Usage: m.Usage}
-	if m.Role == core.RoleAssistant {
+	if m.Role == openai.RoleAssistant {
 		rec.Ts = s.timestamp()
 	}
 	switch len(m.Results) {
@@ -157,7 +157,7 @@ func (s *Session) Record(m core.Message) error {
 		r := clipResult(m.Results[0])
 		rec.Call, rec.Out, rec.IsError, rec.Interrupted = r.CallID, r.Content, r.IsError, r.Interrupted
 	default:
-		rec.Results = make([]core.ResultPart, len(m.Results))
+		rec.Results = make([]openai.ResultPart, len(m.Results))
 		for i, r := range m.Results {
 			rec.Results[i] = clipResult(r)
 		}
@@ -169,7 +169,7 @@ func (s *Session) Record(m core.Message) error {
 // clipResult caps the text the file keeps for one result. The message the model
 // sees is untouched: the clip belongs to the transcript, not to the call, and
 // the marker says so where a resumed session reads it.
-func clipResult(r core.ResultPart) core.ResultPart {
+func clipResult(r openai.ResultPart) openai.ResultPart {
 	// The transcript form ignores the name; the display forms go unread.
 	r.Content = tool.Summarise("", r.Content, r.IsError).Transcript
 
@@ -289,7 +289,7 @@ func NewSessionSink(s *Session, front Events) Recorder {
 
 var _ Recorder = (*sessionSink)(nil)
 
-func (s *sessionSink) Message(m core.Message) { s.record(s.s.Record(m)) }
+func (s *sessionSink) Message(m openai.Message) { s.record(s.s.Record(m)) }
 
 func (s *sessionSink) New() { s.record(s.s.RecordNew()) }
 

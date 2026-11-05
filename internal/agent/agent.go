@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // Provider is the model backend.
 type Provider interface {
-	Stream(ctx context.Context, req core.Request) (core.Stream, error)
+	Stream(ctx context.Context, req openai.Request) (openai.Stream, error)
 }
 
 // Config wires one agent.
@@ -49,7 +49,7 @@ type Agent struct {
 	cfg  Config
 	opts agentOpts
 
-	messages []core.Message
+	messages []openai.Message
 	idSeq    int
 	ids      map[string]bool
 	// readOnly and modeSeen hold the posture the transcript was last told about.
@@ -102,8 +102,8 @@ func (a *Agent) Reset() {
 // Restore adopts a conversation read back from a session. The posture is part
 // of that state, so the next Run does not announce a flip that never happened.
 // promptTokens is the last prompt size that still describes the active context.
-func (a *Agent) Restore(messages []core.Message, readOnly bool, promptTokens int) {
-	a.messages = append([]core.Message(nil), messages...)
+func (a *Agent) Restore(messages []openai.Message, readOnly bool, promptTokens int) {
+	a.messages = append([]openai.Message(nil), messages...)
 	a.readOnly = readOnly
 	a.modeSeen = true
 	a.promptTokens = promptTokens
@@ -145,7 +145,7 @@ func (a *Agent) noteMode(readOnly bool) {
 	a.modeSeen = true
 
 	if flipped {
-		a.append(core.Message{Role: core.RoleSystem, Text: modeNote(readOnly)})
+		a.append(openai.Message{Role: openai.RoleSystem, Text: modeNote(readOnly)})
 	}
 }
 
@@ -166,7 +166,7 @@ func (a *Agent) run(ctx context.Context, input string) error {
 	a.noteMode(readOnly)
 
 	if input != "" {
-		a.append(core.Message{Role: core.RoleUser, Text: input})
+		a.append(openai.Message{Role: openai.RoleUser, Text: input})
 	}
 
 	compactions := 0
@@ -191,7 +191,7 @@ func (a *Agent) run(ctx context.Context, input string) error {
 				a.appendAssistant(text, calls, usage)
 				a.closeCalls(calls, "provider error: "+err.Error(), false)
 			}
-			if errors.Is(err, core.ErrContext) {
+			if errors.Is(err, openai.ErrContext) {
 				return fmt.Errorf("%w (%d messages in history)", err, len(a.messages))
 			}
 
@@ -216,7 +216,7 @@ func (a *Agent) run(ctx context.Context, input string) error {
 
 // normalizeCallIDs enforces invariant 2 for the whole agent, not just one stream:
 // ids are non-empty and unique across every Run.
-func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
+func (a *Agent) normalizeCallIDs(calls []openai.CallPart) {
 	for i := range calls {
 		base := calls[i].ID
 		if base == "" {
@@ -234,7 +234,7 @@ func (a *Agent) normalizeCallIDs(calls []core.CallPart) {
 
 // step performs one assistant generation, compacting first when the last prompt
 // crossed the threshold.
-func (a *Agent) step(ctx context.Context, system string, compactions *int) (string, []core.CallPart, *core.Usage, error) {
+func (a *Agent) step(ctx context.Context, system string, compactions *int) (string, []openai.CallPart, *openai.Usage, error) {
 	a.compactIfFull(ctx)
 
 	for {
@@ -275,8 +275,8 @@ func (a *Agent) compactAt() int {
 }
 
 // streamStep performs one assistant generation.
-func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.CallPart, *core.Usage, error) {
-	return a.read(ctx, core.Request{
+func (a *Agent) streamStep(ctx context.Context, system string) (string, []openai.CallPart, *openai.Usage, error) {
+	return a.read(ctx, openai.Request{
 		Model:           a.cfg.Model,
 		System:          system,
 		Messages:        a.messages,
@@ -286,14 +286,14 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []core.C
 }
 
 // collect performs one completion for the harness.
-func (a *Agent) collect(ctx context.Context, req core.Request) (string, error) {
+func (a *Agent) collect(ctx context.Context, req openai.Request) (string, error) {
 	text, _, _, err := a.read(ctx, req, false)
 
 	return text, err
 }
 
 // read runs one request to its end.
-func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string, []core.CallPart, *core.Usage, error) {
+func (a *Agent) read(ctx context.Context, req openai.Request, report bool) (string, []openai.CallPart, *openai.Usage, error) {
 	for attempt := 0; ; attempt++ {
 		text, calls, usage, err := a.readOnce(ctx, req, report)
 		if err == nil {
@@ -316,7 +316,7 @@ func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string
 }
 
 // readOnce performs one request from the provider call through the last chunk.
-func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (string, []core.CallPart, *core.Usage, error) {
+func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (string, []openai.CallPart, *openai.Usage, error) {
 	stream, err := a.cfg.Provider.Stream(ctx, req)
 	if err != nil {
 		return "", nil, nil, err
@@ -324,8 +324,8 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 	defer func() { _ = stream.Close() }()
 
 	var text strings.Builder
-	var calls []core.CallPart
-	var usage *core.Usage
+	var calls []openai.CallPart
+	var usage *openai.Usage
 
 	for {
 		chunk, err := stream.Recv()
@@ -357,7 +357,7 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 }
 
 // runCalls executes calls in order.
-func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
+func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 	// Guidance a call brings in is added once the whole call set is answered, so
 	// a call and its results stay together in the transcript.
 	var load InstructionLoad
@@ -406,14 +406,14 @@ func (a *Agent) noteInstructions(load InstructionLoad) {
 	for _, f := range load.Files {
 		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: "project instructions: " + f.Name}})
 	}
-	a.append(core.Message{Role: core.RoleSystem, Text: load.note()})
+	a.append(openai.Message{Role: openai.RoleSystem, Text: load.note()})
 }
 
 // admit decides whether the images a successful call produced fit the active
 // history. A candidate that does not fit gets one compaction of an older,
 // closed-turn prefix; if it still does not fit it is discarded and the call is
 // reported as a failure. This runs before any success event or session write.
-func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (core.ToolOutput, bool) {
+func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (openai.ToolOutput, bool) {
 	if isErr || len(out.Images) == 0 {
 		out.Images = nil
 
@@ -428,7 +428,7 @@ func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (cor
 		if reason = a.imageBudget(out.Images); reason != "" {
 			out.Images = nil
 
-			return core.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
+			return openai.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
 		}
 	}
 	if ctx.Err() != nil {
@@ -441,17 +441,17 @@ func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (cor
 
 // imageBudget names the cap an extra set of images would cross, or the empty
 // string when they fit.
-func (a *Agent) imageBudget(extra []core.ImagePart) string {
+func (a *Agent) imageBudget(extra []openai.ImagePart) string {
 	count, bytes := a.activeImages()
 	count += len(extra)
 	for _, p := range extra {
 		bytes += len(p.Data)
 	}
-	if count > core.MaxActiveImages {
-		return fmt.Sprintf("the session holds %d images and the limit is %d", count, core.MaxActiveImages)
+	if count > openai.MaxActiveImages {
+		return fmt.Sprintf("the session holds %d images and the limit is %d", count, openai.MaxActiveImages)
 	}
-	if bytes > core.MaxActiveImageBytes {
-		return fmt.Sprintf("the session's images would need %d bytes and the limit is %d", bytes, core.MaxActiveImageBytes)
+	if bytes > openai.MaxActiveImageBytes {
+		return fmt.Sprintf("the session's images would need %d bytes and the limit is %d", bytes, openai.MaxActiveImageBytes)
 	}
 
 	return ""
@@ -473,7 +473,7 @@ func (a *Agent) activeImages() (int, int) {
 }
 
 // startCall announces a call and returns what the tool says about running it.
-func (a *Agent) startCall(call core.CallPart) tool.Meta {
+func (a *Agent) startCall(call openai.CallPart) tool.Meta {
 	meta := a.cfg.Tools.Meta(call.Name, call.Args)
 	a.emit(Event{Kind: EventCall, Call: Call{Part: call, Summary: meta.Summary, Started: true}})
 
@@ -482,7 +482,7 @@ func (a *Agent) startCall(call core.CallPart) tool.Meta {
 
 // execCall runs one tool with its effective timeout, applies the output
 // budget to its text and returns the result.
-func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (core.ToolOutput, bool) {
+func (a *Agent) execCall(ctx context.Context, call openai.CallPart, meta tool.Meta) (openai.ToolOutput, bool) {
 	timeout := a.opts.toolTimeout
 	if meta.Timeout > 0 {
 		timeout = meta.Timeout
@@ -503,7 +503,7 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta
 	content, err := a.cfg.Tools.Run(callCtx, call.Name, call.Args)
 
 	if ctx.Err() != nil {
-		return core.ToolOutput{Text: "interrupted"}, true
+		return openai.ToolOutput{Text: "interrupted"}, true
 	}
 
 	isErr := err != nil
@@ -538,33 +538,33 @@ func withNote(content, note string) string {
 }
 
 // closeCalls appends synthetic error results for every call in calls.
-func (a *Agent) closeCalls(calls []core.CallPart, reason string, interrupted bool) {
+func (a *Agent) closeCalls(calls []openai.CallPart, reason string, interrupted bool) {
 	for _, call := range calls {
 		a.startCall(call)
 		a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: reason, IsError: true}})
-		a.appendResult(call, core.ToolOutput{Text: reason}, true, interrupted)
+		a.appendResult(call, openai.ToolOutput{Text: reason}, true, interrupted)
 	}
 }
 
-func (a *Agent) appendAssistant(text string, calls []core.CallPart, usage *core.Usage) {
+func (a *Agent) appendAssistant(text string, calls []openai.CallPart, usage *openai.Usage) {
 	if text == "" && len(calls) == 0 {
 		return
 	}
 
-	a.append(core.Message{Role: core.RoleAssistant, Text: text, Calls: calls, Usage: usage})
+	a.append(openai.Message{Role: openai.RoleAssistant, Text: text, Calls: calls, Usage: usage})
 }
 
-func (a *Agent) appendResult(call core.CallPart, out core.ToolOutput, isErr, interrupted bool) {
-	result := core.ResultPart{CallID: call.ID, Content: out.Text, IsError: isErr, Interrupted: interrupted}
+func (a *Agent) appendResult(call openai.CallPart, out openai.ToolOutput, isErr, interrupted bool) {
+	result := openai.ResultPart{CallID: call.ID, Content: out.Text, IsError: isErr, Interrupted: interrupted}
 	if !isErr {
 		result.Images = out.Images
 	}
-	a.append(core.Message{Role: core.RoleTool, Results: []core.ResultPart{result}})
+	a.append(openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{result}})
 }
 
 // append adds one message to the transcript and emits it, so a transcript sink
 // records the same messages the model sees.
-func (a *Agent) append(msg core.Message) {
+func (a *Agent) append(msg openai.Message) {
 	a.messages = append(a.messages, msg)
 	a.emit(Event{Kind: EventMessage, Message: &msg})
 }

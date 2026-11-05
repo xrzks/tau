@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 func TestRunPhaseLifecycle(t *testing.T) {
@@ -26,9 +26,9 @@ func TestRunPhaseLifecycle(t *testing.T) {
 		event agent.Event
 		phase runPhase
 	}{
-		{"tool start", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read"}, Started: true}}, runTool},
+		{"tool start", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "read"}, Started: true}}, runTool},
 		{"tool end", agent.Event{Kind: agent.EventCall}, runThinking},
-		{"next tool", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "bash"}, Started: true}}, runTool},
+		{"next tool", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Started: true}}, runTool},
 		{"text", agent.Event{Kind: agent.EventText, Text: "answer"}, runStreaming},
 	} {
 		t.Run(step.name, func(t *testing.T) {

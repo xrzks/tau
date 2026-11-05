@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
@@ -66,8 +66,8 @@ func (a Ask) Meta(args json.RawMessage) Meta {
 }
 
 // Schema implements Tool.
-func (Ask) Schema() core.Schema {
-	return core.Schema{
+func (Ask) Schema() openai.Schema {
+	return openai.Schema{
 		Name:        "ask",
 		Description: "Ask the user a question when a decision cannot be answered by looking — scope, a destructive choice, a missing credential. Blocks until they answer. Several questions are shown as one form; prefer one call with all of them over several calls.",
 		Params: json.RawMessage(`{
@@ -105,25 +105,25 @@ type askArgs struct {
 }
 
 // Run implements Tool.
-func (a Ask) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (a Ask) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput, error) {
 	if a.ask == nil {
-		return core.ToolOutput{}, errors.New("ask: no user is available to answer")
+		return openai.ToolOutput{}, errors.New("ask: no user is available to answer")
 	}
 
 	qs, err := parseQuestions(args)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 
 	text, err := a.ask(ctx, qs)
 	if err != nil {
-		return core.ToolOutput{}, err
+		return openai.ToolOutput{}, err
 	}
 	if strings.TrimSpace(text) == "" {
-		return core.ToolOutput{}, errors.New("ask: the user gave no answer")
+		return openai.ToolOutput{}, errors.New("ask: the user gave no answer")
 	}
 
-	return core.ToolOutput{Text: text}, nil
+	return openai.ToolOutput{Text: text}, nil
 }
 
 // parseQuestions decodes the form and checks what a front end cannot: the
