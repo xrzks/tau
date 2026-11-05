@@ -29,8 +29,7 @@ func settle(t *testing.T, m *model, msg tea.Msg) {
 	t.Helper()
 
 	for range 20 {
-		var cmd tea.Cmd
-		msg, cmd = pumpOne(m, msg)
+		_, cmd := pumpOne(m, msg)
 		if cmd == nil {
 			return
 		}

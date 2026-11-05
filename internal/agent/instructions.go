@@ -230,7 +230,7 @@ func (i *Instructions) section() string {
 		writeInstruction(&b, f)
 	}
 	for _, name := range i.rootSkip {
-		fmt.Fprintf(&b, "\n## %s\n\n[tau: not loaded: the %d byte project-instruction budget is exhausted]\n", name, maxInstructionsTotal)
+		_, _ = fmt.Fprintf(&b, "\n## %s\n\n[tau: not loaded: the %d byte project-instruction budget is exhausted]\n", name, maxInstructionsTotal)
 	}
 
 	return b.String()
@@ -245,7 +245,7 @@ func (l InstructionLoad) note() string {
 		writeInstruction(&b, f)
 	}
 	for _, name := range l.Omitted {
-		fmt.Fprintf(&b, "\n## %s\n\n[tau: not loaded: the %d byte project-instruction budget is exhausted]\n", name, maxInstructionsTotal)
+		_, _ = fmt.Fprintf(&b, "\n## %s\n\n[tau: not loaded: the %d byte project-instruction budget is exhausted]\n", name, maxInstructionsTotal)
 	}
 
 	return b.String()
@@ -253,11 +253,11 @@ func (l InstructionLoad) note() string {
 
 // writeInstruction renders one file under a heading naming it.
 func writeInstruction(b *strings.Builder, f InstructionFile) {
-	fmt.Fprintf(b, "\n## %s\n\n", f.Name)
+	_, _ = fmt.Fprintf(b, "\n## %s\n\n", f.Name)
 	b.WriteString(strings.TrimRight(f.Text, "\n"))
 	b.WriteString("\n")
 	if f.Truncated {
-		fmt.Fprintf(b, "\n[tau: truncated to %d of %d bytes]\n", len(f.Text), f.Bytes)
+		_, _ = fmt.Fprintf(b, "\n[tau: truncated to %d of %d bytes]\n", len(f.Text), f.Bytes)
 	}
 }
 

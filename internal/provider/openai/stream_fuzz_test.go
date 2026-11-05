@@ -29,7 +29,7 @@ func FuzzSSEParser(f *testing.F) {
 			}), false)
 		}
 		s := newStream()
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		for events := 0; ; events++ {
 			if events > len(input) {
 				t.Fatal("parser did not make progress")
@@ -47,7 +47,7 @@ func FuzzSSEParser(f *testing.F) {
 		}
 
 		s = newStream()
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		for chunks := 0; ; chunks++ {
 			if chunks > len(input)+maxStreamToolCalls+1 {
 				t.Fatal("stream did not make progress")

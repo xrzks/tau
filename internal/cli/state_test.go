@@ -14,7 +14,7 @@ func TestOpenSessionPersistsOnlyOnceAMessageArrives(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 
-	s, closeSession := openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
+	_, closeSession := openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
 	closeSession()
 
 	sessions, err := filepath.Glob(filepath.Join(state, "tau", "sessions", "*.jsonl"))
@@ -22,7 +22,7 @@ func TestOpenSessionPersistsOnlyOnceAMessageArrives(t *testing.T) {
 		t.Fatalf("session files = %v, err = %v; want none", sessions, err)
 	}
 
-	s, closeSession = openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
+	s, closeSession := openSession(agent.Info{Model: "m"}, agent.Meta{Effort: "high"})
 	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}

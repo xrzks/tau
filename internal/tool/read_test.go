@@ -15,7 +15,7 @@ func writeLines(t *testing.T, name string, n int) string {
 	path := filepath.Join(t.TempDir(), name)
 	var b strings.Builder
 	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&b, "line %d\n", i)
+		_, _ = fmt.Fprintf(&b, "line %d\n", i)
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)

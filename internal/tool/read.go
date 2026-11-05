@@ -129,10 +129,10 @@ func (Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, err
 
 	var b strings.Builder
 	for i := offset - 1; i < end; i++ {
-		fmt.Fprintf(&b, "%d\t%s\n", i+1, lines[i])
+		_, _ = fmt.Fprintf(&b, "%d\t%s\n", i+1, lines[i])
 	}
 	if end < len(lines) {
-		fmt.Fprintf(&b, "[tau: showing lines %d-%d; use offset=%d for more]\n", offset, end, end+1)
+		_, _ = fmt.Fprintf(&b, "[tau: showing lines %d-%d; use offset=%d for more]\n", offset, end, end+1)
 	}
 
 	return core.ToolOutput{Text: b.String()}, nil

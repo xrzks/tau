@@ -133,7 +133,7 @@ func readSummary(path string) (agent.SessionSummary, error) {
 	if err != nil {
 		return agent.SessionSummary{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	return agent.ReadSummary(f)
 }

@@ -120,7 +120,7 @@ func formatResults(results []searchResult) string {
 	blocks := make([]string, 0, len(results))
 	for i, r := range results {
 		var b strings.Builder
-		fmt.Fprintf(&b, "%d. %s\n%s\n", i+1, oneLine(r.Title), r.URL)
+		_, _ = fmt.Fprintf(&b, "%d. %s\n%s\n", i+1, oneLine(r.Title), r.URL)
 
 		meta := []string{fmt.Sprintf("score %g", r.RerankScore)}
 		if r.SiteName != nil && *r.SiteName != "" {

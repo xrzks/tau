@@ -204,7 +204,7 @@ func TestMainResumeRestoresRuntimeConfig(t *testing.T) {
 	if err := s.RecordConfig(agent.SessionConfig{Effort: "max", ReadOnly: &readOnly}); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	_ = f.Close()
 
 	var stdout, stderr bytes.Buffer
 	if code := Main([]string{"-p", "after", "--resume", "20261028T120000.123-2", "--base-url", srv.URL}, &stdout, &stderr); code != 0 {
@@ -297,7 +297,7 @@ func TestResumeTruncatesAPartialFinalRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	replay, err := agent.LoadSession(f)
 	if err != nil {
 		t.Fatalf("LoadSession after resume: %v", err)

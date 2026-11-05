@@ -18,7 +18,7 @@ func TestSSELineLimit(t *testing.T) {
 						body += "\ndata: [DONE]\n\n"
 					}
 					s := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
-					defer s.Close()
+					defer func() { _ = s.Close() }()
 					frame, err := s.nextData()
 					if size > maxSSELineBytes {
 						if err != errSSELineLimit || frame != "" {
@@ -47,7 +47,7 @@ func TestSSELineLimit(t *testing.T) {
 func TestSSEUnterminatedLineStopsReading(t *testing.T) {
 	r := &repeatingByteReader{}
 	s := newSSEStream(io.NopCloser(r), false)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	if _, err := s.Recv(); err == nil || !strings.Contains(err.Error(), "SSE line exceeds") {
 		t.Fatalf("error = %v, want line limit error", err)
 	}
@@ -86,7 +86,7 @@ func TestSSEEventLimit(t *testing.T) {
 					body.WriteByte('\n')
 				}
 				s := newSSEStream(io.NopCloser(strings.NewReader(body.String())), false)
-				defer s.Close()
+				defer func() { _ = s.Close() }()
 				frame, err := s.nextData()
 				if size > maxSSEEventBytes {
 					if err == nil || !strings.Contains(err.Error(), "SSE event exceeds") || frame != "" {
@@ -107,7 +107,7 @@ func TestSSEOversizedLineDiscardsPartialEvent(t *testing.T) {
 	// A valid payload before an oversized ignored line must not be delivered.
 	body := "data: " + textFrame(t, "must not escape") + "\n:" + strings.Repeat("x", maxSSELineBytes)
 	s := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	chunk, err := s.Recv()
 	if err == nil || !strings.Contains(err.Error(), "SSE line exceeds") || chunk.Text != "" {
 		t.Fatalf("chunk = %+v, error = %v; want line limit error and no text", chunk, err)

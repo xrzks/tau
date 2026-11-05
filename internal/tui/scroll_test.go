@@ -119,7 +119,7 @@ func TestScrollLettersStayWithThePrompt(t *testing.T) {
 	m := scrollModel(t, 200)
 	m.layout()
 
-	for _, r := range []rune("dufbjk h") {
+	for _, r := range "dufbjk h" {
 		key := tea.Key{Code: r, Text: string(r)}
 		if press(m, key) {
 			t.Fatalf("%q was consumed instead of reaching the prompt", string(r))

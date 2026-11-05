@@ -315,10 +315,10 @@ func summaryUnits(m core.Message) []summaryUnit {
 	case core.RoleAssistant:
 		var b strings.Builder
 		if m.Text != "" {
-			fmt.Fprintf(&b, "assistant: %s", summaryText(m.Text))
+			_, _ = fmt.Fprintf(&b, "assistant: %s", summaryText(m.Text))
 		}
 		for _, c := range m.Calls {
-			fmt.Fprintf(&b, "\n  call %s %s %s", c.Name, quoteSummary(c.ID), text.Clip(string(c.Args), summaryArgsLimit))
+			_, _ = fmt.Fprintf(&b, "\n  call %s %s %s", c.Name, quoteSummary(c.ID), text.Clip(string(c.Args), summaryArgsLimit))
 		}
 		if s := strings.TrimSpace(b.String()); s != "" {
 			units = append(units, summaryUnit{text: s})
@@ -338,9 +338,9 @@ func summaryUnits(m core.Message) []summaryUnit {
 			if r.IsError {
 				kind = "error"
 			}
-			fmt.Fprintf(&b, "  %s %s: %s", kind, quoteSummary(r.CallID), out)
+			_, _ = fmt.Fprintf(&b, "  %s %s: %s", kind, quoteSummary(r.CallID), out)
 			for _, p := range r.Images {
-				fmt.Fprintf(&b, "\n  image %s for call %s: %s", quoteSummary(p.Source), quoteSummary(r.CallID), imageMetadata(p))
+				_, _ = fmt.Fprintf(&b, "\n  image %s for call %s: %s", quoteSummary(p.Source), quoteSummary(r.CallID), imageMetadata(p))
 			}
 			units = append(units, summaryUnit{text: strings.TrimSpace(b.String()), images: r.Images})
 		}

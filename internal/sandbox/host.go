@@ -28,7 +28,7 @@ func linuxBinary() (string, error) {
 func (p *launch) prepare() error {
 	fi, err := os.Stat(p.Binary)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("Linux companion %s is missing or not executable; run: just build (install tau and tau-linux together)", p.Binary)
+		return fmt.Errorf("linux companion %s is missing or not executable; run: just build (install tau and tau-linux together)", p.Binary)
 	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		return fmt.Errorf("%s", noPodman)
@@ -69,7 +69,7 @@ func isTerminal(f *os.File) bool {
 // --dry-run exposes them too.
 func (p *launch) reportWarnings(w io.Writer) {
 	for _, warning := range p.Warnings {
-		fmt.Fprintf(w, "tau: %s\n", warning)
+		_, _ = fmt.Fprintf(w, "tau: %s\n", warning)
 	}
 }
 

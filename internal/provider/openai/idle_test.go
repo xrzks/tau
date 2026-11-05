@@ -47,7 +47,7 @@ func TestIdleReaderResetsOnTraffic(t *testing.T) {
 
 func TestIdleReaderPassesEOF(t *testing.T) {
 	r := newIdleReader(io.NopCloser(strings.NewReader("abc")), time.Second)
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	got, err := io.ReadAll(r)
 	if err != nil {

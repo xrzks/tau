@@ -19,7 +19,7 @@ import (
 func runPodman(argv []string, stdout, stderr io.Writer) int {
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
-		fmt.Fprintln(stderr, "tau: "+noPodman)
+		_, _ = fmt.Fprintln(stderr, "tau: "+noPodman)
 
 		return 2
 	}
@@ -42,7 +42,7 @@ func runPodman(argv []string, stdout, stderr io.Writer) int {
 	// signal falls through to the default disposition, and a signal that arrives
 	// before the child exists waits in the buffer for the forwarder below.
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "tau: cannot start podman: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: cannot start podman: %v\n", err)
 
 		return 1
 	}
@@ -67,7 +67,7 @@ func runPodman(argv []string, stdout, stderr io.Writer) int {
 
 		return exit.ExitCode()
 	}
-	fmt.Fprintf(stderr, "tau: podman: %v\n", err)
+	_, _ = fmt.Fprintf(stderr, "tau: podman: %v\n", err)
 
 	return 1
 }

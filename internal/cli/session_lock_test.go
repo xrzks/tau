@@ -136,7 +136,7 @@ func TestResumeLocksBeforeReadingOrRepairing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := lockSession(f); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestSessionLockProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := lockSession(f); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestSessionLockReleasedOnProcessExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdin.Close()
+	defer func() { _ = stdin.Close() }()
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

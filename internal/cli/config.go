@@ -61,7 +61,7 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 		// own banner is followed by the full help and then by Main's copy of
 		// the same error, and the help is a flag away.
 		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
-			fmt.Fprintf(stderr, "tau: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 
 			return cli.Exit("", 2)
 		},

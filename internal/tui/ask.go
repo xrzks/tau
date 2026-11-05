@@ -351,7 +351,7 @@ func (p *askPane) answerText() string {
 		if answer == "" {
 			continue
 		}
-		fmt.Fprintf(&b, "- %s: %s\n", q.ID, answer)
+		_, _ = fmt.Fprintf(&b, "- %s: %s\n", q.ID, answer)
 	}
 
 	return strings.TrimRight(b.String(), "\n")

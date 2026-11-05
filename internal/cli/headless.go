@@ -42,7 +42,7 @@ func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 			}
 		case agent.EventCallStart:
 			if e.Call != nil {
-				fmt.Fprintf(stderr, "[tool] %s %s\n", e.Call.Name, e.Summary)
+				_, _ = fmt.Fprintf(stderr, "[tool] %s %s\n", e.Call.Name, e.Summary)
 			}
 		case agent.EventCallEnd:
 			name := ""
@@ -53,35 +53,35 @@ func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 				if e.IsError {
 					msg := strings.TrimSpace(e.Text)
 					if msg == "" {
-						fmt.Fprintln(stderr, "[tool] error")
+						_, _ = fmt.Fprintln(stderr, "[tool] error")
 					} else {
-						fmt.Fprintf(stderr, "[tool] error: %s\n", msg)
+						_, _ = fmt.Fprintf(stderr, "[tool] error: %s\n", msg)
 					}
 				}
 				return
 			}
 
 			res := tool.Summarise(name, e.Text, e.IsError)
-			fmt.Fprintf(stderr, "[tool] %s -> %s\n", name, res.Meta)
+			_, _ = fmt.Fprintf(stderr, "[tool] %s -> %s\n", name, res.Meta)
 			rows := res.Preview
 			if e.IsError {
 				rows = res.Tail(failureTail)
 			}
 			for _, line := range rows {
-				fmt.Fprintf(stderr, "  %s\n", line)
+				_, _ = fmt.Fprintf(stderr, "  %s\n", line)
 			}
 		case agent.EventNotice:
-			fmt.Fprintf(stderr, "[notice] %s\n", e.Text)
+			_, _ = fmt.Fprintf(stderr, "[notice] %s\n", e.Text)
 		case agent.EventCompacted:
 			if e.Compaction != nil {
-				fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
+				_, _ = fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
 			}
 		case agent.EventRetry:
-			fmt.Fprintf(stderr, "[retry] %s\n", e.Text)
+			_, _ = fmt.Fprintf(stderr, "[retry] %s\n", e.Text)
 		case agent.EventDone:
 			// An interrupt is the user's own doing, so it gets no diagnostic.
 			if e.Err != nil && !errors.Is(e.Err, context.Canceled) {
-				fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))
+				_, _ = fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))
 			}
 		}
 	}

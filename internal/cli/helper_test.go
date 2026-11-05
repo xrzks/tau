@@ -43,7 +43,7 @@ func sseServer(t *testing.T, answer string, onRequest func(*http.Request)) *http
 			onRequest(r)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", answer)
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", answer)
 	}))
 	t.Cleanup(srv.Close)
 

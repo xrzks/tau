@@ -189,7 +189,7 @@ func clipResult(r core.ResultPart) core.ResultPart {
 	if head != "" && !strings.HasSuffix(head, "\n") {
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "[tau: transcript keeps %d of %d bytes]\n", recordedResultBudget, len(r.Content))
+	_, _ = fmt.Fprintf(&b, "[tau: transcript keeps %d of %d bytes]\n", recordedResultBudget, len(r.Content))
 	b.WriteString(tail)
 	r.Content = b.String()
 

@@ -27,7 +27,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 
 func writeSSE(t *testing.T, w http.ResponseWriter, payload string) {
 	t.Helper()
-	fmt.Fprintf(w, "data: %s\n\n", payload)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -93,7 +93,7 @@ func collect(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.
 // collectResult preserves both emitted chunks and the terminal error.
 func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, *core.Usage, error) {
 	t.Helper()
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var (
 		text  strings.Builder
@@ -118,7 +118,7 @@ func collectResult(t *testing.T, stream core.Stream) (string, []*core.CallPart, 
 // collectNotices also returns the harness-facing notices a stream emits.
 func collectNotices(t *testing.T, stream core.Stream) (string, []*core.CallPart, []string, error) {
 	t.Helper()
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var (
 		text    strings.Builder
@@ -160,12 +160,12 @@ func TestSSESplitUTF8AndCRLF(t *testing.T) {
 
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, ": keep-alive\r\n\r\n")
-		io.WriteString(w, frame[:split])
+		_, _ = io.WriteString(w, ": keep-alive\r\n\r\n")
+		_, _ = io.WriteString(w, frame[:split])
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		io.WriteString(w, frame[split:])
+		_, _ = io.WriteString(w, frame[split:])
 		writeSSE(t, w, finishFrame(t, "stop"))
 		writeSSE(t, w, "[DONE]")
 	})
@@ -451,7 +451,7 @@ func TestSSEInvalidArgumentsRejectAllCalls(t *testing.T) {
 func TestContextLength400(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		io.WriteString(w, `{"error":{"message":"maximum context length is 8192 tokens"}}`)
+		_, _ = io.WriteString(w, `{"error":{"message":"maximum context length is 8192 tokens"}}`)
 	})
 
 	stream, err := c.Stream(context.Background(), core.Request{Model: "test"})
@@ -661,7 +661,7 @@ func TestStreamIdleTimeoutFails(t *testing.T) {
 
 	c := New(Config{APIKey: "test", BaseURL: srv.URL, IdleTimeout: 100 * time.Millisecond})
 	stream := start(t, c)
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	chunk, err := stream.Recv()
 	if err != nil {

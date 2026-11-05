@@ -375,9 +375,9 @@ func missingImagesNote(images []core.ImagePart) string {
 	var b strings.Builder
 	b.WriteString("image unavailable after resume: the transcript stores only the metadata, so the pixels cannot be restored")
 	for _, p := range images {
-		fmt.Fprintf(&b, "\n- %s %dx%d -> %dx%d, %d bytes, sha256 %s", p.MIME, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
+		_, _ = fmt.Fprintf(&b, "\n- %s %dx%d -> %dx%d, %d bytes, sha256 %s", p.MIME, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
 		if p.Source != "" {
-			fmt.Fprintf(&b, ", source %s", p.Source)
+			_, _ = fmt.Fprintf(&b, ", source %s", p.Source)
 		}
 	}
 

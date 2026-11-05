@@ -190,10 +190,10 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	}
 
 	if notice != "" {
-		fmt.Fprintf(stderr, "tau: %s\n", notice)
+		_, _ = fmt.Fprintf(stderr, "tau: %s\n", notice)
 	}
 	for _, n := range notices {
-		fmt.Fprintf(stderr, "tau: %s\n", n)
+		_, _ = fmt.Fprintf(stderr, "tau: %s\n", n)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -204,7 +204,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	err := makeAgent(sink, nil).Run(ctx, cfg.prompt)
 	outputErr := finish()
 	if outputErr != nil {
-		fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
+		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -217,7 +217,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 }
 
 func fail(stderr io.Writer, code int, msg string) int {
-	fmt.Fprintf(stderr, "tau: %s\n", msg)
+	_, _ = fmt.Fprintf(stderr, "tau: %s\n", msg)
 
 	return code
 }

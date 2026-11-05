@@ -76,7 +76,7 @@ func (o Options) describesLaunch() bool {
 func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	opts, err := parse(args)
 	if err != nil {
-		fmt.Fprintf(stderr, "tau: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 
 		return 2
 	}
@@ -90,7 +90,7 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	// it silently would make a --dry-run print nothing, which looks like a dry
 	// run that allowed everything.
 	if (inside || opts.Disable) && opts.describesLaunch() {
-		fmt.Fprintln(stderr, "tau: --tmp and --dry-run need a launch, and this invocation launches nothing")
+		_, _ = fmt.Fprintln(stderr, "tau: --tmp and --dry-run need a launch, and this invocation launches nothing")
 
 		return 2
 	}
@@ -118,21 +118,21 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	}
 	binary, err := linuxBinary()
 	if err != nil {
-		fmt.Fprintf(stderr, "tau: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 		return 2
 	}
 	p, err := newLaunch(opts, binary)
 	if err != nil {
-		fmt.Fprintf(stderr, "tau: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 		return 2
 	}
 	p.reportWarnings(stderr)
 	if opts.DryRun {
-		fmt.Fprintln(stdout, p.command())
+		_, _ = fmt.Fprintln(stdout, p.command())
 		return 0
 	}
 	if err := p.prepare(); err != nil {
-		fmt.Fprintf(stderr, "tau: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 		return 2
 	}
 

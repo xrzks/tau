@@ -355,7 +355,7 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 	if err != nil {
 		return "", nil, nil, err
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var text strings.Builder
 	var calls []core.CallPart

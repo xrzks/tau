@@ -196,11 +196,16 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		return core.ToolOutput{}, fmt.Errorf("bash: %w", err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(done)
+	}()
 
 	select {
-	case err := <-done:
+	case <-done:
+		err := waitErr
 		if errors.Is(err, exec.ErrWaitDelay) {
 			// The shell exited cleanly, but a background child still held the
 			// output pipes, so WaitDelay closed them.
@@ -219,6 +224,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 	case <-ctx.Done():
 		// Kill the whole process group so background children die too.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// The killed process's status is moot; wait only to reap it.
 		<-done
 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

@@ -180,9 +180,9 @@ func readImage(ctx context.Context, path string, data []byte) (core.ToolOutput, 
 // describeImage is the one-line notice and result text for one image.
 func describeImage(p core.ImagePart) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s image: %dx%d", strings.ToUpper(nameOf(strings.TrimPrefix(p.MIME, "image/"))), p.SourceWidth, p.SourceHeight)
+	_, _ = fmt.Fprintf(&b, "%s image: %dx%d", strings.ToUpper(nameOf(strings.TrimPrefix(p.MIME, "image/"))), p.SourceWidth, p.SourceHeight)
 	if p.Width != p.SourceWidth || p.Height != p.SourceHeight {
-		fmt.Fprintf(&b, " -> %dx%d", p.Width, p.Height)
+		_, _ = fmt.Fprintf(&b, " -> %dx%d", p.Width, p.Height)
 	}
 	var notes []string
 	if p.Rotated {
@@ -194,7 +194,7 @@ func describeImage(p core.ImagePart) string {
 	if len(notes) > 0 {
 		b.WriteString("; " + strings.Join(notes, ", "))
 	}
-	fmt.Fprintf(&b, "; source: %s", p.Source)
+	_, _ = fmt.Fprintf(&b, "; source: %s", p.Source)
 
 	return b.String()
 }
@@ -251,7 +251,7 @@ func applyOrientation(src image.Image, orientation int) image.Image {
 func shrinkImage(src image.Image) (image.Image, int, int) {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	nw, nh := w, h
+	var nw, nh int
 	if w >= h {
 		nw = maxImageEdge
 		nh = scaledEdge(h, maxImageEdge, w)
