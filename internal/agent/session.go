@@ -3,24 +3,33 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // SessionVersion is the layout version of a transcript.
-const SessionVersion = 1
+const SessionVersion = 2
 
-// Info is the context stamped on every record.
+// recordedResultBudget caps the tool output a transcript keeps. The live
+// context holds the whole result; the file holds its head and tail with a marker
+// saying so, so a resumed session still reads what a call produced without the
+// file growing to the size of everything the tools ever printed.
+const recordedResultBudget = 1024
+
+// Info is the context stamped on the header record.
 type Info struct {
 	Session string // transcript file stem, also the sid field
 	Model   string
 	Cwd     string
 }
 
-// Session is the transcript on disk: every message the loop adds is written as one
-// JSON object per line, preceded by the run's context.
+// Session is the transcript on disk: a header line carrying the run's context,
+// then one JSON object per message the loop adds.
 type Session struct {
 	w    io.Writer
 	enc  *json.Encoder
@@ -43,7 +52,9 @@ func NewSession(w io.Writer, info Info) *Session {
 // as strings and parse anywhere.
 const timestampLayout = "2006-01-02T15:04:05.000Z07:00"
 
-// envelope opens every record, meta and message alike.
+// envelope opens the header, the one record that names the session. Every other
+// record is a bare message or event, because the context does not change between
+// them.
 type envelope struct {
 	V     int    `json:"v"`
 	Seq   int    `json:"seq"`
@@ -53,14 +64,24 @@ type envelope struct {
 	Cwd   string `json:"cwd,omitempty"`
 }
 
-// next stamps one record.
-func (s *Session) next() envelope {
+// stamp numbers the next record.
+func (s *Session) stamp() int {
 	s.seq++
 
+	return s.seq
+}
+
+// timestamp is the record clock, RFC 3339 UTC with milliseconds.
+func (s *Session) timestamp() string {
+	return s.now().UTC().Format(timestampLayout)
+}
+
+// header stamps the record that opens a transcript.
+func (s *Session) header() envelope {
 	return envelope{
 		V:     SessionVersion,
-		Seq:   s.seq,
-		Ts:    s.now().UTC().Format(timestampLayout),
+		Seq:   s.stamp(),
+		Ts:    s.timestamp(),
 		Sid:   s.info.Session,
 		Model: s.info.Model,
 		Cwd:   s.info.Cwd,
@@ -85,7 +106,7 @@ func (s *Session) RecordMeta(m Meta) error {
 		envelope
 		Type string `json:"type"`
 		Meta
-	}{envelope: s.next(), Type: "meta", Meta: m})
+	}{envelope: s.header(), Type: "meta", Meta: m})
 	if err != nil {
 		return err
 	}
@@ -94,16 +115,85 @@ func (s *Session) RecordMeta(m Meta) error {
 	return nil
 }
 
+// event opens a record that is not a message: a configuration change, a
+// compaction or a /new boundary. They are rare, so they keep the timestamp.
+type event struct {
+	Seq  int    `json:"seq"`
+	Ts   string `json:"ts"`
+	Type string `json:"type"`
+}
+
+func (s *Session) event(kind string) event {
+	return event{Seq: s.stamp(), Ts: s.timestamp(), Type: kind}
+}
+
+// messageRecord is one message as the file keeps it: the role and only the
+// fields that role carries.
+type messageRecord struct {
+	Seq  int       `json:"seq"`
+	Role core.Role `json:"role"`
+	// Ts marks the step boundaries, which is where the wall clock measures
+	// something; a prompt or a result is timed by the step it sits in.
+	Ts    string          `json:"ts,omitempty"`
+	Text  string          `json:"text,omitempty"`
+	Calls []core.CallPart `json:"calls,omitempty"`
+	Usage *core.Usage     `json:"usage,omitempty"`
+	// A tool message carries one result, so it is flattened onto the record and
+	// its call id is written once. A message that carries several keeps the
+	// array: splitting them across lines would change the message count a
+	// compaction counts.
+	Call        string            `json:"call,omitempty"`
+	Out         string            `json:"out,omitempty"`
+	IsError     bool              `json:"err,omitempty"`
+	Interrupted bool              `json:"intr,omitempty"`
+	Images      []core.ImagePart  `json:"images,omitempty"`
+	Results     []core.ResultPart `json:"results,omitempty"`
+}
+
 // Record writes one message.
 func (s *Session) Record(m core.Message) error {
 	if err := s.flushMeta(); err != nil {
 		return err
 	}
 
-	return s.enc.Encode(struct {
-		envelope
-		core.Message
-	}{envelope: s.next(), Message: m})
+	rec := messageRecord{Seq: s.stamp(), Role: m.Role, Text: m.Text, Calls: m.Calls, Usage: m.Usage, Images: m.Images}
+	if m.Role == core.RoleAssistant {
+		rec.Ts = s.timestamp()
+	}
+	switch len(m.Results) {
+	case 0:
+	case 1:
+		r := clipResult(m.Results[0])
+		rec.Call, rec.Out, rec.IsError, rec.Interrupted, rec.Images = r.CallID, r.Content, r.IsError, r.Interrupted, r.Images
+	default:
+		rec.Results = make([]core.ResultPart, len(m.Results))
+		for i, r := range m.Results {
+			rec.Results[i] = clipResult(r)
+		}
+	}
+
+	return s.enc.Encode(rec)
+}
+
+// clipResult caps the text the file keeps for one result. The message the model
+// sees is untouched: the clip belongs to the transcript, not to the call, and
+// the marker says so where a resumed session reads it.
+func clipResult(r core.ResultPart) core.ResultPart {
+	if len(r.Content) <= recordedResultBudget {
+		return r
+	}
+
+	head, tail := text.HeadTail(r.Content, recordedResultBudget/2, recordedResultBudget-recordedResultBudget/2)
+	var b strings.Builder
+	b.WriteString(head)
+	if head != "" && !strings.HasSuffix(head, "\n") {
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "[tau: transcript keeps %d of %d bytes]\n", recordedResultBudget, len(r.Content))
+	b.WriteString(tail)
+	r.Content = b.String()
+
+	return r
 }
 
 // SessionCompaction is the compaction marker's payload. Summary is the actual
@@ -125,10 +215,9 @@ func (s *Session) RecordCompaction(c SessionCompaction) error {
 	}
 
 	return s.enc.Encode(struct {
-		envelope
-		Type string `json:"type"`
+		event
 		SessionCompaction
-	}{envelope: s.next(), Type: "compact", SessionCompaction: c})
+	}{event: s.event("compact"), SessionCompaction: c})
 }
 
 // SessionConfig is a configuration change's payload. Only the fields that
@@ -146,10 +235,9 @@ type SessionConfig struct {
 // when no message has reached the file yet.
 func (s *Session) RecordConfig(c SessionConfig) error {
 	rec := struct {
-		envelope
-		Type string `json:"type"`
+		event
 		SessionConfig
-	}{envelope: s.next(), Type: "config", SessionConfig: c}
+	}{event: s.event("config"), SessionConfig: c}
 	if !s.started {
 		var buf bytes.Buffer
 		if err := json.NewEncoder(&buf).Encode(rec); err != nil {
@@ -169,10 +257,7 @@ func (s *Session) RecordNew() error {
 		return err
 	}
 
-	return s.enc.Encode(struct {
-		envelope
-		Type string `json:"type"`
-	}{envelope: s.next(), Type: "new"})
+	return s.enc.Encode(s.event("new"))
 }
 
 // Resume continues an existing transcript at seq instead of starting a new one.

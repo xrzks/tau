@@ -98,24 +98,31 @@ func firstPromptLine(s string) string {
 	return ""
 }
 
-// sessionLine is the flattened shape of one JSONL record: the envelope, a
-// message's fields, or one typed record's payload.
+// sessionLine is the flattened shape of one JSONL record: the header, a
+// message's fields, or one typed record's payload. Version 1 repeated the
+// session context on every line, so those fields stay readable here.
 type sessionLine struct {
 	V   int    `json:"v"`
 	Seq int    `json:"seq"`
 	Ts  string `json:"ts"`
 	Sid string `json:"sid"`
-	// Model and Cwd repeat on every record so a single line is self-describing.
+	// Model and Cwd are read from the header in version 2.
 	Model string `json:"model"`
 	Cwd   string `json:"cwd"`
 	Type  string `json:"type"`
 
-	Role    core.Role         `json:"role"`
-	Text    string            `json:"text"`
-	Calls   []core.CallPart   `json:"calls"`
+	Role   core.Role        `json:"role"`
+	Text   string           `json:"text"`
+	Calls  []core.CallPart  `json:"calls"`
+	Usage  *core.Usage      `json:"usage"`
+	Images []core.ImagePart `json:"images"`
+	// Call, Out, Err and Intr are the one result a version 2 tool record
+	// carries on the line itself.
+	Call    string            `json:"call"`
+	Out     string            `json:"out"`
+	Err     bool              `json:"err"`
+	Intr    bool              `json:"intr"`
 	Results []core.ResultPart `json:"results"`
-	Images  []core.ImagePart  `json:"images"`
-	Usage   *core.Usage       `json:"usage"`
 
 	Effort        string   `json:"effort"`
 	BaseURL       string   `json:"base_url"`
@@ -232,12 +239,23 @@ func (r *Replay) apply(rec sessionLine) error {
 		if rec.Role == "" {
 			return fmt.Errorf("record at seq %d has neither a type nor a role", rec.Seq)
 		}
+		results, images := rec.Results, rec.Images
+		if results == nil && rec.Call != "" {
+			results = []core.ResultPart{{
+				CallID:      rec.Call,
+				Content:     rec.Out,
+				IsError:     rec.Err,
+				Interrupted: rec.Intr,
+				Images:      rec.Images,
+			}}
+			images = nil
+		}
 		msg, unavailable := restoreImages(core.Message{
 			Role:    rec.Role,
 			Text:    rec.Text,
 			Calls:   rec.Calls,
-			Results: rec.Results,
-			Images:  rec.Images,
+			Results: results,
+			Images:  images,
 			Usage:   rec.Usage,
 		})
 		r.ImagesUnavailable += unavailable

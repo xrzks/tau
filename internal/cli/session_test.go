@@ -168,7 +168,12 @@ func TestMainContinuesTheNewestSessionInTheDirectory(t *testing.T) {
 	if last["role"] != "assistant" || last["text"] != "resumed" {
 		t.Fatalf("last record = %v, want the new answer", last)
 	}
-	if got, want := last["sid"], "20261028T120000.000-1"; got != want {
+	// The session names itself once, on the header the first run wrote.
+	var header map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	if got, want := header["sid"], "20261028T120000.000-1"; got != want {
 		t.Fatalf("sid = %v, want %v", got, want)
 	}
 }

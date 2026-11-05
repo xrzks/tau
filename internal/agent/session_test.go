@@ -55,14 +55,13 @@ func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 		got = append(got, m)
 	}
 
-	// Every line carries the run's context, so one line can be read on its own.
+	// The header carries the run's context; a message line carries only itself.
 	for i, m := range got {
-		if m["v"] != float64(SessionVersion) || m["seq"] != float64(i+1) {
-			t.Fatalf("record %d envelope = %v, want v %d seq %d", i, m, SessionVersion, i+1)
+		if m["seq"] != float64(i+1) {
+			t.Fatalf("record %d seq = %v, want %d", i, m["seq"], i+1)
 		}
-		if m["ts"] != "2026-10-28T12:00:00.000Z" || m["sid"] != "20261028T120000.000-1" ||
-			m["model"] != "deepseek-flash" || m["cwd"] != "/work" {
-			t.Fatalf("record %d context = %v", i, m)
+		if _, present := m["sid"]; present {
+			t.Fatalf("record %d repeats the session context: %v", i, m)
 		}
 	}
 
@@ -78,12 +77,9 @@ func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
 	if call["id"] != "c1" || call["name"] != "echo" || !ok || args["x"] != "hi" {
 		t.Fatalf("call record = %v", call)
 	}
-	results, ok := got[2]["results"].([]any)
-	if !ok || len(results) != 1 {
-		t.Fatalf("tool record results = %v", got[2]["results"])
-	}
-	if result := results[0].(map[string]any); result["call_id"] != "c1" || result["content"] != "hi" {
-		t.Fatalf("result record = %v", result)
+	// One result rides on its own line, joined by its call id.
+	if got[2]["call"] != "c1" || got[2]["out"] != "hi" {
+		t.Fatalf("tool record = %v", got[2])
 	}
 	// Empty fields are omitted rather than written as zero values.
 	for _, key := range []string{"calls", "results"} {
@@ -311,7 +307,7 @@ func TestConfigChangesAreRecorded(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &readOnly); err != nil {
 		t.Fatalf("read-only line: %v", err)
 	}
-	if effort["type"] != "config" || effort["effort"] != "max" || effort["model"] != "deepseek-flash" {
+	if effort["type"] != "config" || effort["effort"] != "max" {
 		t.Fatalf("effort record = %v", effort)
 	}
 	if readOnly["type"] != "config" || readOnly["read_only"] != true {
@@ -385,3 +381,32 @@ func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// The file keeps a bounded account of a tool result. The message the model sees
+// is not what the transcript stores, and recording does not edit it.
+func TestRecordClipsToolOutput(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+
+	long := strings.Repeat("a line of output\n", 400)
+	msg := core.Message{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: long}}}
+	if err := s.Record(msg); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if msg.Results[0].Content != long {
+		t.Fatal("Record rewrote the message it was given")
+	}
+
+	var rec struct {
+		Out string `json:"out"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if len(rec.Out) > recordedResultBudget+128 {
+		t.Fatalf("recorded %d bytes, want about the %d-byte budget", len(rec.Out), recordedResultBudget)
+	}
+	if !strings.Contains(rec.Out, "transcript keeps") {
+		t.Fatalf("recorded out = %q, want the marker that says the file is abridged", rec.Out)
+	}
+}

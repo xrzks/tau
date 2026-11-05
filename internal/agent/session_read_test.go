@@ -220,3 +220,67 @@ func TestReadSummaryMarksAPreEnvelopeTranscript(t *testing.T) {
 		t.Fatalf("summary = %+v, want an older transcript marked unresumable", s)
 	}
 }
+
+// A tool record keeps its one result on the line. Replay has to put it back
+// into the shape the provider expects.
+func TestLoadSessionReadsAFlattenedResult(t *testing.T) {
+	input := `{"seq":1,"role":"tool","call":"c1","out":"boom","err":true,"intr":true}`
+
+	replay, err := LoadSession(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	result := replay.Messages[0].Results[0]
+	if result.CallID != "c1" || result.Content != "boom" || !result.IsError || !result.Interrupted {
+		t.Fatalf("result = %+v, want the interrupted error the line records", result)
+	}
+}
+
+// The session names itself once, on the header, and the list reads it there.
+func TestReadSummaryReadsTheHeader(t *testing.T) {
+	input := strings.Join([]string{
+		`{"v":2,"seq":1,"ts":"2026-10-28T12:00:00.000Z","sid":"s","model":"m","cwd":"/w","type":"meta","read_only":false}`,
+		`{"seq":2,"role":"user","text":"fix the tests"}`,
+	}, "\n")
+
+	s, err := ReadSummary(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("ReadSummary: %v", err)
+	}
+	if s.Sid != "s" || s.Cwd != "/w" || s.First != "fix the tests" || !s.Resumable {
+		t.Fatalf("summary = %+v, want the header's context and the first prompt", s)
+	}
+}
+
+// What the writer records is what the reader replays.
+func TestSessionRecordRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+	msgs := []core.Message{
+		{Role: core.RoleUser, Text: "go"},
+		{Role: core.RoleAssistant, Text: "reading", Calls: []core.CallPart{{ID: "c1", Name: "read", Args: json.RawMessage(`{}`)}}},
+		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: strings.Repeat("x", 4096)}}},
+	}
+	for _, m := range msgs {
+		if err := s.Record(m); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+
+	replay, err := LoadSession(&buf)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(replay.Messages) != len(msgs) {
+		t.Fatalf("messages = %d, want %d", len(replay.Messages), len(msgs))
+	}
+	for i, want := range msgs {
+		got := replay.Messages[i]
+		if got.Role != want.Role || got.Text != want.Text || len(got.Calls) != len(want.Calls) || len(got.Results) != len(want.Results) {
+			t.Fatalf("message %d = %+v, want %+v", i, got, want)
+		}
+	}
+	if got := replay.Messages[2].Results[0]; got.CallID != "c1" || !strings.Contains(got.Content, "transcript keeps") {
+		t.Fatalf("result = %+v, want the clipped output under its call id", got)
+	}
+}
