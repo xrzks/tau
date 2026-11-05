@@ -16,7 +16,7 @@ func (m *model) queueText(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	m.runPhase = runStreaming
+	m.run.phase = runStreaming
 	if !m.transcript.queue(text) {
 		return nil
 	}

@@ -143,12 +143,12 @@ func TestCompactRewritesTheTranscript(t *testing.T) {
 
 	var compacted int
 	for _, e := range *events {
-		if e.Kind == EventCompacted {
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
 			compacted++
 		}
 	}
 	if compacted != 1 {
-		t.Fatalf("EventCompacted x%d, want exactly one", compacted)
+		t.Fatalf("compaction notices x%d, want exactly one", compacted)
 	}
 	last := (*events)[len(*events)-1]
 	if last.Kind != EventDone || last.Err != nil {
@@ -416,12 +416,12 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 
 	var compacted int
 	for _, e := range *events {
-		if e.Kind == EventCompacted {
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
 			compacted++
 		}
 	}
 	if compacted != 1 {
-		t.Fatalf("EventCompacted x%d, want exactly one", compacted)
+		t.Fatalf("compaction notices x%d, want exactly one", compacted)
 	}
 }
 
@@ -498,12 +498,12 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 
 	var compacted int
 	for _, e := range *events {
-		if e.Kind == EventCompacted {
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
 			compacted++
 		}
 	}
 	if compacted != 1 {
-		t.Fatalf("EventCompacted x%d, want one", compacted)
+		t.Fatalf("compaction notices x%d, want one", compacted)
 	}
 }
 
@@ -522,8 +522,8 @@ func TestRunLeavesASmallContextAlone(t *testing.T) {
 		t.Fatalf("requests = %d, want one untouched request", len(p.reqs))
 	}
 	for _, e := range *events {
-		if e.Kind == EventCompacted {
-			t.Fatal("EventCompacted below the threshold")
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
+			t.Fatal("compaction notice below the threshold")
 		}
 	}
 }

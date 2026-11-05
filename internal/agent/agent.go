@@ -42,8 +42,6 @@ type Config struct {
 	// ContextBudget is the model's context window in tokens.
 	ContextBudget int
 	Events        Events
-	// Session, when set, receives every message appended to the transcript.
-	Session *Session
 }
 
 // Defaults for the run's limits.
@@ -74,8 +72,6 @@ type Agent struct {
 	// readOnly and modeSeen hold the posture the transcript was last told about.
 	readOnly bool
 	modeSeen bool
-	// sessionWarned reports that the transcript write failure was announced.
-	sessionWarned bool
 	// promptTokens is the size of the last prompt the provider reported.
 	promptTokens int
 }
@@ -109,22 +105,19 @@ func New(cfg Config) *Agent {
 
 // Reset drops the conversation, so the next Run starts a new context, and
 // re-reads the project guidance, announcing it again because the transcript it
-// was announced into is gone. A session records the boundary when there was a
+// was announced into is gone. It emits a new boundary when there was a
 // conversation to end.
 func (a *Agent) Reset() {
 	hadMessages := len(a.messages) > 0
 	a.messages = nil
 	a.modeSeen = false
 	a.promptTokens = 0
+	if hadMessages {
+		a.emit(Event{Kind: EventNew})
+	}
 	a.cfg.Instructions.reset()
 	for _, notice := range a.cfg.Instructions.Notices() {
-		a.emit(Event{Kind: EventNotice, Text: notice})
-	}
-
-	if hadMessages && a.cfg.Session != nil {
-		if err := a.cfg.Session.RecordNew(); err != nil {
-			a.warnSession(err)
-		}
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: notice}})
 	}
 }
 
@@ -154,16 +147,11 @@ func (a *Agent) SetReasoningEffort(effort string) {
 	a.RecordConfig()
 }
 
-// RecordConfig writes the session's current runtime configuration, so a resume
+// RecordConfig emits the session's current runtime configuration, so a resume
 // can restore the posture and effort it ended with.
 func (a *Agent) RecordConfig() {
-	if a.cfg.Session == nil {
-		return
-	}
 	readOnly := a.cfg.Mode.ReadOnly()
-	if err := a.cfg.Session.RecordConfig(SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}); err != nil {
-		a.warnSession(err)
-	}
+	a.emit(Event{Kind: EventConfig, Config: &SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}})
 }
 
 // CallSummary describes one recorded call, so a resumed TUI can redraw it the
@@ -342,7 +330,7 @@ func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string
 		}
 
 		wait := retryWait(a.retryWait, attempt, after)
-		a.emit(Event{Kind: EventRetry, Text: retryText(err, wait, attempt, a.maxRetries)})
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: retryText(err, wait, attempt, a.maxRetries)}})
 		if err := sleepWait(ctx, wait); err != nil {
 			return text, calls, usage, err
 		}
@@ -372,7 +360,7 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 		if chunk.Text != "" {
 			text.WriteString(chunk.Text)
 			if report {
-				a.emit(Event{Kind: EventTextDelta, Text: chunk.Text})
+				a.emit(Event{Kind: EventText, Text: chunk.Text})
 			}
 		}
 		if chunk.Call != nil {
@@ -385,7 +373,7 @@ func (a *Agent) readOnce(ctx context.Context, req core.Request, report bool) (st
 			}
 		}
 		if chunk.Notice != "" && report {
-			a.emit(Event{Kind: EventNotice, Text: chunk.Notice})
+			a.emit(Event{Kind: EventNotice, Notice: Notice{Text: chunk.Notice}})
 		}
 	}
 }
@@ -407,7 +395,7 @@ func (a *Agent) runCalls(ctx context.Context, calls []core.CallPart) error {
 		out, isErr := a.execCall(ctx, call, meta)
 		out, isErr = a.admit(ctx, out, isErr)
 		interrupted := ctx.Err() != nil
-		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: out.Text, IsError: isErr})
+		a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
 		a.appendResult(call, out, isErr, interrupted)
 		load.add(a.cfg.Instructions.Access(callPath(call.Args)))
 
@@ -438,7 +426,7 @@ func (a *Agent) noteInstructions(load InstructionLoad) {
 		return
 	}
 	for _, f := range load.Files {
-		a.emit(Event{Kind: EventNotice, Text: "project instructions: " + f.Name})
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: "project instructions: " + f.Name}})
 	}
 	a.append(core.Message{Role: core.RoleSystem, Text: load.note()})
 }
@@ -521,7 +509,7 @@ func (a *Agent) activeImages() (int, int) {
 // startCall announces a call and returns what the tool says about running it.
 func (a *Agent) startCall(call core.CallPart) tool.Meta {
 	meta := a.cfg.Tools.Meta(call.Name, call.Args)
-	a.emit(Event{Kind: EventCallStart, Call: &call, Summary: meta.Summary})
+	a.emit(Event{Kind: EventCall, Call: Call{Part: call, Summary: meta.Summary, Started: true}})
 
 	return meta
 }
@@ -587,7 +575,7 @@ func withNote(content, note string) string {
 func (a *Agent) closeCalls(calls []core.CallPart, reason string, interrupted bool) {
 	for _, call := range calls {
 		a.startCall(call)
-		a.emit(Event{Kind: EventCallEnd, Call: &call, Text: reason, IsError: true})
+		a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: reason, IsError: true}})
 		a.appendResult(call, core.ToolOutput{Text: reason}, true, interrupted)
 	}
 }
@@ -608,27 +596,11 @@ func (a *Agent) appendResult(call core.CallPart, out core.ToolOutput, isErr, int
 	a.append(core.Message{Role: core.RoleTool, Results: []core.ResultPart{result}})
 }
 
-// append adds one message to the transcript and records it in the session log.
+// append adds one message to the transcript and emits it, so a transcript sink
+// records the same messages the model sees.
 func (a *Agent) append(msg core.Message) {
 	a.messages = append(a.messages, msg)
-
-	if a.cfg.Session == nil {
-		return
-	}
-	if err := a.cfg.Session.Record(msg); err != nil {
-		a.warnSession(err)
-	}
-}
-
-// warnSession announces a transcript write failure once per agent. The run
-// carries on without a transcript, so this notice is the only sign the user
-// gets that nothing from here on is being saved.
-func (a *Agent) warnSession(err error) {
-	if a.sessionWarned {
-		return
-	}
-	a.sessionWarned = true
-	a.emit(Event{Kind: EventNotice, Text: "transcript not saved: " + err.Error()})
+	a.emit(Event{Kind: EventMessage, Message: &msg})
 }
 
 func (a *Agent) emit(e Event) {

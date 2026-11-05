@@ -13,28 +13,28 @@ import (
 
 func TestRunPhaseLifecycle(t *testing.T) {
 	m := newModel(context.Background(), "test")
-	if m.runPhase != runIdle || m.busy() {
+	if m.run.phase != runIdle || m.busy() {
 		t.Fatal("new model is not idle")
 	}
-	if cmd := m.startRun("question"); cmd == nil || m.runPhase != runThinking || !m.busy() {
+	if cmd := m.startRun("question"); cmd == nil || m.run.phase != runThinking || !m.busy() {
 		t.Fatal("starting a run did not enter the thinking phase")
 	}
-	t.Cleanup(m.cancelRun)
+	t.Cleanup(m.run.cancel)
 
 	for _, step := range []struct {
 		name  string
 		event agent.Event
 		phase runPhase
 	}{
-		{"tool start", agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "read"}}, runTool},
-		{"tool end", agent.Event{Kind: agent.EventCallEnd}, runThinking},
-		{"next tool", agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "bash"}}, runTool},
-		{"text", agent.Event{Kind: agent.EventTextDelta, Text: "answer"}, runStreaming},
+		{"tool start", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read"}, Started: true}}, runTool},
+		{"tool end", agent.Event{Kind: agent.EventCall}, runThinking},
+		{"next tool", agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "bash"}, Started: true}}, runTool},
+		{"text", agent.Event{Kind: agent.EventText, Text: "answer"}, runStreaming},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			m.Update(eventMsg{event: step.event})
-			if m.runPhase != step.phase || !m.busy() {
-				t.Fatalf("phase = %v, busy = %v, want phase %v and busy", m.runPhase, m.busy(), step.phase)
+			if m.run.phase != step.phase || !m.busy() {
+				t.Fatalf("phase = %v, busy = %v, want phase %v and busy", m.run.phase, m.busy(), step.phase)
 			}
 			m.Update(tea.PasteMsg{Content: "ignored"})
 			if m.composer.input.Value() != "" {
@@ -47,7 +47,7 @@ func TestRunPhaseLifecycle(t *testing.T) {
 	}
 
 	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone}})
-	if m.runPhase != runIdle || m.busy() || m.cancelRun != nil {
+	if m.run.phase != runIdle || m.busy() || m.run.cancel != nil {
 		t.Fatal("completion did not return to idle and release cancellation")
 	}
 	if _, cmd := m.Update(spinnerTickMsg{}); cmd != nil {
@@ -63,16 +63,16 @@ func TestInterruptKeepsRunPhaseUntilCompletion(t *testing.T) {
 	for _, phase := range []runPhase{runThinking, runStreaming, runTool} {
 		m := newModel(context.Background(), "test")
 		ctx, cancel := context.WithCancel(context.Background())
-		m.runPhase = phase
-		m.cancelRun = cancel
+		m.run.phase = phase
+		m.run.cancel = cancel
 		t.Cleanup(cancel)
 
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-		if ctx.Err() != context.Canceled || m.runPhase != phase || !m.busy() {
-			t.Fatalf("interrupt: canceled=%v phase=%v busy=%v", ctx.Err(), m.runPhase, m.busy())
+		if ctx.Err() != context.Canceled || m.run.phase != phase || !m.busy() {
+			t.Fatalf("interrupt: canceled=%v phase=%v busy=%v", ctx.Err(), m.run.phase, m.busy())
 		}
 		m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: context.Canceled}})
-		if m.runPhase != runIdle || m.busy() || m.cancelRun != nil {
+		if m.run.phase != runIdle || m.busy() || m.run.cancel != nil {
 			t.Fatal("canceled run did not finish idle")
 		}
 	}
@@ -90,7 +90,7 @@ func TestIndicatorNamesPhase(t *testing.T) {
 		{runStreaming, "Working"},
 		{runTool, "Working · read"},
 	} {
-		m.runPhase = tc.phase
+		m.run.phase = tc.phase
 		got := ansi.Strip(m.indicatorLine())
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("phase %v indicator = %q, want %q", tc.phase, got, tc.want)

@@ -110,7 +110,7 @@ func TestLayoutFillsEveryRow(t *testing.T) {
 	m.composer.input.SetValue("hello\nworld")
 
 	for _, phase := range []runPhase{runIdle, runThinking, runStreaming, runTool} {
-		m.runPhase = phase
+		m.run.phase = phase
 		rows, _ := m.layout()
 		for i, row := range rows {
 			if got := ansi.StringWidth(row); got != m.width {

@@ -486,13 +486,13 @@ func TestCompactStartsTheWaitingPrompt(t *testing.T) {
 			m := newTestModel(t)
 			m.agent = agent.New(agent.Config{})
 
-			m.afterCompact = "next task"
+			m.run.after = "next task"
 			m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: done}})
 
 			if !m.busy() {
 				t.Fatal("idle, want the waiting prompt to run")
 			}
-			if m.afterCompact != "" {
+			if m.run.after != "" {
 				t.Fatal("the waiting prompt was not cleared")
 			}
 			last := m.transcript.blocks[len(m.transcript.blocks)-1]
@@ -509,7 +509,7 @@ func TestFailedCompactDropsTheWaitingPrompt(t *testing.T) {
 	m := newTestModel(t)
 	m.agent = agent.New(agent.Config{})
 
-	m.afterCompact = "next task"
+	m.run.after = "next task"
 	m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: errors.New("summarize: boom")}})
 
 	if m.busy() {
@@ -528,7 +528,7 @@ func TestCompactionLeavesANotice(t *testing.T) {
 	m := newTestModel(t)
 	m.transcript.add(block{kind: blockAssistantText, text: "hi"})
 
-	m.handleEvent(agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 42, Kept: 8, Before: 91_000}})
+	m.handleEvent(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeCompacted, Compaction: agent.Compaction{Removed: 42, Kept: 8, Before: 91_000}}})
 
 	if len(m.transcript.blocks) != 2 {
 		t.Fatalf("blocks = %+v, want a notice after the transcript", m.transcript.blocks)

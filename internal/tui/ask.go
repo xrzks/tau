@@ -158,7 +158,7 @@ func newAskAnswers(questions []tool.Question, width int) *askAnswers {
 func (m *model) startAsk(msg askMsg) tea.Cmd {
 	m.flushText()
 	m.composer.blur()
-	m.runPhase = runAsking
+	m.run.phase = runAsking
 
 	return m.ask.start(msg, m.askWidth(), m.height).Init()
 }

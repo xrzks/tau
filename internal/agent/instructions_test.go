@@ -248,7 +248,7 @@ func TestRunAddsScopedInstructionsAfterTheResults(t *testing.T) {
 		Instructions: LoadInstructions(dir),
 		Events: func(e Event) {
 			if e.Kind == EventNotice {
-				notices = append(notices, e.Text)
+				notices = append(notices, e.Notice.Text)
 			}
 		},
 	})
@@ -338,7 +338,7 @@ func TestResetReloadsProjectInstructions(t *testing.T) {
 	a := New(Config{Provider: p, Model: "test", System: "system", Instructions: LoadInstructions(dir),
 		Events: func(e Event) {
 			if e.Kind == EventNotice {
-				notices = append(notices, e.Text)
+				notices = append(notices, e.Notice.Text)
 			}
 		}})
 

@@ -13,9 +13,9 @@ import (
 
 func TestToolErrorMarksTheCall(t *testing.T) {
 	var m model
-	bash := &core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: bash, Summary: "exit 1"})
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "boom\nexit code 1\n", IsError: true})
+	bash := core.CallPart{Name: "bash", Args: []byte(`{"command":"exit 1"}`)}
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Summary: "exit 1", Started: true}})
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "boom\nexit code 1\n", IsError: true}})
 
 	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockToolCall {
 		t.Fatalf("blocks = %+v, want one tool call block", m.transcript.blocks)
@@ -37,7 +37,7 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 		t.Fatalf("output = %q, want the whole result kept for ctrl+o", out)
 	}
 
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Text: "ok"}})
 	if len(m.transcript.blocks) != 1 {
 		t.Fatalf("blocks = %+v, want no output for a successful call", m.transcript.blocks)
 	}
@@ -47,9 +47,9 @@ func TestToolErrorMarksTheCall(t *testing.T) {
 // shows it behind ctrl+o rather than in a row of its own.
 func TestBareExitCodeIsBehindCtrlO(t *testing.T) {
 	var m model
-	call := &core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "false"})
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "exit code 1", IsError: true})
+	call := core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)}
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "false", Started: true}})
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: "exit code 1", IsError: true}})
 
 	lines := m.transcript.blocks[0].lines(80, false)
 	if got, want := len(lines), 2; got != want {

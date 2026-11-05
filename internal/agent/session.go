@@ -3,23 +3,15 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/xrzks/tau/internal/core"
-	"github.com/xrzks/tau/internal/text"
+	"github.com/xrzks/tau/internal/tool"
 )
 
 // SessionVersion is the layout version of a transcript.
 const SessionVersion = 2
-
-// recordedResultBudget caps the tool output a transcript keeps. The live
-// context holds the whole result; the file holds its head and tail with a marker
-// saying so, so a resumed session still reads what a call produced without the
-// file growing to the size of everything the tools ever printed.
-const recordedResultBudget = 1024
 
 // Info is the context stamped on the header record.
 type Info struct {
@@ -179,19 +171,8 @@ func (s *Session) Record(m core.Message) error {
 // sees is untouched: the clip belongs to the transcript, not to the call, and
 // the marker says so where a resumed session reads it.
 func clipResult(r core.ResultPart) core.ResultPart {
-	if len(r.Content) <= recordedResultBudget {
-		return r
-	}
-
-	head, tail := text.HeadTail(r.Content, recordedResultBudget/2, recordedResultBudget-recordedResultBudget/2)
-	var b strings.Builder
-	b.WriteString(head)
-	if head != "" && !strings.HasSuffix(head, "\n") {
-		b.WriteString("\n")
-	}
-	_, _ = fmt.Fprintf(&b, "[tau: transcript keeps %d of %d bytes]\n", recordedResultBudget, len(r.Content))
-	b.WriteString(tail)
-	r.Content = b.String()
+	// The transcript form ignores the name; the display forms go unread.
+	r.Content = tool.Summarise("", r.Content, r.IsError).Transcript
 
 	return r
 }
@@ -287,4 +268,52 @@ func (s *Session) flushMeta() error {
 	s.started = true
 
 	return nil
+}
+
+// sessionSink records a run in a transcript. It is the Recorder half of the
+// event stream, so the cli can chain it after the front end's sink: the
+// transcript is another consumer of the events, not a second path out of the
+// loop.
+type sessionSink struct {
+	s *Session
+	// front is the front end's event stream, which receives the one notice a
+	// write failure earns.
+	front  Events
+	warned bool
+}
+
+// NewSessionSink returns the recorder that writes the run into s. front is
+// where a transcript write failure is announced, once.
+func NewSessionSink(s *Session, front Events) Recorder {
+	return &sessionSink{s: s, front: front}
+}
+
+var _ Recorder = (*sessionSink)(nil)
+
+func (s *sessionSink) Message(m core.Message) { s.record(s.s.Record(m)) }
+
+func (s *sessionSink) New() { s.record(s.s.RecordNew()) }
+
+func (s *sessionSink) Config(c SessionConfig) { s.record(s.s.RecordConfig(c)) }
+
+func (s *sessionSink) Compacted(c Compaction) {
+	s.record(s.s.RecordCompaction(SessionCompaction{
+		Removed: c.Removed,
+		Kept:    c.Kept,
+		Summary: c.Summary,
+		Task:    c.Task,
+	}))
+}
+
+// record announces a transcript write failure once. The run carries on without
+// a transcript, so this notice is the only sign that nothing from here on is
+// being saved.
+func (s *sessionSink) record(err error) {
+	if err == nil || s.warned {
+		return
+	}
+	s.warned = true
+	if s.front != nil {
+		s.front(Event{Kind: EventNotice, Notice: Notice{Text: "transcript not saved: " + err.Error()}})
+	}
 }

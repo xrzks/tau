@@ -70,7 +70,7 @@ func TestToolImagesAreAppendedWithoutANotice(t *testing.T) {
 
 	for _, e := range *events {
 		if e.Kind == EventNotice {
-			t.Fatalf("notice %q on an attached image; the call line is the only report", e.Text)
+			t.Fatalf("notice %q on an attached image; the call line is the only report", e.Notice.Text)
 		}
 	}
 }
@@ -131,9 +131,9 @@ func TestImageAdmissionFailsBeforeSuccessEvents(t *testing.T) {
 			}
 			for _, e := range *events {
 				if e.Kind == EventNotice {
-					t.Fatalf("notice %q on a rejected image", e.Text)
+					t.Fatalf("notice %q on a rejected image", e.Notice.Text)
 				}
-				if e.Kind == EventCallEnd && !e.IsError {
+				if e.Kind == EventCall && !e.Call.Started && !e.Call.IsError {
 					t.Fatal("call end reported success after a failed admission")
 				}
 			}
@@ -228,7 +228,7 @@ func TestSessionRecordsImageMetadataOnly(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{imageTool("/tmp/shot.png", 64)}, 5)
-	a.cfg.Session = NewSession(&log, Info{Session: "s"})
+	attachSession(a, NewSession(&log, Info{Session: "s"}))
 
 	if err := a.Run(context.Background(), "explain"); err != nil {
 		t.Fatalf("Run: %v", err)

@@ -97,7 +97,7 @@ func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
 
 	var buf bytes.Buffer
-	a.cfg.Session = newTestSession(&buf)
+	attachSession(a, newTestSession(&buf))
 
 	if err := a.Run(context.Background(), "hello"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -128,7 +128,7 @@ func TestRunRecordsUsageOnTheAssistantMessage(t *testing.T) {
 	a, _ := newTestAgent(t, p, nil, 5)
 
 	var buf bytes.Buffer
-	a.cfg.Session = newTestSession(&buf)
+	attachSession(a, newTestSession(&buf))
 
 	if err := a.Run(context.Background(), "hello"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -263,12 +263,46 @@ func TestSessionRecordsCompaction(t *testing.T) {
 	}
 }
 
+// A transcript is just another consumer of the events: it records the facts
+// that belong in the file and ignores the ones a front end draws.
+func TestSessionSinkRecordsTheTranscript(t *testing.T) {
+	var buf bytes.Buffer
+	s := newTestSession(&buf)
+	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
+		t.Fatalf("RecordMeta: %v", err)
+	}
+	sink := NewSessionSink(s, nil)
+
+	for _, e := range []Event{
+		{Kind: EventText, Text: "streamed"},
+		{Kind: EventMessage, Message: &core.Message{Role: core.RoleUser, Text: "hi"}},
+		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
+		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2, Summary: "what happened", Task: true}}},
+		{Kind: EventNew},
+	} {
+		e.Record(sink)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("records = %d, want meta and four events:\n%s", len(lines), buf.String())
+	}
+	for i, want := range []string{`"type":"meta"`, `"role":"user"`, `"type":"config"`, `"type":"compact"`, `"type":"new"`} {
+		if !strings.Contains(lines[i], want) {
+			t.Fatalf("line %d = %s, want %s", i, lines[i], want)
+		}
+	}
+	if !strings.Contains(lines[3], `"summary":"what happened"`) || !strings.Contains(lines[3], `"task":true`) {
+		t.Fatalf("compact record = %s, want the summary and task", lines[3])
+	}
+}
+
 // /new leaves a boundary in the file, so a later replay does not carry the old
 // context into the new one.
 func TestResetRecordsANewBoundary(t *testing.T) {
 	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
 	var buf bytes.Buffer
-	a.cfg.Session = newTestSession(&buf)
+	attachSession(a, newTestSession(&buf))
 	a.messages = history()
 
 	a.Reset()
@@ -290,8 +324,9 @@ func TestResetRecordsANewBoundary(t *testing.T) {
 func TestConfigChangesAreRecorded(t *testing.T) {
 	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
 	var buf bytes.Buffer
-	a.cfg.Session = newTestSession(&buf)
-	if err := a.cfg.Session.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
+	s := newTestSession(&buf)
+	attachSession(a, s)
+	if err := s.Record(core.Message{Role: core.RoleUser, Text: "hi"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -359,13 +394,13 @@ func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
 		Provider: p,
 		Model:    "test",
 		System:   "system",
-		Session:  NewSession(failingWriter{}, Info{Session: "s"}),
 		Events: func(e Event) {
 			if e.Kind == EventNotice {
-				notices = append(notices, e.Text)
+				notices = append(notices, e.Notice.Text)
 			}
 		},
 	})
+	attachSession(a, NewSession(failingWriter{}, Info{Session: "s"}))
 
 	for range 2 {
 		if err := a.Run(context.Background(), "hi"); err != nil {
@@ -403,8 +438,8 @@ func TestRecordClipsToolOutput(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if len(rec.Out) > recordedResultBudget+128 {
-		t.Fatalf("recorded %d bytes, want about the %d-byte budget", len(rec.Out), recordedResultBudget)
+	if len(rec.Out) > tool.TranscriptBytes+128 {
+		t.Fatalf("recorded %d bytes, want about the %d-byte budget", len(rec.Out), tool.TranscriptBytes)
 	}
 	if !strings.Contains(rec.Out, "transcript keeps") {
 		t.Fatalf("recorded out = %q, want the marker that says the file is abridged", rec.Out)

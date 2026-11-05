@@ -19,7 +19,7 @@ func transcriptRebuilt(m *model) bool {
 }
 
 func sendText(m *model, text string) tea.Cmd {
-	_, cmd := m.Update(eventMsg{event: agent.Event{Kind: agent.EventTextDelta, Text: text}})
+	_, cmd := m.Update(eventMsg{event: agent.Event{Kind: agent.EventText, Text: text}})
 	return cmd
 }
 
@@ -43,8 +43,8 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 	if transcriptRebuilt(m) || m.transcript.blocks[0].text != "earlier" {
 		t.Fatal("unflushed text invalidated the rendered transcript")
 	}
-	if m.runPhase != runStreaming {
-		t.Fatalf("phase = %v, want streaming", m.runPhase)
+	if m.run.phase != runStreaming {
+		t.Fatalf("phase = %v, want streaming", m.run.phase)
 	}
 
 	msg := cmd()
@@ -71,12 +71,12 @@ func TestStreamCoalescesDeltasUntilTick(t *testing.T) {
 
 func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 	for _, event := range []agent.Event{
-		{Kind: agent.EventCallStart, Summary: "file.go", Call: &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}},
-		{Kind: agent.EventCallEnd},
+		{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}, Summary: "file.go", Started: true}},
+		{Kind: agent.EventCall},
 		{Kind: agent.EventUsage, Usage: &core.Usage{Out: 12}},
 		{Kind: agent.EventDone, Err: errors.New("failure")},
-		{Kind: agent.EventRetry, Text: "retrying in 2s"},
-		{Kind: agent.EventNotice, Text: "response truncated"},
+		{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeRetry, Text: "retrying in 2s"}},
+		{Kind: agent.EventNotice, Notice: agent.Notice{Text: "response truncated"}},
 	} {
 		t.Run(string(event.Kind), func(t *testing.T) {
 			m := newModel(context.Background(), "test")
@@ -85,10 +85,10 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 			if m.transcript.pending.Len() != 0 || len(m.transcript.blocks) == 0 || m.transcript.blocks[0].text != "before" {
 				t.Fatalf("boundary did not flush preceding text: blocks=%+v", m.transcript.blocks)
 			}
-			if event.Kind == agent.EventCallStart && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockToolCall || m.runPhase != runTool) {
-				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.transcript.blocks, m.runPhase)
+			if event.Kind == agent.EventCall && event.Call.Started && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockToolCall || m.run.phase != runTool) {
+				t.Fatalf("tool event lost its ordering or state: blocks=%+v phase=%v", m.transcript.blocks, m.run.phase)
 			}
-			if (event.Kind == agent.EventDone || event.Kind == agent.EventRetry || event.Kind == agent.EventNotice) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
+			if (event.Kind == agent.EventDone || event.Kind == agent.EventNotice) && (len(m.transcript.blocks) != 2 || m.transcript.blocks[1].kind != blockNotice) {
 				t.Fatalf("notice event lost its ordering: blocks=%+v", m.transcript.blocks)
 			}
 		})
@@ -98,8 +98,8 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 func TestStreamKeepsTextOnEitherSideOfToolSeparate(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	sendText(m, "before")
-	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCallStart, Call: &core.CallPart{Name: "read"}}})
-	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCallEnd}})
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "read"}, Started: true}}})
+	m.Update(eventMsg{event: agent.Event{Kind: agent.EventCall}})
 	if sendText(m, "after") != nil {
 		t.Fatal("early flush armed a second timer while the first was outstanding")
 	}
@@ -117,11 +117,11 @@ func TestStreamCompletionFlushesFinalBatch(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			m := newModel(context.Background(), "test")
-			m.runPhase = runStreaming
+			m.run.phase = runStreaming
 			sendText(m, "final ")
 			sendText(m, "text")
 			m.Update(eventMsg{event: agent.Event{Kind: agent.EventDone, Err: err}})
-			if m.runPhase != runIdle || m.transcript.pending.Len() != 0 {
+			if m.run.phase != runIdle || m.transcript.pending.Len() != 0 {
 				t.Fatal("completion left the stream active or text pending")
 			}
 			if len(m.transcript.blocks) == 0 || m.transcript.blocks[0].text != "final text" {

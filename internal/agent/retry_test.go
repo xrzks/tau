@@ -150,7 +150,7 @@ func TestRetryWait(t *testing.T) {
 
 func retryNoticed(events []Event) bool {
 	for _, e := range events {
-		if e.Kind == EventRetry && strings.Contains(e.Text, "retrying in") {
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeRetry && strings.Contains(e.Notice.Text, "retrying in") {
 			return true
 		}
 	}

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 
 	tea "charm.land/bubbletea/v2"
@@ -14,13 +13,10 @@ func (m *model) compactCommand(next string) tea.Cmd {
 		return nil
 	}
 	m.hideOutput()
-	m.runPhase = runThinking
 	m.spinner = 0
-	m.afterCompact = next
+	m.run.after = next
 
-	runCtx, cancel := context.WithCancel(m.ctx)
-	m.cancelRun = cancel
-
+	runCtx := m.run.begin(m.ctx)
 	a := m.agent
 
 	return tea.Batch(spinnerTick(), func() tea.Msg {

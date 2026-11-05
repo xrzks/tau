@@ -300,3 +300,19 @@ func resumeNotices(replay *agent.Replay) []string {
 
 	return notices
 }
+
+// withSession chains the transcript after the front end: every event reaches
+// the front end first, then the session sink that records it.
+func withSession(front agent.Events, session *agent.Session) agent.Events {
+	if session == nil {
+		return front
+	}
+	recorder := agent.NewSessionSink(session, front)
+
+	return func(e agent.Event) {
+		if front != nil {
+			front(e)
+		}
+		e.Record(recorder)
+	}
+}

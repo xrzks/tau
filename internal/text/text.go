@@ -35,9 +35,60 @@ func ClipCells(s string, width int) string {
 	return ansi.Truncate(s, width, Ellipsis)
 }
 
-// HeadTail splits s into a head and a tail that fit the byte budgets without
+// Cut is a string truncated to the byte budgets of its two ends: each keeps
+// whole lines and runes, and Elided is the middle they leave out.
+type Cut struct {
+	Head   string
+	Tail   string
+	Elided string
+}
+
+// Bytes cuts s so its head and tail fit the byte budgets without splitting a
+// rune or a line.
+func Bytes(s string, head, tail int) Cut {
+	h, t := headTail(s, head, tail)
+
+	return Cut{Head: h, Tail: t, Elided: s[len(h) : len(s)-len(t)]}
+}
+
+// Inline joins the kept ends with marker between them.
+func (c Cut) Inline(marker string) string {
+	var b strings.Builder
+	b.WriteString(c.Head)
+	if c.Head != "" && !strings.HasSuffix(c.Head, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString(marker)
+	b.WriteString("\n")
+	b.WriteString(c.Tail)
+
+	return b.String()
+}
+
+// Block joins the kept ends with marker on a line of its own, set off by a blank
+// line on each side.
+func (c Cut) Block(marker string) string {
+	var b strings.Builder
+	if c.Head != "" {
+		b.WriteString(c.Head)
+		if !strings.HasSuffix(c.Head, "\n") {
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(marker)
+	b.WriteString("\n")
+	if c.Tail != "" {
+		b.WriteString("\n")
+		b.WriteString(c.Tail)
+	}
+
+	return b.String()
+}
+
+// headTail splits s into a head and a tail that fit the byte budgets without
 // splitting a rune or a line. Both parts are slices of s.
-func HeadTail(s string, head, tail int) (string, string) {
+func headTail(s string, head, tail int) (string, string) {
 	headEnd := runeCutPrefix(s, head)
 	if i := strings.LastIndexByte(s[:headEnd], '\n'); i >= 0 {
 		headEnd = i + 1

@@ -32,7 +32,7 @@ func TestCtrlTCyclesThinkingLevel(t *testing.T) {
 func TestCtrlTIsIgnoredDuringARun(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.thinking = "low"
-	m.runPhase = runThinking
+	m.run.phase = runThinking
 
 	m.Update(tea.KeyPressMsg(ctrlT()))
 

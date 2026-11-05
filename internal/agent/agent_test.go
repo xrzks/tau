@@ -119,6 +119,17 @@ func newTestAgent(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int
 	return newTestAgentTimeout(t, p, tools, maxSteps, time.Second)
 }
 
+// attachSession chains a transcript sink after the agent's front end, the way
+// the cli does.
+func attachSession(a *Agent, s *Session) {
+	front := a.cfg.Events
+	recorder := NewSessionSink(s, front)
+	a.cfg.Events = func(e Event) {
+		front(e)
+		e.Record(recorder)
+	}
+}
+
 func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int, timeout time.Duration) (*Agent, *[]Event) {
 	t.Helper()
 
@@ -442,7 +453,7 @@ func TestNoticeIsEmittedAndDoesNotFailTheStep(t *testing.T) {
 	var got []string
 	for _, e := range *events {
 		if e.Kind == EventNotice {
-			got = append(got, e.Text)
+			got = append(got, e.Notice.Text)
 		}
 	}
 	if len(got) != 1 || got[0] != notice {
@@ -748,8 +759,8 @@ func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
 
 			var ids []string
 			for _, e := range *events {
-				if e.Kind == EventCallStart {
-					ids = append(ids, e.Call.ID)
+				if e.Kind == EventCall && e.Call.Started {
+					ids = append(ids, e.Call.Part.ID)
 				}
 			}
 			want := []string{"call_1", "call_1_2", "call_1_3", "call_2", "call_1_4", "provided"}
@@ -765,8 +776,8 @@ func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
 	}
 }
 
-// The call start carries the summary the tool derives from the args, so a front
-// end shows the call without decoding them itself.
+// A call's announcement carries the summary the tool derives from the args, so
+// a front end shows the call without decoding them itself.
 func TestCallStartCarriesTheToolSummary(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
 		{chunks: []core.Chunk{{Call: call("c1", "read", `{"path":"file.go"}`)}}},
@@ -780,12 +791,12 @@ func TestCallStartCarriesTheToolSummary(t *testing.T) {
 
 	got := ""
 	for _, e := range *events {
-		if e.Kind == EventCallStart {
-			got = e.Summary
+		if e.Kind == EventCall && e.Call.Started {
+			got = e.Call.Summary
 		}
 	}
 	if want := "file.go"; got != want {
-		t.Fatalf("call start summary = %q, want %q", got, want)
+		t.Fatalf("call summary = %q, want %q", got, want)
 	}
 }
 
@@ -852,20 +863,20 @@ func TestSyntheticCallEndIsAnError(t *testing.T) {
 
 	var end *Event
 	for i := range *events {
-		if (*events)[i].Kind == EventCallEnd {
+		if (*events)[i].Kind == EventCall && !(*events)[i].Call.Started {
 			end = &(*events)[i]
 		}
 	}
 	if end == nil {
-		t.Fatal("no call_end event")
+		t.Fatal("no call result event")
 	}
-	if !end.IsError {
-		t.Fatalf("call_end for a synthetic result is marked success: %+v", *end)
+	if !end.Call.IsError {
+		t.Fatalf("the result of a synthetic call is marked success: %+v", *end)
 	}
 
 	last := lastResult(a.messages)
-	if !last.IsError || last.Content != end.Text {
-		t.Fatalf("event %q and transcript result %q disagree", end.Text, last.Content)
+	if !last.IsError || last.Content != end.Call.Text {
+		t.Fatalf("event %q and transcript result %q disagree", end.Call.Text, last.Content)
 	}
 }
 

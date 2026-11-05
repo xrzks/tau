@@ -37,7 +37,7 @@ func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
 	m.mode = tool.NewMode(true)
-	m.runPhase = runStreaming
+	m.run.phase = runStreaming
 
 	if !press(m, ctrlR()) {
 		t.Fatal("ctrl+r was not handled")
@@ -51,7 +51,7 @@ func TestCtrlRIsRefusedWhileBusy(t *testing.T) {
 
 	// The other direction is refused too, so a busy run is not a way out of the
 	// mode either.
-	m.runPhase = runTool
+	m.run.phase = runTool
 	m.mode.SetReadOnly(true)
 	press(m, ctrlR())
 	if !m.readOnly() {

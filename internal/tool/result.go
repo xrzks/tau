@@ -6,14 +6,26 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/xrzks/tau/internal/text"
 )
 
-// Result is one call's outcome condensed for a front end that shows output.
+// Result is one call's outcome, carrying every form its readers need: a status,
+// the rows a front end draws, the rows it shows unasked, and the abridged text a
+// transcript keeps.
 type Result struct {
 	Meta    string
 	Lines   []string
 	Preview []string
+	// Transcript is the raw text cut to TranscriptBytes, with a marker naming
+	// what it left out. It does not depend on the call's name.
+	Transcript string
 }
+
+// TranscriptBytes is how much of a result a transcript keeps. The live context
+// holds the whole result; the file holds its head and tail with a marker saying
+// so, so a resumed session still reads what a call produced without the file
+// growing to the size of everything the tools ever printed.
+const TranscriptBytes = 1024
 
 // Tail returns the last n rows, for a front end that has no key to reveal the
 // rest.
@@ -61,7 +73,7 @@ func Summarise(name, text string, isErr bool) Result {
 		meta = code
 	}
 
-	res := Result{Meta: meta, Lines: lines}
+	res := Result{Meta: meta, Lines: lines, Transcript: transcript(text)}
 	// A successful read shows nothing: the content is the file the call line already
 	// names.
 	switch {
@@ -84,6 +96,18 @@ func Summarise(name, text string, isErr bool) Result {
 	}
 
 	return res
+}
+
+// transcript is the form a session file keeps for one result.
+func transcript(s string) string {
+	if len(s) <= TranscriptBytes {
+		return s
+	}
+
+	cut := text.Bytes(s, TranscriptBytes/2, TranscriptBytes-TranscriptBytes/2)
+	marker := fmt.Sprintf("[tau: transcript keeps %d of %d bytes]", TranscriptBytes, len(s))
+
+	return cut.Inline(marker)
 }
 
 // previewLines decides what a call shows unasked.

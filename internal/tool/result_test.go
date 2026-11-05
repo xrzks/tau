@@ -147,3 +147,21 @@ func TestSummariseReadImageKeepsTheDescription(t *testing.T) {
 		t.Fatalf("result = %+v, want a hidden preview and one line", res)
 	}
 }
+
+// The transcript form is the raw text, abridged only when it outgrows the file's
+// budget, and the marker says how much was dropped.
+func TestSummariseCarriesTheTranscriptForm(t *testing.T) {
+	short := Summarise("bash", "ok\n", false)
+	if got, want := short.Transcript, "ok\n"; got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+
+	long := strings.Repeat("a line of output\n", 400)
+	abridged := Summarise("bash", long, false).Transcript
+	if len(abridged) > TranscriptBytes+128 {
+		t.Fatalf("transcript = %d bytes, want about the %d-byte budget", len(abridged), TranscriptBytes)
+	}
+	if !strings.Contains(abridged, "transcript keeps") {
+		t.Fatalf("transcript = %q, want the marker that says the file is abridged", abridged)
+	}
+}

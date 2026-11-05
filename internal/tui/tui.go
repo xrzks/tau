@@ -49,21 +49,6 @@ type Options struct {
 	Resume func(id string) (*agent.Replay, []string, error)
 }
 
-// runPhase is the run's activity; its zero value is idle.
-type runPhase uint8
-
-const (
-	runIdle runPhase = iota
-	// runThinking covers the wait between a request and its first output, which
-	// is where a reasoning model spends its thinking tokens.
-	runThinking
-	runStreaming
-	runTool
-	// runAsking is a run blocked on the user: the ask tool's form owns the
-	// input area until it is submitted or dismissed.
-	runAsking
-)
-
 type model struct {
 	ctx  context.Context
 	prog *tea.Program
@@ -109,10 +94,8 @@ type model struct {
 	// ask is the form the run is blocked on, shown in place of the prompt.
 	ask askPane
 
-	runPhase  runPhase
-	cancelRun context.CancelFunc
-	// afterCompact is the prompt /compact holds until the summary lands.
-	afterCompact string
+	// run is the state machine of the run in flight.
+	run runner
 
 	quitting bool
 
@@ -121,9 +104,6 @@ type model struct {
 	ctrlC     int
 	lastCtrlC time.Time
 }
-
-// eventMsg carries one loop event.
-type eventMsg struct{ event agent.Event }
 
 type spinnerTickMsg struct{}
 
@@ -180,10 +160,6 @@ func workingDirName() string {
 	return filepath.Base(dir)
 }
 
-func (m *model) busy() bool {
-	return m.runPhase != runIdle
-}
-
 func (m *model) Init() tea.Cmd { return nil }
 
 // Update handles one message.
@@ -218,14 +194,7 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		return m.startAsk(msg), false
 
 	case eventMsg:
-		if msg.event.Kind == agent.EventTextDelta {
-			return m.queueText(msg.event.Text), false
-		}
-		if msg.event.Kind == agent.EventDone {
-			return m.finishRun(msg.event.Err), false
-		}
-		m.handleEvent(msg.event)
-		return nil, false
+		return m.handleEvent(msg.event), false
 
 	case textFlushMsg:
 		m.transcript.flushTick()
@@ -420,7 +389,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 
 	case "esc":
 		if m.busy() {
-			m.interrupt()
+			m.run.interrupt()
 			return nil, true
 		}
 		if m.composer.value() != "" {
@@ -502,23 +471,6 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-// cycleThinking moves to the next thinking level and passes it to the agent.
-func (m *model) cycleThinking() {
-	next := thinkingLevels[0]
-	for i, level := range thinkingLevels {
-		if level == m.thinking {
-			next = thinkingLevels[(i+1)%len(thinkingLevels)]
-
-			break
-		}
-	}
-
-	m.thinking = next
-	if m.agent != nil {
-		m.agent.SetReasoningEffort(next)
-	}
-}
-
 func (m *model) ctrlCKey() tea.Cmd {
 	now := time.Now()
 	if now.Sub(m.lastCtrlC) > 2*time.Second {
@@ -528,19 +480,13 @@ func (m *model) ctrlCKey() tea.Cmd {
 	m.lastCtrlC = now
 
 	if m.busy() {
-		m.interrupt()
+		m.run.interrupt()
 	}
 	if m.ctrlC >= 2 {
 		return m.quit()
 	}
 
 	return nil
-}
-
-func (m *model) interrupt() {
-	if m.cancelRun != nil {
-		m.cancelRun()
-	}
 }
 
 func (m *model) quit() tea.Cmd {
@@ -550,124 +496,9 @@ func (m *model) quit() tea.Cmd {
 	m.quitting = true
 	m.flushText()
 	m.hideOutput()
-
-	if m.cancelRun != nil {
-		m.cancelRun()
-	}
+	m.run.interrupt()
 
 	return tea.Quit
-}
-
-// startRun sends input to the model.
-func (m *model) startRun(input string) tea.Cmd {
-	m.transcript.add(block{kind: blockUserText, text: input})
-	m.hideOutput()
-	m.composer.reset()
-	m.composer.blur()
-	m.runPhase = runThinking
-	m.spinner = 0
-
-	runCtx, cancel := context.WithCancel(m.ctx)
-	m.cancelRun = cancel
-
-	a := m.agent
-
-	return tea.Batch(spinnerTick(), func() tea.Msg {
-		// The run's Done event is the completion: it travels through the same
-		// sink as every other event, so it cannot overtake one.
-		_ = a.Run(runCtx, input)
-
-		return nil
-	})
-}
-
-// finishRun completes the run and starts the prompt /compact held, which only
-// runs when the compaction left a transcript worth running it against.
-func (m *model) finishRun(err error) tea.Cmd {
-	next := m.afterCompact
-	m.afterCompact = ""
-
-	m.completeRun(err)
-	if m.quitting {
-		return tea.Quit
-	}
-	if next != "" && (err == nil || errors.Is(err, agent.ErrNothingToCompact)) {
-		return m.startRun(next)
-	}
-
-	return nil
-}
-
-// completeRun runs once the loop has returned; every event is already applied.
-func (m *model) completeRun(err error) {
-	m.transcript.complete()
-	// A cancelled run ends the asker's wait without a submit, so the form is
-	// dropped here rather than by finishAsk.
-	m.ask.clear()
-	if m.cancelRun != nil {
-		m.cancelRun()
-		m.cancelRun = nil
-	}
-	m.runPhase = runIdle
-	if m.quitting {
-		m.composer.blur()
-	} else {
-		m.composer.focus()
-	}
-
-	if err != nil {
-		m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(err)})
-	}
-}
-
-// handleEvent applies one non-text event.
-func (m *model) handleEvent(e agent.Event) {
-	m.flushText()
-	switch e.Kind {
-	case agent.EventCallStart:
-		if e.Call == nil {
-			return
-		}
-		m.runPhase = runTool
-		m.transcript.add(block{
-			kind: blockToolCall,
-			id:   e.Call.ID,
-			name: e.Call.Name,
-			text: e.Summary,
-		})
-
-	case agent.EventCallEnd:
-		// The tool result goes back to the model, so the loop's next request
-		// thinks again before it produces anything.
-		m.runPhase = runThinking
-		var res tool.Result
-		name := ""
-		if e.Call != nil {
-			name = e.Call.Name
-		}
-		res = tool.Summarise(name, e.Text, e.IsError)
-		id := ""
-		if e.Call != nil {
-			id = e.Call.ID
-		}
-		m.transcript.finishCall(id, e.IsError, res)
-
-	case agent.EventUsage:
-		if e.Usage != nil {
-			m.usage = e.Usage
-		}
-
-	case agent.EventNotice:
-		m.transcript.add(block{kind: blockNotice, text: e.Text})
-
-	case agent.EventCompacted:
-		if e.Compaction != nil {
-			m.transcript.add(block{kind: blockNotice, text: compactionText(*e.Compaction)})
-		}
-
-	case agent.EventRetry:
-		m.transcript.add(block{kind: blockNotice, text: e.Text})
-	}
 }
 
 // View renders the whole screen.
@@ -701,11 +532,6 @@ func (m *model) View() tea.View {
 // renderLines is the transcript at the current width and phase.
 func (m *model) renderLines() ([]string, bool) {
 	return m.transcript.lines(max(1, m.width), m.streaming())
-}
-
-// streaming reports whether the run is producing text.
-func (m *model) streaming() bool {
-	return m.runPhase == runStreaming
 }
 
 func (m *model) layout() ([]string, int) {
@@ -787,7 +613,7 @@ func (m *model) indicatorLine() string {
 
 	label := "Working"
 	activity := ""
-	switch m.runPhase {
+	switch m.run.phase {
 	case runThinking:
 		label = "Thinking"
 	case runTool:
@@ -988,12 +814,6 @@ func Run(opts Options) error {
 	_, err := p.Run()
 
 	return err
-}
-
-// newAgent builds the agent bound to whichever transcript the model is on,
-// which is what /resume changes.
-func (m *model) newAgent() *agent.Agent {
-	return m.spawn(func(e agent.Event) { m.prog.Send(eventMsg{event: e}) }, asker(m.prog))
 }
 
 // restore redraws a resumed conversation. Calls are joined to their results by

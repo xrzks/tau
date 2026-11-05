@@ -20,27 +20,10 @@ func Truncate(s string, budget int, isError bool) (string, bool) {
 		tailBudget = budget - headBudget
 	}
 
-	head, tail := text.HeadTail(s, headBudget, tailBudget)
-	elided := s[len(head) : len(s)-len(tail)]
+	cut := text.Bytes(s, headBudget, tailBudget)
+	marker := fmt.Sprintf("[tau: %d of %d lines elided]", countLines(cut.Elided), countLines(s))
 
-	marker := fmt.Sprintf("[tau: %d of %d lines elided]", countLines(elided), countLines(s))
-
-	var b strings.Builder
-	if head != "" {
-		b.WriteString(head)
-		if !strings.HasSuffix(head, "\n") {
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(marker)
-	b.WriteString("\n")
-	if tail != "" {
-		b.WriteString("\n")
-		b.WriteString(tail)
-	}
-
-	return b.String(), true
+	return cut.Block(marker), true
 }
 
 func countLines(s string) int {

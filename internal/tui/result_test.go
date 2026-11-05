@@ -23,13 +23,19 @@ func resultModel(t *testing.T) *model {
 }
 
 func callStart(name, id, command string) agent.Event {
-	return agent.Event{Kind: agent.EventCallStart, Summary: command, Call: &core.CallPart{
-		ID: id, Name: name, Args: []byte(`{"command":"` + command + `"}`),
+	return agent.Event{Kind: agent.EventCall, Call: agent.Call{
+		Part:    core.CallPart{ID: id, Name: name, Args: []byte(`{"command":"` + command + `"}`)},
+		Summary: command,
+		Started: true,
 	}}
 }
 
 func callEnd(name, id, text string, isErr bool) agent.Event {
-	return agent.Event{Kind: agent.EventCallEnd, Call: &core.CallPart{ID: id, Name: name}, Text: text, IsError: isErr}
+	return agent.Event{Kind: agent.EventCall, Call: agent.Call{
+		Part:    core.CallPart{ID: id, Name: name},
+		Text:    text,
+		IsError: isErr,
+	}}
 }
 
 // transcriptText is the rendered transcript as the screen shows it.
@@ -83,8 +89,10 @@ func TestSuccessShowsOnlyTheCall(t *testing.T) {
 // nothing either.
 func TestReadShowsOnlyTheCall(t *testing.T) {
 	m := resultModel(t)
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Summary: "a.go", Call: &core.CallPart{
-		Name: "read", ID: "1", Args: []byte(`{"path":"a.go"}`),
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{
+		Part:    core.CallPart{Name: "read", ID: "1", Args: []byte(`{"path":"a.go"}`)},
+		Summary: "a.go",
+		Started: true,
 	}})
 	m.handleEvent(callEnd("read", "1", "package main\n", false))
 

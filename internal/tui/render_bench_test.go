@@ -36,7 +36,7 @@ func BenchmarkStreamedResponse(b *testing.B) {
 				m := benchmarkModel()
 				m.transcript.add(block{kind: blockUserText, text: "continue"})
 				for offset := 0; offset < len(text); offset += 64 {
-					m.Update(eventMsg{event: agent.Event{Kind: agent.EventTextDelta, Text: text[offset:min(offset+64, len(text))]}})
+					m.Update(eventMsg{event: agent.Event{Kind: agent.EventText, Text: text[offset:min(offset+64, len(text))]}})
 					m.View()
 					// Simulate one display interval per burst of 16 deltas,
 					// without including wall-clock timer waits in the benchmark.

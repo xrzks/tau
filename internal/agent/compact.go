@@ -47,6 +47,10 @@ type Compaction struct {
 	Removed int
 	Kept    int
 	Before  int
+	// Summary is the text that replaced the removed messages, and Task records
+	// whether the user message that started the cut's turn was kept verbatim.
+	Summary string
+	Task    bool
 }
 
 // Compact summarizes the older part of the transcript and keeps the recent
@@ -84,7 +88,7 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 		removed--
 		kept++
 	}
-	c := Compaction{Removed: removed, Kept: kept, Before: a.promptTokens}
+	c := Compaction{Removed: removed, Kept: kept, Before: a.promptTokens, Summary: summary, Task: task != nil}
 	next := make([]core.Message, 0, kept+1)
 	next = append(next, core.Message{Role: core.RoleSystem, Text: summaryNote(summary, removed, task != nil)})
 	if task != nil {
@@ -96,17 +100,7 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 	// away, so the next step's report is the first one worth acting on.
 	a.promptTokens = 0
 
-	if a.cfg.Session != nil {
-		if err := a.cfg.Session.RecordCompaction(SessionCompaction{
-			Removed: c.Removed,
-			Kept:    c.Kept,
-			Summary: summary,
-			Task:    task != nil,
-		}); err != nil {
-			a.warnSession(err)
-		}
-	}
-	a.emit(Event{Kind: EventCompacted, Compaction: &c})
+	a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: c}})
 
 	return c, nil
 }
@@ -357,10 +351,10 @@ func summaryText(s string) string {
 		return s
 	}
 
-	head, tail := text.HeadTail(s, summaryTextLimit, summaryTextLimit)
-	dropped := len(s) - len(head) - len(tail)
+	cut := text.Bytes(s, summaryTextLimit, summaryTextLimit)
+	dropped := len(cut.Elided)
 
-	return head + fmt.Sprintf("\n… (%d bytes dropped)\n", dropped) + tail
+	return cut.Inline(fmt.Sprintf("… (%d bytes dropped)", dropped))
 }
 
 // imageMetadata is the text that travels next to an image in a summary request.

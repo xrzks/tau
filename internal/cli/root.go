@@ -126,8 +126,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 			// A new agent starts from its own copy of the project guidance, so a
 			// new session announces the same files again.
 			Instructions: agent.LoadInstructions(cwd),
-			Events:       events,
-			Session:      session,
+			Events:       withSession(events, session),
 		}, ask)
 		if replay != nil {
 			a.Restore(replay.Messages, mode.ReadOnly(), replay.PromptTokens)

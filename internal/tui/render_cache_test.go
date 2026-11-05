@@ -85,12 +85,14 @@ func TestRenderCacheInvalidation(t *testing.T) {
 
 func TestRenderCacheEmptyToolErrorInvalidatesMarker(t *testing.T) {
 	m := model{width: 40}
-	m.handleEvent(agent.Event{Kind: agent.EventCallStart, Summary: "false", Call: &core.CallPart{
-		Name: "bash", Args: []byte(`{"command":"false"}`),
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{
+		Part:    core.CallPart{Name: "bash", Args: []byte(`{"command":"false"}`)},
+		Summary: "false",
+		Started: true,
 	}})
 	before := assertCachedTranscript(t, &m)
 	text := m.transcript.blocks[0].text
-	m.handleEvent(agent.Event{Kind: agent.EventCallEnd, IsError: true, Text: ""})
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{IsError: true}})
 	got, changed := renderTranscript(t, &m)
 	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].text != text || !m.transcript.blocks[0].failed {
 		t.Fatalf("empty error should change only the failure marker: blocks = %+v", m.transcript.blocks)
@@ -249,14 +251,14 @@ func TestRenderCacheKeyInvalidation(t *testing.T) {
 
 func TestStreamedReplyRendersLiterallyUntilDone(t *testing.T) {
 	const text = "## Heading\n\n**bold** and `code`"
-	m := model{width: 40, runPhase: runStreaming, transcript: transcript{blocks: []block{{kind: blockAssistantText, text: text}}}}
+	m := model{width: 40, run: runner{phase: runStreaming}, transcript: transcript{blocks: []block{{kind: blockAssistantText, text: text}}}}
 
 	got, _ := m.renderLines()
 	if plain := ansi.Strip(strings.Join(got, "\n")); plain != text {
 		t.Fatalf("streaming output = %q, want the literal text", plain)
 	}
 
-	m.runPhase = runIdle
+	m.run.phase = runIdle
 	m.transcript.invalidate()
 	got, changed := m.renderLines()
 	if !changed {
@@ -275,7 +277,7 @@ func TestStreamedReplyRendersLiterallyUntilDone(t *testing.T) {
 }
 
 func TestOnlyTheLiveReplyIsLiteral(t *testing.T) {
-	m := model{width: 40, runPhase: runStreaming, transcript: transcript{blocks: []block{
+	m := model{width: 40, run: runner{phase: runStreaming}, transcript: transcript{blocks: []block{
 		{kind: blockAssistantText, text: "**done**"},
 		{kind: blockAssistantText, text: "**live"},
 	}}}
@@ -291,7 +293,7 @@ func TestOnlyTheLiveReplyIsLiteral(t *testing.T) {
 }
 
 func TestStreamedReplyWrapsAtWidth(t *testing.T) {
-	m := model{width: 12, runPhase: runStreaming, transcript: transcript{blocks: []block{
+	m := model{width: 12, run: runner{phase: runStreaming}, transcript: transcript{blocks: []block{
 		{kind: blockAssistantText, text: strings.Repeat("word ", 12)},
 	}}}
 

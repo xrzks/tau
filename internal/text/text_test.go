@@ -1,7 +1,6 @@
 package text
 
 import (
-	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -37,24 +36,44 @@ func TestClipCells(t *testing.T) {
 	}
 }
 
-func TestHeadTailKeepsLineBoundaries(t *testing.T) {
+func TestBytesKeepsLineBoundaries(t *testing.T) {
 	s := "line1\nline2\nline3\nline4\nline5\n"
-	head, tail := HeadTail(s, 12, 12)
+	cut := Bytes(s, 12, 12)
 
-	if want := "line1\nline2\n"; head != want {
-		t.Fatalf("head = %q, want %q", head, want)
+	if want := "line1\nline2\n"; cut.Head != want {
+		t.Fatalf("head = %q, want %q", cut.Head, want)
 	}
-	if want := "line5\n"; tail != want {
-		t.Fatalf("tail = %q, want %q", tail, want)
+	if want := "line5\n"; cut.Tail != want {
+		t.Fatalf("tail = %q, want %q", cut.Tail, want)
 	}
-	if elided := s[len(head) : len(s)-len(tail)]; strings.Count(elided, "\n") != 2 {
-		t.Fatalf("elided = %q, want two lines", elided)
+	if want := "line3\nline4\n"; cut.Elided != want {
+		t.Fatalf("elided = %q, want %q", cut.Elided, want)
 	}
 }
 
-func TestHeadTailDoesNotOverlap(t *testing.T) {
-	head, tail := HeadTail("abcdef", 6, 6)
-	if head+tail != "abcdef" {
-		t.Fatalf("head = %q, tail = %q, want the whole string once", head, tail)
+func TestBytesDoesNotOverlap(t *testing.T) {
+	cut := Bytes("abcdef", 3, 3)
+	if cut.Head+cut.Tail != "abcdef" {
+		t.Fatalf("head = %q, tail = %q, want the whole string once", cut.Head, cut.Tail)
+	}
+	if cut.Elided != "" {
+		t.Fatalf("elided = %q, want nothing", cut.Elided)
+	}
+}
+
+func TestCutJoinsItsEnds(t *testing.T) {
+	cut := Cut{Head: "a\n", Tail: "b\n"}
+	if got, want := cut.Inline("cut"), "a\ncut\nb\n"; got != want {
+		t.Fatalf("inline = %q, want %q", got, want)
+	}
+	if got, want := cut.Block("cut"), "a\n\ncut\n\nb\n"; got != want {
+		t.Fatalf("block = %q, want %q", got, want)
+	}
+}
+
+func TestCutClosesAnOpenHeadLine(t *testing.T) {
+	cut := Cut{Head: "a", Tail: "b"}
+	if got, want := cut.Inline("cut"), "a\ncut\nb"; got != want {
+		t.Fatalf("inline = %q, want %q", got, want)
 	}
 }

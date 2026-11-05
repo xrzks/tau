@@ -14,14 +14,14 @@ import (
 func TestHeadlessSinkToolOutput(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sink, finish := headlessSink(&stdout, &stderr)
-	call := &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
+	call := core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
 
-	sink(agent.Event{Kind: agent.EventTextDelta, Text: "answer"})
-	sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "file.go"})
-	sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "é"})
-	sink(agent.Event{Kind: agent.EventCallEnd, Text: ""})
-	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom", IsError: true})
-	sink(agent.Event{Kind: agent.EventCallEnd, IsError: true})
+	sink(agent.Event{Kind: agent.EventText, Text: "answer"})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "file.go", Started: true}})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: "é"}})
+	sink(agent.Event{Kind: agent.EventCall})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Text: "boom", IsError: true}})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{IsError: true}})
 	if err := finish(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +41,9 @@ func TestHeadlessSinkResults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sink, _ := headlessSink(&stdout, &stderr)
 
-	bash := &core.CallPart{Name: "bash"}
-	sink(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "ok\n"})
-	sink(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "boom\nexit code 1\n", IsError: true})
+	bash := core.CallPart{Name: "bash"}
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "ok\n"}})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "boom\nexit code 1\n", IsError: true}})
 
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want the answer stream only", stdout.String())
@@ -63,7 +63,7 @@ func TestHeadlessFailureTailIsBounded(t *testing.T) {
 	sink, _ := headlessSink(&stdout, &stderr)
 
 	text := strings.Repeat("line\n", failureTail+5)
-	sink(agent.Event{Kind: agent.EventCallEnd, Call: &core.CallPart{Name: "bash"}, Text: text, IsError: true})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: core.CallPart{Name: "bash"}, Text: text, IsError: true}})
 
 	got := strings.Count(stderr.String(), "  line\n")
 	if got != failureTail {
@@ -85,17 +85,17 @@ func TestHeadlessSinkRemarks(t *testing.T) {
 	}{
 		{
 			name:  "compaction",
-			event: agent.Event{Kind: agent.EventCompacted, Compaction: &agent.Compaction{Removed: 41, Kept: 8}},
+			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeCompacted, Compaction: agent.Compaction{Removed: 41, Kept: 8}}},
 			want:  "[compact] 41 messages summarized, 8 kept\n",
 		},
 		{
 			name:  "retry",
-			event: agent.Event{Kind: agent.EventRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"},
+			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"}},
 			want:  "[retry] provider: 429: slow down: retrying in 2s (attempt 1 of 3)\n",
 		},
 		{
 			name:  "notice",
-			event: agent.Event{Kind: agent.EventNotice, Text: "provider: response truncated (finish_reason: length)"},
+			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: "provider: response truncated (finish_reason: length)"}},
 			want:  "[notice] provider: response truncated (finish_reason: length)\n",
 		},
 		{
@@ -132,12 +132,12 @@ func TestHeadlessSinkRemarks(t *testing.T) {
 func TestHeadlessImageNotice(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sink, finish := headlessSink(&stdout, &stderr)
-	call := &core.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
+	call := core.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
 	text := "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png"
 
-	sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "/tmp/shot.png"})
-	sink(agent.Event{Kind: agent.EventNotice, Text: text})
-	sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: text})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "/tmp/shot.png", Started: true}})
+	sink(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: text}})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: text}})
 	if err := finish(); err != nil {
 		t.Fatal(err)
 	}

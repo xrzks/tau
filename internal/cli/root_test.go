@@ -263,13 +263,13 @@ func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
 			writeErr := errors.New("first output error")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
 			sink, finish := headlessSink(stdout, io.Discard)
-			sink(agent.Event{Kind: agent.EventTextDelta, Text: tc.text})
+			sink(agent.Event{Kind: agent.EventText, Text: tc.text})
 			if err := finish(); !errors.Is(err, writeErr) {
 				t.Fatalf("finish() = %v, want %v", err, writeErr)
 			}
 
 			stdout.err = errors.New("later output error")
-			sink(agent.Event{Kind: agent.EventTextDelta, Text: "more"})
+			sink(agent.Event{Kind: agent.EventText, Text: "more"})
 			if err := finish(); !errors.Is(err, writeErr) {
 				t.Fatalf("finish() after more output = %v, want the first error %v", err, writeErr)
 			}
@@ -281,8 +281,8 @@ func TestHeadlessSinkReportsToolErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sink, _ := headlessSink(&stdout, &stderr)
 
-	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1", IsError: true})
-	sink(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Text: "boom\nexit code 1", IsError: true}})
+	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Text: "ok"}})
 
 	if got := stderr.String(); got != "[tool] error: boom\nexit code 1\n" {
 		t.Fatalf("stderr = %q, want only the tool error", got)

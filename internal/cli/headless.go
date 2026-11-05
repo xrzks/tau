@@ -9,89 +9,108 @@ import (
 	"strings"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/tool"
+	"github.com/xrzks/tau/internal/core"
 )
 
 // failureTail is how much of a failed call's output headless prints.
 const failureTail = 20
 
+// headlessWriter is the sink for headless runs: the answer on stdout and the
+// harness's remarks on stderr.
+type headlessWriter struct {
+	out    *bufio.Writer
+	stderr io.Writer
+	// wrote and newline track the answer, so finish can terminate a line that
+	// did not end in one.
+	wrote, newline bool
+	outputErr      error
+}
+
+var _ agent.Sink = (*headlessWriter)(nil)
+
 // headlessSink returns the event sink for headless runs plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
 // prompt.
 func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
-	out := bufio.NewWriter(stdout)
-	wrote, newline := false, true
-	var outputErr error
-	write := func(text string) {
-		if outputErr != nil {
-			return
-		}
-		_, outputErr = out.WriteString(text)
-		if outputErr == nil {
-			outputErr = out.Flush()
-		}
-	}
-
-	sink := func(e agent.Event) {
-		switch e.Kind {
-		case agent.EventTextDelta:
-			write(e.Text)
-
-			if e.Text != "" {
-				wrote, newline = true, strings.HasSuffix(e.Text, "\n")
-			}
-		case agent.EventCallStart:
-			if e.Call != nil {
-				_, _ = fmt.Fprintf(stderr, "[tool] %s %s\n", e.Call.Name, e.Summary)
-			}
-		case agent.EventCallEnd:
-			name := ""
-			if e.Call != nil {
-				name = e.Call.Name
-			}
-			if name == "" {
-				if e.IsError {
-					msg := strings.TrimSpace(e.Text)
-					if msg == "" {
-						_, _ = fmt.Fprintln(stderr, "[tool] error")
-					} else {
-						_, _ = fmt.Fprintf(stderr, "[tool] error: %s\n", msg)
-					}
-				}
-				return
-			}
-
-			res := tool.Summarise(name, e.Text, e.IsError)
-			_, _ = fmt.Fprintf(stderr, "[tool] %s -> %s\n", name, res.Meta)
-			rows := res.Preview
-			if e.IsError {
-				rows = res.Tail(failureTail)
-			}
-			for _, line := range rows {
-				_, _ = fmt.Fprintf(stderr, "  %s\n", line)
-			}
-		case agent.EventNotice:
-			_, _ = fmt.Fprintf(stderr, "[notice] %s\n", e.Text)
-		case agent.EventCompacted:
-			if e.Compaction != nil {
-				_, _ = fmt.Fprintf(stderr, "[compact] %d messages summarized, %d kept\n", e.Compaction.Removed, e.Compaction.Kept)
-			}
-		case agent.EventRetry:
-			_, _ = fmt.Fprintf(stderr, "[retry] %s\n", e.Text)
-		case agent.EventDone:
-			// An interrupt is the user's own doing, so it gets no diagnostic.
-			if e.Err != nil && !errors.Is(e.Err, context.Canceled) {
-				_, _ = fmt.Fprintf(stderr, "tau: %s\n", agent.ErrorText(e.Err))
-			}
-		}
-	}
+	w := &headlessWriter{out: bufio.NewWriter(stdout), stderr: stderr, newline: true}
+	sink := func(e agent.Event) { e.Present(w) }
 
 	finish := func() error {
-		if wrote && !newline {
-			write("\n")
+		if w.wrote && !w.newline {
+			w.write("\n")
 		}
-		return outputErr
+
+		return w.outputErr
 	}
 
 	return sink, finish
+}
+
+// write sends answer text to the buffered stdout, keeping the first write error
+// for finish to report.
+func (w *headlessWriter) write(text string) {
+	if w.outputErr != nil {
+		return
+	}
+	_, w.outputErr = w.out.WriteString(text)
+	if w.outputErr == nil {
+		w.outputErr = w.out.Flush()
+	}
+}
+
+func (w *headlessWriter) Text(text string) {
+	w.write(text)
+	if text != "" {
+		w.wrote, w.newline = true, strings.HasSuffix(text, "\n")
+	}
+}
+
+func (w *headlessWriter) Call(c agent.Call) {
+	if c.Started {
+		_, _ = fmt.Fprintf(w.stderr, "[tool] %s %s\n", c.Part.Name, c.Summary)
+
+		return
+	}
+	// A result with no call carries only the reason the call never started.
+	if c.Part.Name == "" {
+		if c.IsError {
+			msg := strings.TrimSpace(strings.Join(c.Result.Lines, "\n"))
+			if msg == "" {
+				_, _ = fmt.Fprintln(w.stderr, "[tool] error")
+			} else {
+				_, _ = fmt.Fprintf(w.stderr, "[tool] error: %s\n", msg)
+			}
+		}
+
+		return
+	}
+
+	_, _ = fmt.Fprintf(w.stderr, "[tool] %s -> %s\n", c.Part.Name, c.Result.Meta)
+	rows := c.Result.Preview
+	if c.IsError {
+		rows = c.Result.Tail(failureTail)
+	}
+	for _, line := range rows {
+		_, _ = fmt.Fprintf(w.stderr, "  %s\n", line)
+	}
+}
+
+func (w *headlessWriter) Notice(n agent.Notice) {
+	switch n.Kind {
+	case agent.NoticeRetry:
+		_, _ = fmt.Fprintf(w.stderr, "[retry] %s\n", n.Text)
+	case agent.NoticeCompacted:
+		_, _ = fmt.Fprintf(w.stderr, "[compact] %d messages summarized, %d kept\n", n.Compaction.Removed, n.Compaction.Kept)
+	default:
+		_, _ = fmt.Fprintf(w.stderr, "[notice] %s\n", n.Text)
+	}
+}
+
+func (w *headlessWriter) Usage(*core.Usage) {}
+
+func (w *headlessWriter) Done(err error) {
+	// An interrupt is the user's own doing, so it gets no diagnostic.
+	if err != nil && !errors.Is(err, context.Canceled) {
+		_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", agent.ErrorText(err))
+	}
 }

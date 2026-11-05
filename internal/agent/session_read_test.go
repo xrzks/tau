@@ -19,10 +19,11 @@ func TestLoadSessionRebuildsCompactedContext(t *testing.T) {
 	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: "implement the parser"}}, 0)
 
 	var buf bytes.Buffer
-	a.cfg.Session = newTestSession(&buf)
+	s := newTestSession(&buf)
+	attachSession(a, s)
 	// The live compaction records the messages before it and the marker after.
 	for _, m := range a.messages {
-		if err := a.cfg.Session.Record(m); err != nil {
+		if err := s.Record(m); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 	}
