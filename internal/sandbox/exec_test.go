@@ -16,8 +16,8 @@ func TestRunPodmanStaysAsParent(t *testing.T) {
 	t.Setenv("PATH", dir)
 	t.Setenv("PODMAN_LOG", log)
 
-	var stderr bytes.Buffer
-	code := runPodman([]string{"podman", "run", "--rm", image}, &stderr)
+	var stdout, stderr bytes.Buffer
+	code := runPodman([]string{"podman", "run", "--rm", image}, &stdout, &stderr)
 	if code != 3 {
 		t.Fatalf("runPodman = %d, want Podman's exit code 3", code)
 	}
@@ -32,8 +32,8 @@ func TestRunPodmanStaysAsParent(t *testing.T) {
 
 func TestRunPodmanWithoutPodman(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	var stderr bytes.Buffer
-	if code := runPodman([]string{"podman", "run", image}, &stderr); code != 2 {
+	var stdout, stderr bytes.Buffer
+	if code := runPodman([]string{"podman", "run", image}, &stdout, &stderr); code != 2 {
 		t.Fatalf("runPodman = %d, want 2", code)
 	}
 	if !bytes.Contains(stderr.Bytes(), []byte(noPodman)) {

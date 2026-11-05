@@ -16,7 +16,7 @@ import (
 // podman-remote; staying alive keeps it tau. The pty, signals and exit code are
 // still Podman's: it inherits our terminal and process group, so the kernel
 // delivers ctrl-c and resizes to it directly, and its status becomes ours.
-func runPodman(argv []string, stderr io.Writer) int {
+func runPodman(argv []string, stdout, stderr io.Writer) int {
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		fmt.Fprintln(stderr, "tau: "+noPodman)
@@ -26,7 +26,7 @@ func runPodman(argv []string, stderr io.Writer) int {
 
 	cmd := exec.Command(path)
 	cmd.Args = argv
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 
 	// Keep the shell's prompt from overtaking Podman's cleanup: an interrupt
 	// arrives at the child through the pty, and a termination signal is ours to

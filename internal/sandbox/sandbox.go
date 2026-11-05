@@ -136,7 +136,7 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 		return 2
 	}
 
-	return runPodman(p.argv(), stderr)
+	return runPodman(p.argv(), stdout, stderr)
 }
 
 // containerMarkers are the files engines leave behind inside a container:

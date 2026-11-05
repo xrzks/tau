@@ -138,17 +138,6 @@ func readSummary(path string) (agent.SessionSummary, error) {
 	return agent.ReadSummary(f)
 }
 
-// readSession parses one transcript.
-func readSession(path string) (*agent.Replay, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	return agent.LoadSession(f)
-}
-
 // prepareAppend makes the end of a transcript safe to append to. A valid final
 // record needs only the newline its writer lost; a partial one is cut away so
 // it cannot swallow the record that follows.

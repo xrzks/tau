@@ -13,9 +13,11 @@ func main() {
 }
 
 func start(args []string, stdout, stderr io.Writer) int {
-	return sandbox.Main(args, stdout, stderr, run)
+	return sandbox.Main(args, stdout, stderr, func(args []string) int {
+		return run(args, stdout, stderr)
+	})
 }
 
-func run(args []string) int {
-	return cli.Main(args, os.Stdout, os.Stderr)
+func run(args []string, stdout, stderr io.Writer) int {
+	return cli.Main(args, stdout, stderr)
 }
