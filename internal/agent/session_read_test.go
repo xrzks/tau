@@ -144,26 +144,21 @@ func TestLoadSessionClosesInterruptedCalls(t *testing.T) {
 	}
 }
 
-// Images survive as metadata only. Resume says they are unavailable instead of
-// rereading a source that may have changed.
-func TestLoadSessionMarksImagesUnavailable(t *testing.T) {
+// A transcript written before images stopped being recorded still loads: its
+// image records are ignored, and the result text is all the context carries.
+func TestLoadSessionIgnoresOldImageRecords(t *testing.T) {
 	input := `{"v":1,"seq":1,"sid":"s","model":"m","cwd":"/w","role":"tool","results":[{"call_id":"c1","content":"PNG image: 3x2","images":[{"source":"/tmp/a.png","mime":"image/png","source_width":3,"source_height":2,"width":3,"height":2,"bytes":99,"sha256":"abc"}]}]}`
 
 	replay, err := LoadSession(strings.NewReader(input))
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if replay.ImagesUnavailable != 1 {
-		t.Fatalf("unavailable = %d, want 1", replay.ImagesUnavailable)
-	}
 	result := replay.Messages[0].Results[0]
 	if len(result.Images) != 0 {
-		t.Fatalf("images = %+v, want no payload-less image left in the context", result.Images)
+		t.Fatalf("images = %+v, want none", result.Images)
 	}
-	for _, want := range []string{"/tmp/a.png", "sha256 abc", "image unavailable"} {
-		if !strings.Contains(result.Content, want) {
-			t.Fatalf("content = %q, want %q", result.Content, want)
-		}
+	if result.Content != "PNG image: 3x2" {
+		t.Fatalf("content = %q, want the recorded text unchanged", result.Content)
 	}
 }
 

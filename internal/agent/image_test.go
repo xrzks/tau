@@ -3,9 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,9 +20,6 @@ import (
 
 // imageOf builds a metadata-consistent image part with size encoded bytes.
 func imageOf(path string, size int) core.ImagePart {
-	data := bytes.Repeat([]byte("TOPSECRETPAYLOAD"), size/16+1)[:size]
-	sum := sha256.Sum256(data)
-
 	return core.ImagePart{
 		Source:       path,
 		MIME:         "image/png",
@@ -32,9 +27,7 @@ func imageOf(path string, size int) core.ImagePart {
 		SourceHeight: 4,
 		Width:        4,
 		Height:       4,
-		Bytes:        len(data),
-		SHA256:       hex.EncodeToString(sum[:]),
-		Data:         data,
+		Data:         bytes.Repeat([]byte("TOPSECRETPAYLOAD"), size/16+1)[:size],
 	}
 }
 
@@ -171,13 +164,10 @@ func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
 		t.Fatalf("provider requests = %d, want one summary", len(p.reqs))
 	}
 	summary := p.reqs[0]
-	if len(summary.Messages) != 1 || len(summary.Messages[0].Images) != 1 {
-		t.Fatalf("summary request = %+v, want the old image attached", summary.Messages)
+	if len(summary.Messages) != 1 || len(summary.Messages[0].Results) != 0 {
+		t.Fatalf("summary request = %+v, want text only", summary.Messages)
 	}
-	if !bytes.Equal(summary.Messages[0].Images[0].Data, old.Data) {
-		t.Fatal("summary received a different payload")
-	}
-	for _, want := range []string{`"c1"`, `"/tmp/old.png"`, old.SHA256, "image/png 4x4 -> 4x4"} {
+	for _, want := range []string{`"c1"`, `"/tmp/old.png"`, "PNG image: 4x4"} {
 		if !strings.Contains(summary.Messages[0].Text, want) {
 			t.Fatalf("summary text = %q, want %q", summary.Messages[0].Text, want)
 		}
@@ -221,7 +211,9 @@ func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 	}
 }
 
-func TestSessionRecordsImageMetadataOnly(t *testing.T) {
+// A transcript records what a read reported, never that it returned pixels: the
+// result text names the picture, and a resume has no image to restore.
+func TestSessionRecordsNoImageData(t *testing.T) {
 	var log bytes.Buffer
 	p := &fakeProvider{steps: []fakeStep{
 		callStep("c1", "read"),
@@ -239,31 +231,12 @@ func TestSessionRecordsImageMetadataOnly(t *testing.T) {
 	if strings.Contains(written, "TOPSECRET") || strings.Contains(written, base64.StdEncoding.EncodeToString(part.Data)) {
 		t.Fatalf("session carries the payload: %s", written)
 	}
-	if !strings.Contains(written, `"image/png"`) || !strings.Contains(written, part.SHA256) || !strings.Contains(written, "/tmp/shot.png") {
-		t.Fatalf("session lacks the metadata: %s", written)
+	if strings.Contains(written, `"images"`) || strings.Contains(written, `"image/png"`) {
+		t.Fatalf("session carries image records: %s", written)
 	}
-
-	for _, line := range strings.Split(strings.TrimSpace(written), "\n") {
-		var record struct {
-			Results []struct {
-				Images []map[string]any `json:"images"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("record: %v", err)
-		}
-		for _, r := range record.Results {
-			for _, img := range r.Images {
-				if _, ok := img["data"]; ok {
-					t.Fatalf("session image has a payload field: %v", img)
-				}
-				for _, key := range []string{"source", "mime", "width", "height", "bytes", "sha256"} {
-					if _, ok := img[key]; !ok {
-						t.Fatalf("session image lacks %q: %v", key, img)
-					}
-				}
-			}
-		}
+	// The result text still names what was read, which is all a resume needs.
+	if !strings.Contains(written, "/tmp/shot.png") {
+		t.Fatalf("session lacks the read's own text: %s", written)
 	}
 }
 
@@ -292,12 +265,14 @@ func TestCompactionSummarizesImagesAndKeepsRecentOnes(t *testing.T) {
 	if len(p.reqs) != 1 {
 		t.Fatalf("requests = %d, want one summary", len(p.reqs))
 	}
-	images := p.reqs[0].Messages[0].Images
-	if len(images) != 1 || !bytes.Equal(images[0].Data, old.Data) {
-		t.Fatalf("summary images = %d, want only the compacted one", len(images))
+	// The summarizer reads the compacted image's metadata line, never its
+	// pixels; the retained image is untouched.
+	text := p.reqs[0].Messages[0].Text
+	if !strings.Contains(text, `/tmp/old.png`) || !strings.Contains(text, "PNG image: 4x4") {
+		t.Fatalf("summary text = %q, want the compacted image's metadata", text)
 	}
-	if !strings.Contains(p.reqs[0].Messages[0].Text, `/tmp/old.png`) {
-		t.Fatalf("summary text = %q", p.reqs[0].Messages[0].Text)
+	if strings.Contains(text, `/tmp/recent.png`) {
+		t.Fatalf("summary text = %q, want only the compacted head", text)
 	}
 
 	n, _ := a.activeImages()

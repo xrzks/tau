@@ -95,7 +95,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 		if a.Offset.Set || a.Limit.Set {
 			return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; image reads cannot be paged with offset or limit", a.Path, format)
 		}
-		out, err := readImage(ctx, a.Path, data, r.wireLimit)
+		out, err := readImage(ctx, a.Path, format, data, r.wireLimit)
 		if err != nil {
 			return core.ToolOutput{}, fmt.Errorf("read: %w", err)
 		}

@@ -3,15 +3,12 @@ package tool
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
-	"strings"
 
 	xdraw "golang.org/x/image/draw"
 
@@ -39,6 +36,7 @@ var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
 // detectImage classifies data by its bytes, never by its extension. ok reports a
 // supported image; unsupported names a binary image format tau cannot decode.
+// It is the one place a format is decided: the decode path never re-derives it.
 func detectImage(data []byte) (format string, ok bool, unsupported string) {
 	switch {
 	case bytes.HasPrefix(data, pngSignature):
@@ -71,9 +69,10 @@ func isHEIFBrand(brand string) bool {
 }
 
 // readImage turns one bounded file's bytes into a normalized image plus the
-// text that describes it. wireLimit bounds one encoded payload; zero means
+// text that describes it. format is detectImage's verdict, so the decoder is
+// never asked what it is. wireLimit bounds one encoded payload; zero means
 // core.MaxImageBytes. The original file is never written.
-func readImage(ctx context.Context, path string, data []byte, wireLimit int) (core.ToolOutput, error) {
+func readImage(ctx context.Context, path, format string, data []byte, wireLimit int) (core.ToolOutput, error) {
 	if wireLimit <= 0 {
 		wireLimit = core.MaxImageBytes
 	}
@@ -81,12 +80,9 @@ func readImage(ctx context.Context, path string, data []byte, wireLimit int) (co
 		return core.ToolOutput{}, err
 	}
 
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, nameOf(format), err)
-	}
-	if format != "png" && format != "jpeg" {
-		return core.ToolOutput{}, fmt.Errorf("%s: unsupported image format %q", path, format)
+		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return core.ToolOutput{}, fmt.Errorf("%s: image dimensions %dx%d are not positive", path, cfg.Width, cfg.Height)
@@ -112,15 +108,9 @@ func readImage(ctx context.Context, path string, data []byte, wireLimit int) (co
 		return core.ToolOutput{}, err
 	}
 
-	img, decoded, err := image.Decode(bytes.NewReader(data))
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, nameOf(format), err)
-	}
-	if decoded != format {
-		return core.ToolOutput{}, fmt.Errorf("%s: declared %s but decoded as %s", path, format, decoded)
-	}
-	if b := img.Bounds(); b.Dx() != cfg.Width || b.Dy() != cfg.Height {
-		return core.ToolOutput{}, fmt.Errorf("%s: header says %dx%d but the decoded raster is %dx%d", path, cfg.Width, cfg.Height, b.Dx(), b.Dy())
+		return core.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
 	}
 
 	rotated := orientation > 1
@@ -132,13 +122,11 @@ func readImage(ctx context.Context, path string, data []byte, wireLimit int) (co
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 
-	resized := false
 	if width > maxImageEdge || height > maxImageEdge {
 		if err := ctx.Err(); err != nil {
 			return core.ToolOutput{}, err
 		}
 		img, width, height = shrinkImage(img)
-		resized = true
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -159,7 +147,6 @@ func readImage(ctx context.Context, path string, data []byte, wireLimit int) (co
 		mime = core.MIMEJPEG
 	}
 
-	sum := sha256.Sum256(payload)
 	part := core.ImagePart{
 		Source:       path,
 		MIME:         mime,
@@ -167,44 +154,11 @@ func readImage(ctx context.Context, path string, data []byte, wireLimit int) (co
 		SourceHeight: cfg.Height,
 		Width:        width,
 		Height:       height,
-		Bytes:        len(payload),
-		SHA256:       hex.EncodeToString(sum[:]),
-		Resized:      resized,
 		Rotated:      rotated,
 		Data:         payload,
 	}
 
-	return core.ToolOutput{Text: describeImage(part), Images: []core.ImagePart{part}}, nil
-}
-
-// describeImage is the one-line notice and result text for one image.
-func describeImage(p core.ImagePart) string {
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "%s image: %dx%d", strings.ToUpper(nameOf(strings.TrimPrefix(p.MIME, "image/"))), p.SourceWidth, p.SourceHeight)
-	if p.Width != p.SourceWidth || p.Height != p.SourceHeight {
-		_, _ = fmt.Fprintf(&b, " -> %dx%d", p.Width, p.Height)
-	}
-	var notes []string
-	if p.Rotated {
-		notes = append(notes, "orientation corrected")
-	}
-	if p.Resized {
-		notes = append(notes, "resized")
-	}
-	if len(notes) > 0 {
-		b.WriteString("; " + strings.Join(notes, ", "))
-	}
-	_, _ = fmt.Fprintf(&b, "; source: %s", p.Source)
-
-	return b.String()
-}
-
-func nameOf(format string) string {
-	if format == "" {
-		return "image"
-	}
-
-	return format
+	return core.ToolOutput{Text: part.Describe() + "; source: " + path, Images: []core.ImagePart{part}}, nil
 }
 
 // applyOrientation rewrites a raster according to the EXIF orientation. The

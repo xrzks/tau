@@ -25,11 +25,10 @@ type Replay struct {
 	History     []core.Message
 	// Repairs are synthetic results for calls that never resolved. A resuming
 	// process writes them to the file before it continues.
-	Repairs           []core.Message
-	Seq               int
-	Usage             *core.Usage
-	ImagesUnavailable int
-	Compactions       int
+	Repairs     []core.Message
+	Seq         int
+	Usage       *core.Usage
+	Compactions int
 	// PromptTokens is the last prompt size that describes the active context;
 	// a compaction resets it just as the live loop does.
 	PromptTokens int
@@ -111,11 +110,10 @@ type sessionLine struct {
 	Cwd   string `json:"cwd"`
 	Type  string `json:"type"`
 
-	Role   core.Role        `json:"role"`
-	Text   string           `json:"text"`
-	Calls  []core.CallPart  `json:"calls"`
-	Usage  *core.Usage      `json:"usage"`
-	Images []core.ImagePart `json:"images"`
+	Role  core.Role       `json:"role"`
+	Text  string          `json:"text"`
+	Calls []core.CallPart `json:"calls"`
+	Usage *core.Usage     `json:"usage"`
 	// Call, Out, Err and Intr are the one result a version 2 tool record
 	// carries on the line itself.
 	Call    string            `json:"call"`
@@ -210,7 +208,6 @@ func (r *Replay) apply(rec sessionLine) error {
 		r.Messages = nil
 		r.History = nil
 		r.Compactions = 0
-		r.ImagesUnavailable = 0
 		r.PromptTokens = 0
 		r.Usage = nil
 		return nil
@@ -239,26 +236,22 @@ func (r *Replay) apply(rec sessionLine) error {
 		if rec.Role == "" {
 			return fmt.Errorf("record at seq %d has neither a type nor a role", rec.Seq)
 		}
-		results, images := rec.Results, rec.Images
+		results := rec.Results
 		if results == nil && rec.Call != "" {
 			results = []core.ResultPart{{
 				CallID:      rec.Call,
 				Content:     rec.Out,
 				IsError:     rec.Err,
 				Interrupted: rec.Intr,
-				Images:      rec.Images,
 			}}
-			images = nil
 		}
-		msg, unavailable := restoreImages(core.Message{
+		msg := core.Message{
 			Role:    rec.Role,
 			Text:    rec.Text,
 			Calls:   rec.Calls,
 			Results: results,
-			Images:  images,
 			Usage:   rec.Usage,
-		})
-		r.ImagesUnavailable += unavailable
+		}
 		r.Messages = append(r.Messages, msg)
 		r.History = append(r.History, msg)
 		if rec.Usage != nil {
@@ -346,40 +339,4 @@ func (r *Replay) closeInterrupted() {
 	r.Messages = append(r.Messages, msg)
 	r.History = append(r.History, msg)
 	r.Repairs = append(r.Repairs, msg)
-}
-
-// restoreImages marks every persisted image as unavailable, keeping its
-// metadata and dropping the empty payload. The pixels were never written to the
-// transcript, and rereading the source could silently attach a changed file.
-func restoreImages(m core.Message) (core.Message, int) {
-	n := 0
-	if len(m.Images) > 0 {
-		m.Text = withNote(m.Text, missingImagesNote(m.Images))
-		n += len(m.Images)
-		m.Images = nil
-	}
-	for i := range m.Results {
-		if len(m.Results[i].Images) == 0 {
-			continue
-		}
-		m.Results[i].Content = withNote(m.Results[i].Content, missingImagesNote(m.Results[i].Images))
-		n += len(m.Results[i].Images)
-		m.Results[i].Images = nil
-	}
-
-	return m, n
-}
-
-// missingImagesNote is how a resumed transcript meets an image it cannot send.
-func missingImagesNote(images []core.ImagePart) string {
-	var b strings.Builder
-	b.WriteString("image unavailable after resume: the transcript stores only the metadata, so the pixels cannot be restored")
-	for _, p := range images {
-		_, _ = fmt.Fprintf(&b, "\n- %s %dx%d -> %dx%d, %d bytes, sha256 %s", p.MIME, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
-		if p.Source != "" {
-			_, _ = fmt.Fprintf(&b, ", source %s", p.Source)
-		}
-	}
-
-	return b.String()
 }

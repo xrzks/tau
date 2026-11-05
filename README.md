@@ -92,8 +92,8 @@ a screenshot, a diagram, an error dialog — ask the model to read the path and 
 calls `read` on it. PNG and JPEG are supported; the tool recognizes them by their
 bytes, so a misleading or missing extension does not matter. The result carries
 the picture itself to the model, plus one line naming the format, source
-dimensions, transmitted dimensions, and whether the picture was resized or its
-EXIF orientation corrected.
+and transmitted dimensions, and whether its EXIF orientation was corrected. When
+the two sets of dimensions differ, the transmitted picture was scaled to fit.
 
 ```text
 Explain the error in this screenshot:
@@ -124,12 +124,12 @@ oversized source must be reduced outside tau first, and animated PNG is rejected
 rather than silently reduced to its first frame. An image cannot be paged:
 supplying `offset` or `limit` to an image read is an error.
 
-Payloads live only in the conversation and in the requests in flight. Sessions
-record the path, MIME type, dimensions, byte count and SHA-256, never the encoded
-image; a resume marks those images unavailable instead of
-replaying them into pixels. A compaction summarizes the visual facts an image
-contributed before dropping it, so a later reread of a changed or deleted path
-sees the new file, not the old picture.
+Payloads live only in the conversation and in the requests in flight. A session
+records the read's own result text — the format, dimensions and source path — and
+nothing else about the image, so a resume carries that text without the pixels
+instead of silently replaying a path whose contents may have changed. A
+compaction shows the summarizer that same line, never the pixels, so visual facts
+survive as the summary's words.
 
 A read that would push the session over its image limits first tries one
 compaction of older history. If the image still does not fit — no legal
@@ -138,8 +138,8 @@ an explanatory result and the model continues without it. Start a new session,
 or read fewer or smaller images.
 
 Supported configuration: the default `deepseek-flash` model and the default
-`https://api.deepseek.com` endpoint, verified against tool-role image parts,
-streaming and replayed image history. Other models or endpoints are not claimed
+`https://api.deepseek.com` endpoint, verified against tool-role image parts and
+streaming. Other models or endpoints are not claimed
 to accept images; a rejection is reported as a failure with the provider's
 category rather than shown as a text-only success. Because the request body can
 echo image data, provider error text is withheld for image-bearing requests.
@@ -606,9 +606,9 @@ with `session is already in use`, including when it is the current session in
 the same process. Resume acquires the lock before reading or repairing the file.
 The operating system releases the lock if the owning process exits or crashes.
 
-Images keep only their metadata in the transcript, never their pixels. A resume
-therefore marks every image as unavailable, naming its source, dimensions and
-SHA-256, instead of silently rereading a path whose contents may have changed.
+A transcript keeps no image data. The read's result text names the picture, its
+dimensions and its source, and a resume carries that text without the pixels,
+so a path whose contents changed since is never silently replayed.
 
 A failure to create a fresh transcript or append during a run is not fatal.
 Opening or preparing a resumed transcript must succeed before the session is

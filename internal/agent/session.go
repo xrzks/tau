@@ -138,7 +138,6 @@ type messageRecord struct {
 	Out         string            `json:"out,omitempty"`
 	IsError     bool              `json:"err,omitempty"`
 	Interrupted bool              `json:"intr,omitempty"`
-	Images      []core.ImagePart  `json:"images,omitempty"`
 	Results     []core.ResultPart `json:"results,omitempty"`
 }
 
@@ -148,7 +147,7 @@ func (s *Session) Record(m core.Message) error {
 		return err
 	}
 
-	rec := messageRecord{Seq: s.stamp(), Role: m.Role, Text: m.Text, Calls: m.Calls, Usage: m.Usage, Images: m.Images}
+	rec := messageRecord{Seq: s.stamp(), Role: m.Role, Text: m.Text, Calls: m.Calls, Usage: m.Usage}
 	if m.Role == core.RoleAssistant {
 		rec.Ts = s.timestamp()
 	}
@@ -156,7 +155,7 @@ func (s *Session) Record(m core.Message) error {
 	case 0:
 	case 1:
 		r := clipResult(m.Results[0])
-		rec.Call, rec.Out, rec.IsError, rec.Interrupted, rec.Images = r.CallID, r.Content, r.IsError, r.Interrupted, r.Images
+		rec.Call, rec.Out, rec.IsError, rec.Interrupted = r.CallID, r.Content, r.IsError, r.Interrupted
 	default:
 		rec.Results = make([]core.ResultPart, len(m.Results))
 		for i, r := range m.Results {

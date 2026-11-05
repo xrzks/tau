@@ -3,9 +3,7 @@ package openai
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image"
@@ -32,8 +30,6 @@ func testImage(t testing.TB) core.ImagePart {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(buf.Bytes())
-
 	return core.ImagePart{
 		Source:       "/tmp/shot.png",
 		MIME:         "image/png",
@@ -41,10 +37,19 @@ func testImage(t testing.TB) core.ImagePart {
 		SourceHeight: 2,
 		Width:        3,
 		Height:       2,
-		Bytes:        buf.Len(),
-		SHA256:       hex.EncodeToString(sum[:]),
 		Data:         buf.Bytes(),
 	}
+}
+
+// imageRequest is one tool result carrying an image: the only shape the wire
+// accepts.
+func imageRequest(t testing.TB) core.Request {
+	t.Helper()
+
+	return core.Request{Messages: []core.Message{{
+		Role:    core.RoleTool,
+		Results: []core.ResultPart{{CallID: "c1", Content: "PNG image: 3x2", Images: []core.ImagePart{testImage(t)}}},
+	}}}
 }
 
 // capture sends req and returns the decoded request body the server saw.
@@ -187,47 +192,31 @@ func TestWireRequestCarriesOneImagePerResult(t *testing.T) {
 	}
 }
 
-func TestWireRequestCarriesUserRoleImages(t *testing.T) {
-	part := testImage(t)
-	body := capture(t, core.Request{Messages: []core.Message{
-		{Role: core.RoleUser, Text: "summary input", Images: []core.ImagePart{part}},
-	}})
+// A user message is text only: images reach the wire on a tool result alone.
+func TestWireRequestKeepsUserMessagesTextOnly(t *testing.T) {
+	body := capture(t, core.Request{Messages: []core.Message{{Role: core.RoleUser, Text: "summary input"}}})
 
-	ps := parts(t, messages(t, body)[0].(map[string]any))
-	if len(ps) != 2 || ps[0]["type"] != "text" || ps[1]["type"] != "image_url" {
-		t.Fatalf("parts = %#v", ps)
-	}
-}
-
-func TestWireRequestRejectsImagesInTheWrongPlace(t *testing.T) {
-	part := testImage(t)
-	for _, tc := range []struct {
-		name string
-		msg  core.Message
-	}{
-		{"assistant", core.Message{Role: core.RoleAssistant, Text: "hi", Images: []core.ImagePart{part}}},
-		{"system", core.Message{Role: core.RoleSystem, Text: "hi", Images: []core.ImagePart{part}}},
-		{"tool envelope", core.Message{Role: core.RoleTool, Images: []core.ImagePart{part}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := newWireRequest(core.Request{Messages: []core.Message{tc.msg}}); err == nil {
-				t.Fatal("images were accepted on the wrong role")
-			}
-		})
+	if got := messages(t, body)[0].(map[string]any)["content"]; got != "summary input" {
+		t.Fatalf("content = %#v, want the plain string", got)
 	}
 }
 
 func TestImageValidationRejectsBadPayloads(t *testing.T) {
 	valid := testImage(t)
+	results := func(images ...core.ImagePart) core.Request {
+		return core.Request{Messages: []core.Message{{
+			Role:    core.RoleTool,
+			Results: []core.ResultPart{{CallID: "c1", Images: images}},
+		}}}
+	}
 	cases := map[string]core.ImagePart{
 		"no payload":     {MIME: "image/png", Width: 1, Height: 1},
-		"wrong size":     {MIME: valid.MIME, Width: 3, Height: 2, Bytes: valid.Bytes + 1, Data: valid.Data},
-		"unsupported":    {MIME: "image/gif", Width: 3, Height: 2, Bytes: valid.Bytes, Data: valid.Data},
-		"zero dimension": {MIME: valid.MIME, Width: 0, Height: 2, Bytes: valid.Bytes, Data: valid.Data},
+		"unsupported":    {MIME: "image/gif", Width: 3, Height: 2, Data: valid.Data},
+		"zero dimension": {MIME: valid.MIME, Width: 0, Height: 2, Data: valid.Data},
 	}
 	for name, part := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := newWireRequest(core.Request{Messages: []core.Message{{Role: core.RoleUser, Images: []core.ImagePart{part}}}}); err == nil {
+			if _, err := newWireRequest(results(part)); err == nil {
 				t.Fatal("the invalid image was accepted")
 			}
 		})
@@ -237,14 +226,13 @@ func TestImageValidationRejectsBadPayloads(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = valid
 	}
-	if _, err := newWireRequest(core.Request{Messages: []core.Message{{Role: core.RoleUser, Images: tooMany}}}); err == nil {
+	if _, err := newWireRequest(results(tooMany...)); err == nil {
 		t.Fatal("too many images were accepted")
 	}
 
 	oversized := valid
 	oversized.Data = make([]byte, core.MaxImageBytes+1)
-	oversized.Bytes = len(oversized.Data)
-	if _, err := newWireRequest(core.Request{Messages: []core.Message{{Role: core.RoleUser, Images: []core.ImagePart{oversized}}}}); err == nil {
+	if _, err := newWireRequest(results(oversized)); err == nil {
 		t.Fatal("an image over the per-image cap was accepted")
 	}
 }
@@ -258,7 +246,6 @@ func TestOversizedRequestFailsBeforeTheNetwork(t *testing.T) {
 
 	big := testImage(t)
 	big.Data = make([]byte, core.MaxImageBytes)
-	big.Bytes = len(big.Data)
 	images := []core.ImagePart{big, big, big, big}
 	_, err := c.Stream(context.Background(), core.Request{Messages: []core.Message{{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c", Images: images}}}}})
 	if !errors.Is(err, core.ErrRequestTooLarge) {
@@ -326,9 +313,7 @@ func TestImageRequestHTTPErrorIsWithheld(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			_, err := c.Stream(context.Background(), core.Request{Messages: []core.Message{
-				{Role: core.RoleUser, Text: "look", Images: []core.ImagePart{testImage(t)}},
-			}})
+			_, err := c.Stream(context.Background(), imageRequest(t))
 			tc.check(t, err)
 		})
 	}
@@ -350,9 +335,7 @@ func TestImageRequestSSEErrorIsWithheld(t *testing.T) {
 		writeSSE(t, w, `{"error":{"message":"bad `+sentinel+`","type":"invalid_request_error"}}`)
 		writeSSE(t, w, "[DONE]")
 	})
-	stream, err := c.Stream(context.Background(), core.Request{Messages: []core.Message{
-		{Role: core.RoleUser, Text: "look", Images: []core.ImagePart{testImage(t)}},
-	}})
+	stream, err := c.Stream(context.Background(), imageRequest(t))
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -367,7 +350,6 @@ func TestImageRequestSSEErrorIsWithheld(t *testing.T) {
 func BenchmarkWireRequestWithImage(b *testing.B) {
 	part := testImage(b)
 	part.Data = make([]byte, core.MaxImageBytes)
-	part.Bytes = len(part.Data)
 	req := core.Request{Messages: []core.Message{
 		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "PNG image", Images: []core.ImagePart{part}}}},
 	}}

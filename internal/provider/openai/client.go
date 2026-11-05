@@ -154,12 +154,9 @@ func requestTooLarge(bytes, limit int) error {
 	return fmt.Errorf("provider: request is %d bytes; the limit is %d bytes: %w", bytes, limit, core.ErrRequestTooLarge)
 }
 
-// hasImages reports whether any message carries an image payload.
+// hasImages reports whether any result carries an image payload.
 func hasImages(req core.Request) bool {
 	for _, m := range req.Messages {
-		if len(m.Images) > 0 {
-			return true
-		}
 		for _, r := range m.Results {
 			if len(r.Images) > 0 {
 				return true
@@ -183,9 +180,6 @@ func estimateBytes(req core.Request) int {
 		for _, c := range m.Calls {
 			n += len(c.ID) + len(c.Name) + len(c.Args) + 128
 		}
-		for _, p := range m.Images {
-			n += imageBytes(p)
-		}
 		for _, r := range m.Results {
 			n += len(r.CallID) + len(r.Content) + 128
 			for _, p := range r.Images {
@@ -199,7 +193,7 @@ func estimateBytes(req core.Request) int {
 
 // imageBytes is one image's wire cost: base64 plus its escaped metadata.
 func imageBytes(p core.ImagePart) int {
-	return (len(p.Data)+2)/3*4 + len(p.Source)*2 + len(p.SHA256) + 512
+	return (len(p.Data)+2)/3*4 + len(p.Source)*2 + 512
 }
 
 // bounded wraps a response body in the idle watchdog, so every body read after
@@ -378,17 +372,10 @@ func newWireRequest(req core.Request) (wireRequest, error) {
 	for _, m := range req.Messages {
 		switch m.Role {
 		case core.RoleUser:
-			content, err := messageContent(m.Role, m.Text, m.Images)
-			if err != nil {
-				return out, err
-			}
-			if content != nil {
-				out.Messages = append(out.Messages, wireMessage{Role: "user", Content: content})
+			if m.Text != "" {
+				out.Messages = append(out.Messages, wireMessage{Role: "user", Content: m.Text})
 			}
 		case core.RoleAssistant:
-			if len(m.Images) > 0 {
-				return out, fmt.Errorf("provider: images are not allowed on an assistant message")
-			}
 			wm := wireMessage{Role: "assistant"}
 			if m.Text != "" {
 				wm.Content = m.Text
@@ -411,18 +398,12 @@ func newWireRequest(req core.Request) (wireRequest, error) {
 				out.Messages = append(out.Messages, wm)
 			}
 		case core.RoleSystem:
-			if len(m.Images) > 0 {
-				return out, fmt.Errorf("provider: images are not allowed on a system message")
-			}
 			if m.Text != "" {
 				out.Messages = append(out.Messages, wireMessage{Role: "system", Content: m.Text})
 			}
 		case core.RoleTool:
-			if len(m.Images) > 0 {
-				return out, fmt.Errorf("provider: images are not allowed on a tool message outside its results")
-			}
 			for _, result := range m.Results {
-				content, err := messageContent(core.RoleTool, result.Content, result.Images)
+				content, err := toolContent(result.Content, result.Images)
 				if err != nil {
 					return out, err
 				}
@@ -453,18 +434,16 @@ func newWireRequest(req core.Request) (wireRequest, error) {
 	return out, nil
 }
 
-// messageContent builds a message's wire content. Without images it is the plain
-// string the wire has always carried, including the empty string a tool result
-// sends; with images it is typed parts, data URL first and metadata text after.
-func messageContent(role core.Role, text string, images []core.ImagePart) (any, error) {
-	if err := validateImages(role, images); err != nil {
+// toolContent builds a tool result's wire content. Without images it is the
+// plain string the wire has always carried, including the empty string an empty
+// result sends; with images it is typed parts, data URL first and metadata text
+// after. Images reach the wire only here, on a tool result, so this is both the
+// role rule and the one place a payload is validated.
+func toolContent(text string, images []core.ImagePart) (any, error) {
+	if err := core.ValidateImages(images); err != nil {
 		return nil, fmt.Errorf("provider: %w", err)
 	}
 	if len(images) == 0 {
-		if role == core.RoleUser && text == "" {
-			return nil, nil
-		}
-
 		return text, nil
 	}
 
@@ -480,24 +459,6 @@ func messageContent(role core.Role, text string, images []core.ImagePart) (any, 
 	}
 
 	return parts, nil
-}
-
-// validateImages enforces the role rule at the wire boundary and applies the
-// shared payload invariants, so a malformed history fails locally instead of
-// being sent.
-func validateImages(role core.Role, images []core.ImagePart) error {
-	if len(images) == 0 {
-		return nil
-	}
-	if role != core.RoleUser && role != core.RoleTool {
-		return fmt.Errorf("images are not allowed on a %s message", role)
-	}
-
-	return core.ValidateImages(images, core.ImageLimits{
-		MaxImages:     core.MaxActiveImages,
-		MaxBytes:      core.MaxImageBytes,
-		MaxTotalBytes: core.MaxActiveImageBytes,
-	})
 }
 
 // dataURL builds the inline data URL. This is the only place base64 exists.

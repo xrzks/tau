@@ -419,16 +419,8 @@ func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (cor
 
 		return out, isErr
 	}
-	// The batch bounds its own payloads; the session-wide totals are imageBudget's
-	// account, so no total is passed here.
-	if err := core.ValidateImages(out.Images, core.ImageLimits{
-		MaxImages: core.MaxActiveImages,
-		MaxBytes:  core.MaxImageBytes,
-	}); err != nil {
-		out.Images = nil
-
-		return core.ToolOutput{Text: withNote(out.Text, "image not attached: "+err.Error())}, true
-	}
+	// The session-wide account is imageBudget's; payload validity is checked
+	// once, at the wire.
 	if reason := a.imageBudget(out.Images); reason != "" {
 		// One compaction of the older part of the transcript, with the current
 		// turn and this pending batch outside the summary input.
@@ -469,10 +461,6 @@ func (a *Agent) imageBudget(extra []core.ImagePart) string {
 func (a *Agent) activeImages() (int, int) {
 	count, bytes := 0, 0
 	for _, m := range a.messages {
-		for _, p := range m.Images {
-			count++
-			bytes += len(p.Data)
-		}
 		for _, r := range m.Results {
 			for _, p := range r.Images {
 				count++

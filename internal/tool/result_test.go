@@ -137,7 +137,7 @@ func TestResultTail(t *testing.T) {
 // The image description is the only thing a successful read result says, so the
 // result pane keeps it even though the preview stays empty.
 func TestSummariseReadImageKeepsTheDescription(t *testing.T) {
-	const text = "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png\n"
+	const text = "PNG image: 4x3 -> 2x1; source: /tmp/shot.png\n"
 
 	res := Summarise("read", text, false)
 	if len(res.Lines) != 1 || res.Lines[0] != strings.TrimSpace(text) {

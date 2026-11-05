@@ -133,7 +133,7 @@ func TestHeadlessImageNotice(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sink, finish := headlessSink(&stdout, &stderr)
 	call := core.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
-	text := "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png"
+	text := "PNG image: 4x3 -> 2x1; source: /tmp/shot.png"
 
 	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "/tmp/shot.png", Started: true}})
 	sink(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: text}})

@@ -5,6 +5,8 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -56,10 +58,6 @@ type Message struct {
 	Text    string       `json:"text,omitempty"`
 	Calls   []CallPart   `json:"calls,omitempty"`
 	Results []ResultPart `json:"results,omitempty"`
-	// Images carries pictures for an internal harness request, such as a
-	// summary window. The canonical transcript keeps read images on results;
-	// only a user message may carry images here.
-	Images []ImagePart `json:"images,omitempty"`
 	// Usage is the token accounting for the step that produced an assistant message.
 	Usage *Usage `json:"usage,omitempty"`
 }
@@ -80,31 +78,45 @@ type ResultPart struct {
 	// the user cancelled the run, or the process ended before the tool returned.
 	Interrupted bool `json:"interrupted,omitempty"`
 	// Images are the pictures this result carries, in order. They are only set
-	// on a successful call, and only a read produces them.
-	Images []ImagePart `json:"images,omitempty"`
+	// on a successful call, and only a read produces them. Nothing here reaches
+	// a transcript: an image lives in the conversation until the process ends.
+	Images []ImagePart `json:"-"`
 }
 
-// ImagePart is one encoded image: the pixels a read returned or a summary
-// request carries. Data holds the encoded bytes and is never serialized, so
-// sessions keep the metadata and drop the payload.
+// ImagePart is one encoded image: the pixels a read returned. Everything about
+// it is memory only, except the dimensions and the source path the read already
+// reports in the result text.
 type ImagePart struct {
 	// Source is the path the read actually opened.
-	Source string `json:"source,omitempty"`
-	MIME   string `json:"mime"`
+	Source string
+	MIME   string
 	// SourceWidth and SourceHeight are the raster dimensions as decoded, before
 	// any orientation correction. Width and Height are what was transmitted.
-	SourceWidth  int `json:"source_width,omitempty"`
-	SourceHeight int `json:"source_height,omitempty"`
-	Width        int `json:"width"`
-	Height       int `json:"height"`
-	// Bytes is the encoded payload size, excluding base64 expansion.
-	Bytes int `json:"bytes"`
-	// SHA256 is the hex digest of the encoded payload.
-	SHA256  string `json:"sha256"`
-	Resized bool   `json:"resized,omitempty"`
-	Rotated bool   `json:"rotated,omitempty"`
+	SourceWidth  int
+	SourceHeight int
+	Width        int
+	Height       int
+	// Rotated reports an applied EXIF orientation. It cannot be derived from the
+	// dimensions: a mirror keeps them.
+	Rotated bool
 	// Data is the encoded payload. Consumers treat it as immutable.
-	Data []byte `json:"-"`
+	Data []byte
+}
+
+// Describe is the one metadata line for an image: format, source and transmitted
+// dimensions, plus the orientation note. The call site adds its own provenance,
+// such as the source path or the call it belongs to.
+func (p ImagePart) Describe() string {
+	name := strings.ToUpper(strings.TrimPrefix(p.MIME, "image/"))
+	s := fmt.Sprintf("%s image: %dx%d", name, p.SourceWidth, p.SourceHeight)
+	if p.Width != p.SourceWidth || p.Height != p.SourceHeight {
+		s += fmt.Sprintf(" -> %dx%d", p.Width, p.Height)
+	}
+	if p.Rotated {
+		s += "; orientation corrected"
+	}
+
+	return s
 }
 
 // ToolOutput is what one tool call returns: text plus the images it produced.

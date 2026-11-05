@@ -86,10 +86,10 @@ func TestReadPNGReturnsPixels(t *testing.T) {
 	if part.MIME != "image/png" || part.Width != 4 || part.Height != 3 || part.SourceWidth != 4 || part.SourceHeight != 3 {
 		t.Fatalf("metadata = %+v", part)
 	}
-	if part.Source != path || part.Bytes != len(part.Data) || part.SHA256 == "" {
+	if part.Source != path {
 		t.Fatalf("metadata = %+v", part)
 	}
-	if part.Resized || part.Rotated {
+	if part.Rotated {
 		t.Fatalf("flags = %+v, want none", part)
 	}
 	if want := fmt.Sprintf("PNG image: 4x3; source: %s", path); out.Text != want {
@@ -250,15 +250,15 @@ func TestImagePagingArgumentsAreRejected(t *testing.T) {
 func TestImageResizePreservesAspectRatio(t *testing.T) {
 	wide := image.NewNRGBA(image.Rect(0, 0, 4096, 1))
 	path := imageFile(t, "wide.png", encodePNG(t, wide))
-	part := mustReadImage(t, path).Images[0]
-	if part.Width != 2048 || part.Height != 1 || !part.Resized {
+	out := mustReadImage(t, path)
+	if part := out.Images[0]; part.Width != 2048 || part.Height != 1 || !strings.Contains(out.Text, "4096x1 -> 2048x1") {
 		t.Fatalf("metadata = %+v, want 2048x1 resized", part)
 	}
 
 	tall := image.NewNRGBA(image.Rect(0, 0, 1, 4096))
 	path = imageFile(t, "tall.png", encodePNG(t, tall))
-	part = mustReadImage(t, path).Images[0]
-	if part.Width != 1 || part.Height != 2048 || !part.Resized {
+	out = mustReadImage(t, path)
+	if part := out.Images[0]; part.Width != 1 || part.Height != 2048 || !strings.Contains(out.Text, "1x4096 -> 1x2048") {
 		t.Fatalf("metadata = %+v, want 1x2048 resized", part)
 	}
 }
@@ -266,7 +266,7 @@ func TestImageResizePreservesAspectRatio(t *testing.T) {
 func TestSmallImagesAreNotUpscaled(t *testing.T) {
 	path := imageFile(t, "small.png", encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 100, 50))))
 	part := mustReadImage(t, path).Images[0]
-	if part.Width != 100 || part.Height != 50 || part.Resized {
+	if part.Width != 100 || part.Height != 50 {
 		t.Fatalf("metadata = %+v, want an untouched 100x50", part)
 	}
 }
@@ -586,11 +586,11 @@ func BenchmarkReadImageWorstAccepted(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		out, err := readImage(context.Background(), "/tmp/large.png", data, 0)
+		out, err := readImage(context.Background(), "/tmp/large.png", "png", data, 0)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if len(out.Images) != 1 || !out.Images[0].Resized {
+		if len(out.Images) != 1 || out.Images[0].Width != maxImageEdge {
 			b.Fatal("the benchmark no longer exercises resizing")
 		}
 	}

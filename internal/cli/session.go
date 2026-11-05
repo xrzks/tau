@@ -295,9 +295,6 @@ func resumeNotices(replay *agent.Replay) []string {
 		text += "; the final record was incomplete and was dropped"
 	}
 	notices := []string{text}
-	if replay.ImagesUnavailable > 0 {
-		notices = append(notices, fmt.Sprintf("%d image(s) from the transcript are unavailable: the pixels were never stored, and tau did not reread their sources", replay.ImagesUnavailable))
-	}
 
 	return notices
 }
