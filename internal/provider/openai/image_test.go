@@ -11,9 +11,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"log"
 	"net/http"
-	"net/http/httptest"
+
 	"strings"
 	"testing"
 
@@ -362,56 +361,6 @@ func TestImageRequestSSEErrorIsWithheld(t *testing.T) {
 	_, _, _, err = collectResult(t, stream)
 	if err == nil || strings.Contains(err.Error(), "SUPERSECRETPAYLOAD") {
 		t.Fatalf("error = %v, want the payload withheld", err)
-	}
-}
-
-func TestImageRequestDebugLogHasMetadataOnly(t *testing.T) {
-	var buf bytes.Buffer
-	part := testImage(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, textFrame(t, "ok"))
-		writeSSE(t, w, finishFrame(t, "stop"))
-		writeSSE(t, w, "[DONE]")
-	}))
-	t.Cleanup(srv.Close)
-	c := New(Config{APIKey: "test", BaseURL: srv.URL, Log: log.New(&buf, "", 0)})
-
-	stream, err := c.Stream(context.Background(), core.Request{Messages: []core.Message{
-		{Role: core.RoleTool, Results: []core.ResultPart{{CallID: "c1", Content: "PNG", Images: []core.ImagePart{part}}}},
-	}})
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
-	}
-	collect(t, stream)
-
-	logged := buf.String()
-	if strings.Contains(logged, "base64") || strings.Contains(logged, base64.StdEncoding.EncodeToString(part.Data)) {
-		t.Fatalf("log carries the payload: %s", logged)
-	}
-	for _, want := range []string{"image payloads withheld", part.SHA256, part.Source, "3x2"} {
-		if !strings.Contains(logged, want) {
-			t.Fatalf("log = %q, want %q", logged, want)
-		}
-	}
-}
-
-func TestTextOnlyDebugLogIsUnchanged(t *testing.T) {
-	var buf bytes.Buffer
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(t, w, textFrame(t, "ok"))
-		writeSSE(t, w, finishFrame(t, "stop"))
-		writeSSE(t, w, "[DONE]")
-	}))
-	t.Cleanup(srv.Close)
-	c := New(Config{APIKey: "test", BaseURL: srv.URL, Log: log.New(&buf, "", 0)})
-
-	stream, err := c.Stream(context.Background(), core.Request{Messages: []core.Message{{Role: core.RoleUser, Text: "hello"}}})
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
-	}
-	collect(t, stream)
-	if !strings.Contains(buf.String(), `"hello"`) || strings.Contains(buf.String(), "withheld") {
-		t.Fatalf("log = %q, want the full body", buf.String())
 	}
 }
 

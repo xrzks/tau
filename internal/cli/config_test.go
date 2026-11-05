@@ -58,9 +58,9 @@ func TestConfigResolution(t *testing.T) {
 		},
 		{
 			name:  "flags override environment",
-			args:  []string{"-p", "hello", "--model", "flag-model", "--base-url", "https://flag.example.com", "--reasoning-effort", "max", "--debug"},
+			args:  []string{"-p", "hello", "--model", "flag-model", "--base-url", "https://flag.example.com", "--reasoning-effort", "max"},
 			model: "env-model", baseURL: "https://env.example.com", effort: "invalid",
-			want: config{prompt: "hello", headless: true, model: "flag-model", baseURL: "https://flag.example.com", effort: "max", debug: true},
+			want: config{prompt: "hello", headless: true, model: "flag-model", baseURL: "https://flag.example.com", effort: "max"},
 		},
 		{
 			name:  "empty flags fall back to environment",
@@ -160,7 +160,7 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 			t.Setenv("DEEPSEEK_API_KEY", tc.apiKey)
 
 			var stdout, stderr bytes.Buffer
-			args := append([]string{"-p", "hi", "--debug"}, tc.args...)
+			args := append([]string{"-p", "hi"}, tc.args...)
 			if code := Main(args, &stdout, &stderr); code != 2 {
 				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 			}

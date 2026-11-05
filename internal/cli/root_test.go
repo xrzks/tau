@@ -262,7 +262,7 @@ func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeErr := errors.New("first output error")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
-			sink, finish := headlessSink(stdout, io.Discard, nil)
+			sink, finish := headlessSink(stdout, io.Discard)
 			sink(agent.Event{Kind: agent.EventTextDelta, Text: tc.text})
 			if err := finish(); !errors.Is(err, writeErr) {
 				t.Fatalf("finish() = %v, want %v", err, writeErr)
@@ -279,7 +279,7 @@ func TestHeadlessSinkReturnsFirstOutputError(t *testing.T) {
 
 func TestHeadlessSinkReportsToolErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
+	sink, _ := headlessSink(&stdout, &stderr)
 
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom\nexit code 1", IsError: true})
 	sink(agent.Event{Kind: agent.EventCallEnd, Text: "ok"})

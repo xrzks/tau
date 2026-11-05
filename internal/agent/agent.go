@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"strings"
 	"time"
@@ -43,7 +42,6 @@ type Config struct {
 	// ContextBudget is the model's context window in tokens.
 	ContextBudget int
 	Events        Events
-	Log           *log.Logger
 	// Session, when set, receives every message appended to the transcript.
 	Session *Session
 }
@@ -76,6 +74,8 @@ type Agent struct {
 	// readOnly and modeSeen hold the posture the transcript was last told about.
 	readOnly bool
 	modeSeen bool
+	// sessionWarned reports that the transcript write failure was announced.
+	sessionWarned bool
 	// promptTokens is the size of the last prompt the provider reported.
 	promptTokens int
 }
@@ -122,8 +122,8 @@ func (a *Agent) Reset() {
 	}
 
 	if hadMessages && a.cfg.Session != nil {
-		if err := a.cfg.Session.RecordNew(); err != nil && a.cfg.Log != nil {
-			a.cfg.Log.Printf("session: %v", err)
+		if err := a.cfg.Session.RecordNew(); err != nil {
+			a.warnSession(err)
 		}
 	}
 }
@@ -161,8 +161,8 @@ func (a *Agent) RecordConfig() {
 		return
 	}
 	readOnly := a.cfg.Mode.ReadOnly()
-	if err := a.cfg.Session.RecordConfig(SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}); err != nil && a.cfg.Log != nil {
-		a.cfg.Log.Printf("session: %v", err)
+	if err := a.cfg.Session.RecordConfig(SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}); err != nil {
+		a.warnSession(err)
 	}
 }
 
@@ -284,10 +284,6 @@ func (a *Agent) step(ctx context.Context, system string, compactions *int) (stri
 			return text, calls, usage, err
 		}
 		if _, cerr := a.compact(ctx); cerr != nil {
-			if a.cfg.Log != nil {
-				a.cfg.Log.Printf("compact: %v", cerr)
-			}
-
 			return text, calls, usage, err
 		}
 		*compactions = *compactions + 1
@@ -300,9 +296,7 @@ func (a *Agent) compactIfFull(ctx context.Context) {
 	if a.promptTokens < a.compactAt() {
 		return
 	}
-	if _, err := a.compact(ctx); err != nil && a.cfg.Log != nil {
-		a.cfg.Log.Printf("compact: %v", err)
-	}
+	_, _ = a.compact(ctx)
 }
 
 // compactAt is the prompt size in tokens that triggers a compaction.
@@ -467,9 +461,7 @@ func (a *Agent) admit(ctx context.Context, out core.ToolOutput, isErr bool) (cor
 	if reason := a.imageBudget(out.Images); reason != "" {
 		// One compaction of the older part of the transcript, with the current
 		// turn and this pending batch outside the summary input.
-		if _, err := a.compact(ctx); err != nil && a.cfg.Log != nil {
-			a.cfg.Log.Printf("compact: %v", err)
-		}
+		_, _ = a.compact(ctx)
 		if reason = a.imageBudget(out.Images); reason != "" {
 			out.Images = nil
 
@@ -559,10 +551,6 @@ func (a *Agent) startCall(call core.CallPart) tool.Meta {
 // execCall runs one tool with its effective timeout, applies the output
 // budget to its text and returns the result.
 func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (core.ToolOutput, bool) {
-	if a.cfg.Log != nil {
-		a.cfg.Log.Printf("tool %s args=%s", call.Name, call.Args)
-	}
-
 	timeout := a.toolTimeout
 	if meta.Timeout > 0 {
 		timeout = meta.Timeout
@@ -649,9 +637,20 @@ func (a *Agent) append(msg core.Message) {
 	if a.cfg.Session == nil {
 		return
 	}
-	if err := a.cfg.Session.Record(msg); err != nil && a.cfg.Log != nil {
-		a.cfg.Log.Printf("session: %v", err)
+	if err := a.cfg.Session.Record(msg); err != nil {
+		a.warnSession(err)
 	}
+}
+
+// warnSession announces a transcript write failure once per agent. The run
+// carries on without a transcript, so this notice is the only sign the user
+// gets that nothing from here on is being saved.
+func (a *Agent) warnSession(err error) {
+	if a.sessionWarned {
+		return
+	}
+	a.sessionWarned = true
+	a.emit(Event{Kind: EventNotice, Text: "transcript not saved: " + err.Error()})
 }
 
 func (a *Agent) emit(e Event) {

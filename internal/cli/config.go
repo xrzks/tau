@@ -26,7 +26,6 @@ type config struct {
 	model    string
 	baseURL  string
 	effort   string
-	debug    bool
 	headless bool
 	apiKey   string
 	system   string
@@ -52,7 +51,6 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 512000; overrides TAU_CONTEXT_BUDGET)"},
 			&cli.BoolFlag{Name: "continue", Destination: &cfg.continueSession, Usage: "resume the newest session in this directory"},
 			&cli.StringFlag{Name: "resume", Destination: &cfg.resume, Usage: "resume the session with this id (the transcript file stem)"},
-			&cli.BoolFlag{Name: "debug", Destination: &cfg.debug, Usage: "write a debug log under the state directory"},
 		},
 		Writer:    stderr,
 		ErrWriter: stderr,

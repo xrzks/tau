@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -348,3 +349,39 @@ func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
 		}
 	}
 }
+
+// A transcript that cannot be written does not stop the run, so the one notice
+// is the only sign the conversation is not being saved. A second failure stays
+// quiet, and so does a third: one broken file is one problem.
+func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
+	var notices []string
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "one"}}},
+		{chunks: []core.Chunk{{Text: "two"}}},
+	}}
+	a := New(Config{
+		Provider: p,
+		Model:    "test",
+		System:   "system",
+		Session:  NewSession(failingWriter{}, Info{Session: "s"}),
+		Events: func(e Event) {
+			if e.Kind == EventNotice {
+				notices = append(notices, e.Text)
+			}
+		},
+	})
+
+	for range 2 {
+		if err := a.Run(context.Background(), "hi"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	}
+
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "transcript not saved: ") {
+		t.Fatalf("notices = %q, want one transcript warning", notices)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

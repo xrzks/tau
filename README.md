@@ -39,11 +39,10 @@ tau                      # interactive TUI
 tau -p "fix the tests"   # headless, one turn
 tau --continue           # resume the newest session in this directory
 tau --resume <id>        # resume a session by its transcript id
-tau -p "..." --debug     # also log under $XDG_STATE_HOME/tau/logs/
 ```
 
 Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`,
-`--continue`, `--resume` and `-debug`. Launcher flags precede them and are
+`--continue` and `--resume`. Launcher flags precede them and are
 described under "Container boundary".
 
 A failed tool call keeps its call line, marked as failed, plus one hint row;
@@ -126,8 +125,8 @@ rather than silently reduced to its first frame. An image cannot be paged:
 supplying `offset` or `limit` to an image read is an error.
 
 Payloads live only in the conversation and in the requests in flight. Sessions
-and debug logs record the path, MIME type, dimensions, byte count and SHA-256,
-never the encoded image; a resume marks those images unavailable instead of
+record the path, MIME type, dimensions, byte count and SHA-256, never the encoded
+image; a resume marks those images unavailable instead of
 replaying them into pixels. A compaction summarizes the visual facts an image
 contributed before dropping it, so a later reread of a changed or deleted path
 sees the new file, not the old picture.
@@ -143,8 +142,7 @@ Supported configuration: the default `deepseek-flash` model and the default
 streaming and replayed image history. Other models or endpoints are not claimed
 to accept images; a rejection is reported as a failure with the provider's
 category rather than shown as a text-only success. Because the request body can
-echo image data, provider error text is withheld for image-bearing requests, and
-the debug log carries metadata only.
+echo image data, provider error text is withheld for image-bearing requests.
 
 The Raycast clipboard path above works without changes on macOS: the sandbox
 mounts that one directory read-only at its real path (see
@@ -204,7 +202,7 @@ The environment is a short allowlist, not a copy of the host's: `COLORTERM`,
 `TAU_BASE_URL`, `TAU_REASONING_EFFORT`, `TAU_SYSTEM_PROMPT_FILE`),
 `DEEPSEEK_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, plus whatever `TAU_SANDBOX_ENV`
 names. `XDG_STATE_HOME` is set, not forwarded, to the resolved parent of the
-mounted state directory, so transcripts and logs land in the mount even when the
+mounted state directory, so transcripts land in the mount even when the
 host path contains a symlink. `TAU_SYSTEM_PROMPT_FILE` is forwarded unchanged, so the file is readable
 only if it lies under a mounted path. `TERM` is rewritten to `xterm-256color`
 (or kept as `dumb`) because the pty belongs to Podman and the image carries
@@ -603,7 +601,7 @@ SHA-256, instead of silently rereading a path whose contents may have changed.
 
 A failure to create a fresh transcript or append during a run is not fatal.
 Opening or preparing a resumed transcript must succeed before the session is
-adopted. Like debug logs, transcripts are never pruned.
+adopted. Transcripts are never pruned.
 
 ## License
 

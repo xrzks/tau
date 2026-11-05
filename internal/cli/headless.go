@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strings"
 
 	"github.com/xrzks/tau/internal/agent"
@@ -19,7 +18,7 @@ const failureTail = 20
 // headlessSink returns the event sink for headless runs plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
 // prompt.
-func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, func() error) {
+func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 	out := bufio.NewWriter(stdout)
 	wrote, newline := false, true
 	var outputErr error
@@ -70,9 +69,6 @@ func headlessSink(stdout, stderr io.Writer, logger *log.Logger) (agent.Events, f
 			}
 			for _, line := range rows {
 				fmt.Fprintf(stderr, "  %s\n", line)
-			}
-			if !e.IsError && logger != nil {
-				logger.Printf("[tool] done (%d bytes)", len(e.Text))
 			}
 		case agent.EventNotice:
 			fmt.Fprintf(stderr, "[notice] %s\n", e.Text)

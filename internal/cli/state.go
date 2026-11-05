@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -18,23 +17,6 @@ func createStateFile(dir, name string) (*os.File, error) {
 	}
 
 	return os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-}
-
-func openLog(enabled bool) (*log.Logger, *os.File) {
-	if !enabled {
-		return nil, nil
-	}
-	f, err := createStateFile(logDir(), time.Now().Format("20060102T150405.000")+".log")
-	if err != nil {
-		return nil, nil
-	}
-
-	return log.New(f, "", log.LstdFlags), f
-}
-
-// logDir returns the directory holding debug logs.
-func logDir() string {
-	return filepath.Join(stateDir(), "logs")
 }
 
 // sessionDir returns the directory holding session transcripts.

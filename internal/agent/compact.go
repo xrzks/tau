@@ -102,8 +102,8 @@ func (a *Agent) compact(ctx context.Context) (Compaction, error) {
 			Kept:    c.Kept,
 			Summary: summary,
 			Task:    task != nil,
-		}); err != nil && a.cfg.Log != nil {
-			a.cfg.Log.Printf("session: %v", err)
+		}); err != nil {
+			a.warnSession(err)
 		}
 	}
 	a.emit(Event{Kind: EventCompacted, Compaction: &c})

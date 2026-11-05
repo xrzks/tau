@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 
@@ -13,45 +12,26 @@ import (
 )
 
 func TestHeadlessSinkToolOutput(t *testing.T) {
-	for _, debug := range []bool{false, true} {
-		name := "without debug"
-		if debug {
-			name = "with debug"
-		}
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr, debugLog bytes.Buffer
-			var logger *log.Logger
-			if debug {
-				logger = log.New(&debugLog, "", 0)
-			}
-			sink, finish := headlessSink(&stdout, &stderr, logger)
-			call := &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
+	var stdout, stderr bytes.Buffer
+	sink, finish := headlessSink(&stdout, &stderr)
+	call := &core.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
 
-			sink(agent.Event{Kind: agent.EventTextDelta, Text: "answer"})
-			sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "file.go"})
-			sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "é"})
-			sink(agent.Event{Kind: agent.EventCallEnd, Text: ""})
-			sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom", IsError: true})
-			sink(agent.Event{Kind: agent.EventCallEnd, IsError: true})
-			if err := finish(); err != nil {
-				t.Fatal(err)
-			}
+	sink(agent.Event{Kind: agent.EventTextDelta, Text: "answer"})
+	sink(agent.Event{Kind: agent.EventCallStart, Call: call, Summary: "file.go"})
+	sink(agent.Event{Kind: agent.EventCallEnd, Call: call, Text: "é"})
+	sink(agent.Event{Kind: agent.EventCallEnd, Text: ""})
+	sink(agent.Event{Kind: agent.EventCallEnd, Text: "boom", IsError: true})
+	sink(agent.Event{Kind: agent.EventCallEnd, IsError: true})
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
 
-			if got := stdout.String(); got != "answer\n" {
-				t.Fatalf("stdout = %q, want only the answer", got)
-			}
-			want := "[tool] read file.go\n[tool] read -> 1 line\n[tool] error: boom\n[tool] error\n"
-			if got := stderr.String(); got != want {
-				t.Fatalf("stderr = %q, want %q", got, want)
-			}
-			wantLog := ""
-			if debug {
-				wantLog = "[tool] done (2 bytes)\n"
-			}
-			if got := debugLog.String(); got != wantLog {
-				t.Fatalf("debug log = %q, want %q", got, wantLog)
-			}
-		})
+	if got := stdout.String(); got != "answer\n" {
+		t.Fatalf("stdout = %q, want only the answer", got)
+	}
+	want := "[tool] read file.go\n[tool] read -> 1 line\n[tool] error: boom\n[tool] error\n"
+	if got := stderr.String(); got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 
@@ -59,7 +39,7 @@ func TestHeadlessSinkToolOutput(t *testing.T) {
 // open the rest afterwards, so the tail is the only copy there is.
 func TestHeadlessSinkResults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
+	sink, _ := headlessSink(&stdout, &stderr)
 
 	bash := &core.CallPart{Name: "bash"}
 	sink(agent.Event{Kind: agent.EventCallEnd, Call: bash, Text: "ok\n"})
@@ -80,7 +60,7 @@ func TestHeadlessSinkResults(t *testing.T) {
 // belongs to.
 func TestHeadlessFailureTailIsBounded(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr, nil)
+	sink, _ := headlessSink(&stdout, &stderr)
 
 	text := strings.Repeat("line\n", failureTail+5)
 	sink(agent.Event{Kind: agent.EventCallEnd, Call: &core.CallPart{Name: "bash"}, Text: text, IsError: true})
@@ -130,7 +110,7 @@ func TestHeadlessSinkRemarks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			sink, finish := headlessSink(&stdout, &stderr, nil)
+			sink, finish := headlessSink(&stdout, &stderr)
 
 			sink(tc.event)
 			if err := finish(); err != nil {
@@ -151,7 +131,7 @@ func TestHeadlessSinkRemarks(t *testing.T) {
 // successful read preview is intentionally hidden.
 func TestHeadlessImageNotice(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, finish := headlessSink(&stdout, &stderr, nil)
+	sink, finish := headlessSink(&stdout, &stderr)
 	call := &core.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
 	text := "PNG image: 4x3 -> 2x1; resized; source: /tmp/shot.png"
 

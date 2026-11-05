@@ -50,7 +50,6 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 	opts.Provider = openai.New(openai.Config{
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
-		Log:     opts.Log,
 	})
 	opts.Tools = tool.Default(tool.Config{
 		APIKey:  cfg.apiKey,
@@ -77,13 +76,6 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	// Read-only mode is a session property that /ro flips, so one value is shared by
 	// the tool set and the TUI.
 	mode := tool.NewMode(tool.SandboxAvailable())
-
-	logger, logFile := openLog(cfg.debug)
-	defer func() {
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-	}()
 
 	// Leaving the boundary is per invocation: the session records it and the
 	// transcript says so once. Running inside somebody else's container is not
@@ -135,7 +127,6 @@ func run(cfg config, stdout, stderr io.Writer) int {
 			// new session announces the same files again.
 			Instructions: agent.LoadInstructions(cwd),
 			Events:       events,
-			Log:          logger,
 			Session:      session,
 		}, ask)
 		if replay != nil {
@@ -208,7 +199,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	sink, finish := headlessSink(stdout, stderr, logger)
+	sink, finish := headlessSink(stdout, stderr)
 	// Headless has no prompt to draw a form in, so the ask tool is withheld.
 	err := makeAgent(sink, nil).Run(ctx, cfg.prompt)
 	outputErr := finish()

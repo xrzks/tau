@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,7 +37,6 @@ type Config struct {
 	HTTPClient *http.Client
 	// IdleTimeout bounds the gap between bytes read from an open stream.
 	IdleTimeout time.Duration
-	Log         *log.Logger
 }
 
 // Client is an OpenAI-compatible chat/completions provider.
@@ -47,7 +45,6 @@ type Client struct {
 	baseURL     string
 	http        *http.Client
 	idleTimeout time.Duration
-	log         *log.Logger
 }
 
 // New returns a client.
@@ -73,7 +70,6 @@ func New(cfg Config) *Client {
 		baseURL:     base,
 		http:        hc,
 		idleTimeout: idle,
-		log:         cfg.Log,
 	}
 }
 
@@ -110,15 +106,6 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-
-	if c.log != nil {
-		if images {
-			// A serialized image must never reach a log: log metadata only.
-			c.log.Printf("provider request (image payloads withheld): %s", imageLog(req))
-		} else {
-			c.log.Printf("provider request: %s", body)
-		}
-	}
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
@@ -208,24 +195,6 @@ func estimateBytes(req core.Request) int {
 // imageBytes is one image's wire cost: base64 plus its escaped metadata.
 func imageBytes(p core.ImagePart) int {
 	return (len(p.Data)+2)/3*4 + len(p.Source)*2 + len(p.SHA256) + 512
-}
-
-// imageLog is the metadata-only projection of a request that carries images.
-func imageLog(req core.Request) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "model=%s messages=%d tools=%d", req.Model, len(req.Messages), len(req.Tools))
-	for _, m := range req.Messages {
-		for _, p := range m.Images {
-			fmt.Fprintf(&b, "\n  %s image: %s %dx%d -> %dx%d bytes=%d sha256=%s", m.Role, p.Source, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
-		}
-		for _, r := range m.Results {
-			for _, p := range r.Images {
-				fmt.Fprintf(&b, "\n  result %s image: %s %dx%d -> %dx%d bytes=%d sha256=%s", r.CallID, p.Source, p.SourceWidth, p.SourceHeight, p.Width, p.Height, p.Bytes, p.SHA256)
-			}
-		}
-	}
-
-	return b.String()
 }
 
 // bounded wraps a response body in the idle watchdog, so every body read after
