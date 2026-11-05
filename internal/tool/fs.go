@@ -58,7 +58,9 @@ func allCRLF(data []byte) bool {
 }
 
 // writeAtomic writes data via a temp file in the destination directory so a crash
-// cannot leave a half-written file.
+// cannot leave a half-written file. The temp file is synced before the rename and
+// the directory after it, so power loss cannot persist the rename without the
+// data.
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	if len(data) > maxFileBytes {
 		return fmt.Errorf("content is %d bytes; the limit is %d bytes", len(data), maxFileBytes)
@@ -87,6 +89,10 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -94,5 +100,19 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 
+	syncDir(dir)
+
 	return nil
+}
+
+// syncDir flushes the directory entry so a completed rename survives power loss.
+// Best effort: not every platform or filesystem allows syncing a directory.
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+
+	_ = d.Sync()
 }
