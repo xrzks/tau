@@ -13,6 +13,18 @@ RUN apt-get update \
  && ln -s "$(command -v fdfind)" /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
 
+# Tectonic ships as a static musl binary; Debian bookworm has no package for it.
+ARG TECTONIC_VERSION=0.17.0
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64 ;; \
+      arm64) arch=aarch64 ;; \
+      *) echo "tectonic: unsupported architecture" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${arch}-unknown-linux-musl.tar.gz" \
+      | tar -xz -C /tmp \
+ && install -m 755 /tmp/tectonic /usr/local/bin/tectonic \
+ && rm /tmp/tectonic
+
 # Named volumes at runtime preserve the Go caches between sessions.
 ENV PATH=/usr/local/go/bin:$PATH \
     GOPATH=/tmp/go \

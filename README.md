@@ -237,12 +237,21 @@ nested launch the common directory or ancestor metadata that discovery needs.
 Ordinary checkouts, linked worktrees, and launches from nested directories all
 keep their index, objects, refs, hooks, and config readable, so `status`, `log`,
 `diff`, `ls-files`, and the file picker work. A nested launch exposes the
-ancestor's Git metadata, **not** its other working files.
+ancestor's Git metadata and its `AGENTS.md` files, **not** its other working
+files. Guidance loads from the project root down, so those files are mounted
+individually and read-only; a symlinked one is left out with a warning, because
+it could point anywhere on the host.
 
 The mount is the protection rather than a list of protected paths: hooks,
 `core.pager` and `core.fsmonitor` in config, `core.hooksPath`, and config
-`include.path` targets cannot be modified, renamed, or created from inside,
-because bind mounts cannot be written. **Staging and committing happen on the
+`include.path` and `includeIf` targets cannot be modified, renamed, or created
+from inside, because bind mounts cannot be written. The launcher resolves the
+effective `core.hooksPath` and every include target on the host, following the
+include chain and its conditions; one that lands in the writable launch or state
+directory is mounted read-only at its real path, and a missing or symlinked one
+there refuses the launch rather than leaving a writable hook or include behind.
+A bare repository has no working tree, so it has nothing to write and the launch
+directory itself is mounted read-only. **Staging and committing happen on the
 host**; `git add` fails at the read-only index.
 `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` keeps discovery working across the bind
 mounts, `GIT_OPTIONAL_LOCKS=0` stops Git from attempting the index refresh it
@@ -393,13 +402,17 @@ filename and no other: a root file plus, optionally, one in any subdirectory.
 At startup tau loads `AGENTS.md` from the project root down to the working
 directory, where the project root is the nearest directory at or above it
 holding a `.git` entry (without one, the working directory is the root). Those
-files are added to the system prompt in that order. During a run, an `AGENTS.md`
+files are added to the system prompt in that order. Launched from a nested
+directory, the sandbox mounts the ancestor files read-only, so the guidance
+above the working directory loads there too. During a run, an `AGENTS.md`
 in a subdirectory loads the first time a tool names a path under that
 directory: `read`, `write` and `edit` are the signals, and `bash` is not parsed
 for paths, so reading the file is how a turn asks for it. The new guidance
 arrives as a system message after the turn's tool results. Every file that
 loads is reported once as a notice: at startup for the up-front files, and when
-it arrives for a scoped one.
+it arrives for a scoped one. `/new` reads the up-front files again, so guidance
+edited during a session takes effect, and reports them again in the cleared
+transcript.
 
 Guidance is framed as guidance in every case: it applies to the work, cannot
 override the user's request, tau's own rules or a safety decision, and where two

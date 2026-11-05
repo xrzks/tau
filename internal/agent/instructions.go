@@ -167,19 +167,23 @@ func (i *Instructions) load(dir string) InstructionLoad {
 	return InstructionLoad{Files: []InstructionFile{f}}
 }
 
-// resetScoped forgets the subdirectory guidance, so a new session announces it
-// again when its tools touch those directories. The up-front files stay.
-func (i *Instructions) resetScoped() {
+// reset reloads the guidance for a new session: the up-front files are read
+// from disk again, so an AGENTS.md edited during the session is not stale, and
+// the subdirectory guidance is forgotten so it announces itself again when a
+// tool touches those directories.
+func (i *Instructions) reset() {
 	if i == nil {
 		return
 	}
-	i.files = i.files[:i.rootCount]
-	i.seen = make(map[string]bool, i.rootCount)
+	i.files = nil
+	i.seen = make(map[string]bool)
+	i.rootSkip = nil
 	i.total = 0
-	for _, f := range i.files {
-		i.seen[f.Path] = true
-		i.total += len(f.Text)
+	for _, dir := range dirsBetween(i.root, i.cwd) {
+		load := i.load(dir)
+		i.rootSkip = append(i.rootSkip, load.Omitted...)
 	}
+	i.rootCount = len(i.files)
 }
 
 // display names a file relative to the project root.

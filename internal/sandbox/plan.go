@@ -106,7 +106,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	}
 	p.Extra = strings.Fields(os.Getenv("TAU_SANDBOX_ARGS"))
 
-	if err := p.addMount(work, work, false); err != nil {
+	g := gitRepo(work)
+	// A bare repository has no working tree: the launch directory is its Git
+	// directory, so it holds metadata only and must not be mounted writable.
+	bare := g.dir != "" && g.top == ""
+
+	if err := p.addMount(work, work, bare); err != nil {
 		return nil, err
 	}
 	if err := p.addMount(state, state, false); err != nil {
@@ -125,7 +130,6 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	// Git metadata is read-only as a whole, which is what keeps hooks, config
 	// and the index out of reach. A worktree's .git is a file, and a nested
 	// launch inherits only metadata.
-	g := gitRepo(work)
 	switch {
 	case g.dir != "":
 		if g.top != "" {
@@ -148,6 +152,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		}
 	}
 
+	// Project guidance loads from the project root down to the working
+	// directory, so a nested launch needs the ancestor files too.
+	if err := p.addInstructionMounts(work, g.top); err != nil {
+		return nil, err
+	}
+
 	if gitconfig := filepath.Join(home, ".gitconfig"); exists(gitconfig) {
 		if err := p.addMount(gitconfig, gitconfig, true); err != nil {
 			return nil, err
@@ -163,6 +173,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	}
 
 	if err := p.addRaycastClipboard(home); err != nil {
+		return nil, err
+	}
+
+	// Git reads hooks and included config from paths that may sit outside the
+	// metadata mount, including inside the writable workdir.
+	if err := p.protectGitPaths(work, g); err != nil {
 		return nil, err
 	}
 
@@ -185,6 +201,40 @@ func (p *launch) addMount(src, dst string, ro bool) error {
 	}
 	p.mounted[dst] = ro
 	p.Mounts = append(p.Mounts, mount{src: src, dst: dst, ro: ro})
+
+	return nil
+}
+
+// instructionName matches the one file name the agent reads as project
+// guidance.
+const instructionName = "AGENTS.md"
+
+// addInstructionMounts mounts the AGENTS.md files between the project root and
+// the working directory read-only. Guidance loads from the root down to the
+// working directory, but a nested launch mounts only that directory, so without
+// these the ancestor files would be silently skipped. These files are the only
+// ancestor working files the launch reveals.
+func (p *launch) addInstructionMounts(work, root string) error {
+	if root == "" {
+		return nil
+	}
+	// The climb starts above the working directory, whose own file is already
+	// inside the writable workdir mount, and stops at the project root.
+	for dir := filepath.Dir(work); within(dir, root); dir = filepath.Dir(dir) {
+		path := filepath.Join(dir, instructionName)
+		switch fi, err := os.Lstat(path); {
+		case err == nil && fi.Mode()&os.ModeSymlink != 0:
+			// Following it could reveal a file from anywhere on the host.
+			p.warn(fmt.Sprintf("project guidance %s is a symlink; not mounting it", path))
+		case err == nil && fi.Mode().IsRegular():
+			if err := p.addMount(path, path, true); err != nil {
+				return err
+			}
+		}
+		if dir == root {
+			break
+		}
+	}
 
 	return nil
 }
@@ -397,14 +447,18 @@ func gitRepo(work string) gitInfo {
 	if _, err := exec.LookPath("git"); err != nil {
 		return gitInfo{}
 	}
-	// One call answers all three, in this order, on a checkout that is a
-	// repository at all; anything else leaves the fields empty.
-	lines := strings.Split(strings.TrimRight(output("git", "-C", work, "rev-parse",
-		"--absolute-git-dir", "--git-common-dir", "--show-toplevel"), "\n"), "\n")
-	if len(lines) != 3 || lines[0] == "" {
+	// Two calls: a bare repository has a Git directory but no worktree, so
+	// --show-toplevel fails there while the metadata still needs mounting.
+	dirs := strings.Split(strings.TrimRight(output("git", "-C", work, "rev-parse",
+		"--absolute-git-dir", "--git-common-dir"), "\n"), "\n")
+	if len(dirs) != 2 || dirs[0] == "" {
 		return gitInfo{}
 	}
-	info := gitInfo{dir: lines[0], common: lines[1], top: lines[2]}
+	info := gitInfo{
+		dir:    dirs[0],
+		common: dirs[1],
+		top:    strings.TrimRight(output("git", "-C", work, "rev-parse", "--show-toplevel"), "\n"),
+	}
 	if !filepath.IsAbs(info.common) {
 		info.common = filepath.Join(work, info.common)
 	}

@@ -107,14 +107,19 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context. A session
-// records the boundary when there was a conversation to end.
+// Reset drops the conversation, so the next Run starts a new context, and
+// re-reads the project guidance, announcing it again because the transcript it
+// was announced into is gone. A session records the boundary when there was a
+// conversation to end.
 func (a *Agent) Reset() {
 	hadMessages := len(a.messages) > 0
 	a.messages = nil
 	a.modeSeen = false
 	a.promptTokens = 0
-	a.cfg.Instructions.resetScoped()
+	a.cfg.Instructions.reset()
+	for _, notice := range a.cfg.Instructions.Notices() {
+		a.emit(Event{Kind: EventNotice, Text: notice})
+	}
 
 	if hadMessages && a.cfg.Session != nil {
 		if err := a.cfg.Session.RecordNew(); err != nil && a.cfg.Log != nil {

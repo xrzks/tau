@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,8 @@ func TestPodman(t *testing.T) {
 				}
 			}
 			run = append(run, "--entrypoint=/bin/sh", image, "-eu", "-c", probe, "probe",
-				f.common, f.gitdir, f.state, f.secret, fmt.Sprint(c.nested), f.parent, f.root)
+				f.common, f.gitdir, f.state, f.secret, fmt.Sprint(c.nested), f.parent, f.root,
+				filepath.Join(f.root, instructionName))
 			cmd := exec.Command(args[0], run...)
 			cmd.Dir = f.cwd
 			cmd.Env = originalEnv
@@ -64,7 +66,7 @@ func TestPodman(t *testing.T) {
 }
 
 const probe = `
-common=$1 gitdir=$2 state=$3 secret=$4 nested=$5 parent=$6 top=$7
+common=$1 gitdir=$2 state=$3 secret=$4 nested=$5 parent=$6 top=$7 guidance=$8
 blocked() {
     if "$@" 2>/dev/null; then
         echo "unexpectedly allowed: $*" >&2
@@ -124,5 +126,10 @@ test -s .env.example
 test -s .env.sample
 test -s .env.template
 test ! -e "$secret"
-if [ "$nested" = true ]; then test ! -e "$parent"; fi
+if [ "$nested" = true ]; then
+    test ! -e "$parent"
+    # Ancestor guidance loads inside, and only that one ancestor file.
+    test -s "$guidance"
+    blocked sh -c 'printf changed >> "$1"' probe "$guidance"
+fi
 `

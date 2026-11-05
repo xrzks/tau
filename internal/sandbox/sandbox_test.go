@@ -84,6 +84,9 @@ func newFixture(t *testing.T, c bubbleCase) *fixture {
 	f.parent = filepath.Join(f.root, "parent-working-secret")
 	putFile(t, f.secret, "not available in container\n")
 	putFile(t, f.parent, "parent working file\n")
+	// Guidance sits at the project root: inside the workdir for a root launch,
+	// above it for a nested one.
+	putFile(t, filepath.Join(f.root, instructionName), "fixture project guidance\n")
 	for _, name := range []string{".env", ".env.local", ".env.example", ".env.sample", ".env.template"} {
 		putFile(t, filepath.Join(f.cwd, name), "fixture secret\n")
 	}
@@ -279,6 +282,15 @@ func assertCommand(t *testing.T, f *fixture, c bubbleCase, args []string) {
 			}
 		}
 	}
+	// Ancestor guidance is mounted because a nested launch loads instructions
+	// from the project root down; the working directory's own file is already
+	// covered by its writable mount.
+	guidance := filepath.Join(f.root, instructionName)
+	if c.nested {
+		wantMount(guidance, guidance, true)
+	} else if _, ok := mounts[guidance]; ok {
+		t.Errorf("redundant guidance mount inside the workdir: %s", guidance)
+	}
 	// Only the workdir, state, ephemeral home and Go volumes may be writable.
 	for dst, m := range mounts {
 		switch dst {
@@ -291,6 +303,57 @@ func assertCommand(t *testing.T, f *fixture, c bubbleCase, args []string) {
 				t.Errorf("unexpected writable/broad mount: %+v", m)
 			}
 		}
+	}
+}
+
+// Guidance loads from the project root down to the working directory, so every
+// ancestor directory with a file has to be mounted, not just the root.
+func TestPlanMountsEveryAncestorInstruction(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "ordinary", git: true})
+	middle := filepath.Join(f.root, "middle")
+	deep := filepath.Join(middle, "deep")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(middle, instructionName), "middle guidance\n")
+	t.Chdir(deep)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts := bubbleMounts(t, p.argv())
+	for _, dir := range []string{f.root, middle} {
+		path := filepath.Join(dir, instructionName)
+		if m, ok := mounts[path]; !ok || m != (bubbleMount{path, path, true}) {
+			t.Errorf("guidance mount %s = %+v (present %v), want read-only", path, m, ok)
+		}
+	}
+	if len(p.Warnings) != 0 {
+		t.Fatalf("warnings = %v", p.Warnings)
+	}
+}
+
+// A symlinked guidance file could point anywhere on the host, so it stays out
+// and the launch says so instead of skipping it silently.
+func TestPlanSkipsSymlinkedInstructions(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "ordinary nested", nested: true, git: true})
+	path := filepath.Join(f.root, instructionName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.secret, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(f.cwd)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bubbleMounts(t, p.argv())[path]; ok {
+		t.Errorf("symlinked guidance mounted: %s", path)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "is a symlink") {
+		t.Fatalf("warnings = %v, want one about a symlink", p.Warnings)
 	}
 }
 

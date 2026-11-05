@@ -324,7 +324,41 @@ func TestRunSystemPromptCarriesInstructions(t *testing.T) {
 	}
 }
 
-func TestInstructionsResetScopedReloadsOnAccess(t *testing.T) {
+// /new keeps the process, so a root AGENTS.md edited during the session has to
+// be read again for the next turn, and announced again because the transcript it
+// was announced into is gone.
+func TestResetReloadsProjectInstructions(t *testing.T) {
+	dir := t.TempDir()
+	writeInstructions(t, dir, "old rules\n")
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []core.Chunk{{Text: "ok"}}},
+		{chunks: []core.Chunk{{Text: "ok"}}},
+	}}
+	var notices []string
+	a := New(Config{Provider: p, Model: "test", System: "system", Instructions: LoadInstructions(dir),
+		Events: func(e Event) {
+			if e.Kind == EventNotice {
+				notices = append(notices, e.Text)
+			}
+		}})
+
+	if err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	writeInstructions(t, dir, "new rules\n")
+	a.Reset()
+	if len(notices) != 1 || notices[0] != "project instructions: AGENTS.md" {
+		t.Fatalf("notices after reset = %v, want one naming the file", notices)
+	}
+	if err := a.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("Run after reset: %v", err)
+	}
+	if system := p.reqs[1].System; !strings.Contains(system, "new rules") || strings.Contains(system, "old rules") {
+		t.Fatalf("system prompt after reset = %q, want the guidance as it is on disk now", system)
+	}
+}
+
+func TestInstructionsResetReloadsTheUpFrontFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeInstructions(t, dir, "root rules\n")
 	writeInstructions(t, filepath.Join(dir, "a"), "a rules\n")
@@ -333,9 +367,10 @@ func TestInstructionsResetScopedReloadsOnAccess(t *testing.T) {
 	if load := i.Access("a/file.go"); len(load.Files) != 1 {
 		t.Fatalf("first access = %v, want a/AGENTS.md", instructionNames(load.Files))
 	}
-	i.resetScoped()
-	if got := i.section(); strings.Contains(got, "a rules") || !strings.Contains(got, "root rules") {
-		t.Fatalf("section after reset = %q, want only the root file", got)
+	writeInstructions(t, dir, "new root rules\n")
+	i.reset()
+	if got := i.section(); strings.Contains(got, "a rules") || !strings.Contains(got, "new root rules") || strings.Contains(got, "\n\nroot rules") {
+		t.Fatalf("section after reset = %q, want only the root file as it is now", got)
 	}
 	if load := i.Access("a/file.go"); len(load.Files) != 1 {
 		t.Fatalf("access after reset = %v, want a/AGENTS.md again", instructionNames(load.Files))

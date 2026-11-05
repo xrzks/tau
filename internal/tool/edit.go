@@ -93,9 +93,11 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, e
 	}
 
 	content := string(data)
+	// Decided once: every replacement in the batch writes into the same file.
+	crlfFile := allCRLF(data)
 	reps := make([]replacement, 0, len(a.Edits))
 	for i, pair := range a.Edits {
-		r, msg := locate(content, a.Path, pair)
+		r, msg := locate(content, a.Path, crlfFile, pair)
 		if msg != "" {
 			if label := a.label(i); label != "" {
 				msg = label + ": " + msg
@@ -146,7 +148,7 @@ func (a editArgs) label(i int) string {
 
 // locate finds one replacement in content, validating it as it goes. It returns
 // an error message rather than an error so the caller can label it.
-func locate(content, path string, pair editPair) (replacement, string) {
+func locate(content, path string, crlfFile bool, pair editPair) (replacement, string) {
 	if pair.Old == "" {
 		return replacement{}, "old must not be empty"
 	}
@@ -155,27 +157,28 @@ func locate(content, path string, pair editPair) (replacement, string) {
 	}
 
 	old, newText := pair.Old, *pair.New
-	positions := matchPositions(content, old)
-	if len(positions) == 0 && strings.Contains(content, "\r\n") && !strings.Contains(old, "\r") {
+	if crlfFile {
+		// An all-CRLF file stays all CRLF, so inserted text has to be CRLF too,
+		// whichever form of old matches below.
+		newText = crlf(newText)
+	}
+
+	positions, total := matchPositions(content, old)
+	if total == 0 && strings.Contains(content, "\r\n") && !strings.Contains(old, "\r") {
 		// CRLF checkout: read hands the model LF lines, so match and write the
 		// CRLF form rather than failing on an invisible carriage return.
-		old = strings.ReplaceAll(old, "\n", "\r\n")
-		newText = strings.ReplaceAll(newText, "\n", "\r\n")
-		positions = matchPositions(content, old)
+		old = crlf(old)
+		newText = crlf(newText)
+		positions, total = matchPositions(content, old)
 	}
-	switch len(positions) {
+	switch total {
 	case 0:
 		return replacement{}, fmt.Sprintf("old text not found in %s", path)
 	case 1:
 	default:
-		lines := make([]string, len(positions))
-		for i, pos := range positions {
-			lines[i] = strconv.Itoa(lineAt(content, pos))
-		}
-
 		return replacement{}, fmt.Sprintf(
-			"old text matched %d times at lines %s in %s; include more context to make it unique",
-			len(positions), strings.Join(lines, ", "), path,
+			"old text matched %d times %s in %s; include more context to make it unique",
+			total, matchLines(content, positions, total), path,
 		)
 	}
 
@@ -205,20 +208,54 @@ func overlapping(content, path string, reps []replacement) string {
 	return ""
 }
 
-// matchPositions returns every start offset of old in content, including
-// overlapping ones, so ambiguous matches such as "aa" in "aaa" are reported
-// as ambiguous instead of silently accepted.
-func matchPositions(content, old string) []int {
+// crlf normalises every line ending in s to CRLF, so text read handed the model
+// as LF goes back into an all-CRLF file intact.
+func crlf(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// maxMatchLines bounds how many matched lines one error names, so an ambiguous
+// one-character old in a large file cannot produce a huge message.
+const maxMatchLines = 10
+
+// matchPositions returns the start offsets of the first maxMatchLines matches of
+// old in content, plus how many there are in total. Overlapping matches count, so
+// "aa" in "aaa" is reported as ambiguous instead of silently accepted.
+func matchPositions(content, old string) ([]int, int) {
 	var out []int
+	total := 0
 	for off := 0; off <= len(content)-len(old); {
 		i := strings.Index(content[off:], old)
 		if i < 0 {
 			break
 		}
-		out = append(out, off+i)
+		total++
+		if len(out) < maxMatchLines {
+			out = append(out, off+i)
+		}
 		off += i + 1
 	}
-	return out
+
+	return out, total
+}
+
+// matchLines names the lines the recorded matches start on, in one pass over
+// content, and says how many further matches were left out.
+func matchLines(content string, positions []int, total int) string {
+	lines := make([]string, len(positions))
+	line, at := 1, 0
+	for i, pos := range positions {
+		line += strings.Count(content[at:pos], "\n")
+		at = pos
+		lines[i] = strconv.Itoa(line)
+	}
+
+	list := "at lines " + strings.Join(lines, ", ")
+	if more := total - len(positions); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+
+	return list
 }
 
 func lineAt(content string, pos int) int {

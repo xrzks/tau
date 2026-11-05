@@ -166,3 +166,30 @@ func TestEditMatchesCRLF(t *testing.T) {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
 }
+
+// An old that needs no CRLF form to match still gets its new text normalised, so
+// a single-line replacement cannot leave the file with mixed line endings.
+func TestEditWritesCRLFForALFMatch(t *testing.T) {
+	path := editFile(t, "one\r\ntwo\r\nthree\r\n")
+
+	if _, err := runEdit(t, path, `[{"old":"one","new":"first\ninserted"},{"old":"three","new":"x\r\ny"}]`); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if want := "first\r\ninserted\r\ntwo\r\nx\r\ny\r\n"; fileString(t, path) != want {
+		t.Fatalf("file = %q, want %q", fileString(t, path), want)
+	}
+}
+
+// A one-character old matches every line of a large file; the diagnostic names a
+// bounded number of lines instead of all of them.
+func TestEditAmbiguousMatchIsBounded(t *testing.T) {
+	path := editFile(t, strings.Repeat("a\n", 200000))
+
+	_, err := runEdit(t, path, `[{"old":"a","new":"b"}]`)
+	if err == nil {
+		t.Fatal("edit accepted an ambiguous old")
+	}
+	if want := "matched 200000 times at lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 199990 more"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want it to contain %q", err, want)
+	}
+}
