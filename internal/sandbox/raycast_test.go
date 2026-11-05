@@ -7,21 +7,18 @@ import (
 	"testing"
 )
 
-// raycastHost points hostOS at macOS for one test and restores it afterwards.
-func raycastHost(t *testing.T, goos string) {
-	t.Helper()
-	saved := hostOS
-	hostOS = goos
-	t.Cleanup(func() { hostOS = saved })
-}
-
 type raycastFixture struct {
 	home, work, state, binary, clipboard string
+	host                                 host
 }
 
-// newRaycastFixture builds an isolated launch: a home, a project outside it, a
-// state directory and the clipboard path beneath home.
-func newRaycastFixture(t *testing.T) raycastFixture {
+// mac is the host that plans the Raycast mount, so these tests need not run on
+// macOS.
+func mac() host { return host{goos: "darwin"} }
+
+// newRaycastFixture builds an isolated launch for one host: a home, a project
+// outside it, a state directory and the clipboard path beneath home.
+func newRaycastFixture(t *testing.T, h host) raycastFixture {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -33,6 +30,7 @@ func newRaycastFixture(t *testing.T) raycastFixture {
 		state:     filepath.Join(base, "state", "tau"),
 		binary:    filepath.Join(base, "bin", "tau-linux"),
 		clipboard: filepath.Join(base, "home", raycastClipboard),
+		host:      h,
 	}
 	for _, dir := range []string{f.home, f.work, f.state, filepath.Dir(f.binary)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -52,7 +50,7 @@ func newRaycastFixture(t *testing.T) raycastFixture {
 
 func (f raycastFixture) plan(t *testing.T) *launch {
 	t.Helper()
-	p, err := newLaunch(Options{Scratch: f.work}, f.binary)
+	p, err := newLaunch(Options{Scratch: f.work, host: f.host}, f.binary)
 	if err != nil {
 		t.Fatalf("newLaunch: %v", err)
 	}
@@ -72,8 +70,7 @@ func mountFor(p *launch, dst string) (mount, bool) {
 }
 
 func TestRaycastClipboardIsMountedReadOnly(t *testing.T) {
-	raycastHost(t, "darwin")
-	f := newRaycastFixture(t)
+	f := newRaycastFixture(t, mac())
 	if err := os.MkdirAll(f.clipboard, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +114,7 @@ func TestRaycastClipboardIsMountedReadOnly(t *testing.T) {
 }
 
 func TestMissingRaycastClipboardIsSilent(t *testing.T) {
-	raycastHost(t, "darwin")
-	f := newRaycastFixture(t)
+	f := newRaycastFixture(t, mac())
 
 	p := f.plan(t)
 	if _, ok := mountFor(p, f.clipboard); ok {
@@ -160,8 +156,7 @@ func TestRaycastClipboardProblemsWarnAndSkip(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raycastHost(t, "darwin")
-			f := newRaycastFixture(t)
+			f := newRaycastFixture(t, mac())
 			tc.setup(t, f)
 
 			p := f.plan(t)
@@ -182,8 +177,7 @@ func TestRaycastClipboardProblemsWarnAndSkip(t *testing.T) {
 
 func TestRaycastClipboardRefusesWritableOverlap(t *testing.T) {
 	t.Run("workdir inside", func(t *testing.T) {
-		raycastHost(t, "darwin")
-		f := newRaycastFixture(t)
+		f := newRaycastFixture(t, mac())
 		if err := os.MkdirAll(f.clipboard, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -192,21 +186,20 @@ func TestRaycastClipboardRefusesWritableOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err := newLaunch(Options{Scratch: f.work}, f.binary)
+		_, err := newLaunch(Options{Scratch: f.work, host: f.host}, f.binary)
 		if err == nil || !strings.Contains(err.Error(), "inside the Raycast clipboard") {
 			t.Fatalf("error = %v", err)
 		}
 	})
 
 	t.Run("state inside", func(t *testing.T) {
-		raycastHost(t, "darwin")
-		f := newRaycastFixture(t)
+		f := newRaycastFixture(t, mac())
 		if err := os.MkdirAll(f.clipboard, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_STATE_HOME", f.clipboard)
 
-		_, err := newLaunch(Options{Scratch: f.work}, f.binary)
+		_, err := newLaunch(Options{Scratch: f.work, host: f.host}, f.binary)
 		if err == nil || !strings.Contains(err.Error(), "state directory") {
 			t.Fatalf("error = %v", err)
 		}
@@ -214,8 +207,7 @@ func TestRaycastClipboardRefusesWritableOverlap(t *testing.T) {
 }
 
 func TestAncestorWorkdirKeepsTheNestedMount(t *testing.T) {
-	raycastHost(t, "darwin")
-	f := newRaycastFixture(t)
+	f := newRaycastFixture(t, mac())
 	if err := os.MkdirAll(f.clipboard, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -234,8 +226,7 @@ func TestAncestorWorkdirKeepsTheNestedMount(t *testing.T) {
 }
 
 func TestRaycastMountIsMacOSOnly(t *testing.T) {
-	raycastHost(t, "linux")
-	f := newRaycastFixture(t)
+	f := newRaycastFixture(t, host{goos: "linux"})
 	if err := os.MkdirAll(f.clipboard, 0o755); err != nil {
 		t.Fatal(err)
 	}

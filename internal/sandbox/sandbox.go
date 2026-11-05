@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -63,6 +64,35 @@ type Options struct {
 	Disable bool
 	DryRun  bool
 	Args    []string // arguments for tau
+
+	// host is the machine this launch was planned for, filled by parse. A test
+	// that plans another host sets its own.
+	host host
+}
+
+// host is what a launch observes about the machine it plans for.
+type host struct {
+	// goos names the OS the launch targets.
+	goos string
+	// markers are the files an engine leaves inside its containers.
+	markers []string
+}
+
+// thisHost is the machine this process runs on.
+func thisHost() host {
+	return host{goos: runtime.GOOS, markers: containerMarkers()}
+}
+
+// inside reports whether one of the engine markers exists, which means this
+// process already runs in a container.
+func (h host) inside() bool {
+	for _, marker := range h.markers {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // describesLaunch reports whether these flags ask for something that only
@@ -80,21 +110,28 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 
 		return 2
 	}
+
+	return execute(opts, stdout, stderr, run)
+}
+
+// execute runs one parsed launch request. It is separate from Main so a test can
+// hand it the host it observed itself.
+func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int {
 	// Asking for help gets help, even where Podman or an image is unavailable.
 	if isHelp(opts.Args) {
 		return run(opts.Args)
 	}
-	inside := Inside()
+	inContainer := opts.host.inside()
 	// Nothing is launched from inside a container, and --no-sandbox asks for no
 	// launch at all, so a flag that describes one has nowhere to apply. Dropping
 	// it silently would make a --dry-run print nothing, which looks like a dry
 	// run that allowed everything.
-	if (inside || opts.Disable) && opts.describesLaunch() {
+	if (inContainer || opts.Disable) && opts.describesLaunch() {
 		_, _ = fmt.Fprintln(stderr, "tau: --tmp and --dry-run need a launch, and this invocation launches nothing")
 
 		return 2
 	}
-	if inside {
+	if inContainer {
 		// --no-sandbox needs no error here: tau launches no container inside one,
 		// which is all that flag asks for. A container tau did not launch is not
 		// tau's boundary either, and saying nothing would leave an unconfined
@@ -142,24 +179,14 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 // containerMarkers are the files engines leave behind inside a container:
 // Podman writes the first, Docker the second. A file rather than an environment
 // variable, because a variable is too easy to leave exported, which would switch
-// the boundary off without saying so. A variable here so tests can point at their
-// own markers.
-var containerMarkers = []string{"/run/.containerenv", "/.dockerenv"}
-
-// Inside reports whether this process already runs in the container.
-func Inside() bool {
-	for _, marker := range containerMarkers {
-		if _, err := os.Stat(marker); err == nil {
-			return true
-		}
-	}
-
-	return false
+// the boundary off without saying so.
+func containerMarkers() []string {
+	return []string{"/run/.containerenv", "/.dockerenv"}
 }
 
 // parse consumes the launcher flags that precede tau's own.
 func parse(args []string) (Options, error) {
-	var opts Options
+	opts := Options{host: thisHost()}
 	for len(args) > 0 {
 		arg := args[0]
 		switch {

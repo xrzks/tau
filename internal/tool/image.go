@@ -32,10 +32,6 @@ const (
 	jpegQuality = 90
 )
 
-// imageWireLimit bounds one encoded payload. It is a variable so boundary tests
-// can lower it instead of generating an 8 MiB fixture.
-var imageWireLimit = core.MaxImageBytes
-
 // errImageTooLarge reports an encoded payload over the wire limit.
 var errImageTooLarge = errors.New("encoded image exceeds the byte limit")
 
@@ -75,8 +71,12 @@ func isHEIFBrand(brand string) bool {
 }
 
 // readImage turns one bounded file's bytes into a normalized image plus the
-// text that describes it. The original file is never written.
-func readImage(ctx context.Context, path string, data []byte) (core.ToolOutput, error) {
+// text that describes it. wireLimit bounds one encoded payload; zero means
+// core.MaxImageBytes. The original file is never written.
+func readImage(ctx context.Context, path string, data []byte, wireLimit int) (core.ToolOutput, error) {
+	if wireLimit <= 0 {
+		wireLimit = core.MaxImageBytes
+	}
 	if err := ctx.Err(); err != nil {
 		return core.ToolOutput{}, err
 	}
@@ -145,10 +145,10 @@ func readImage(ctx context.Context, path string, data []byte) (core.ToolOutput, 
 		return core.ToolOutput{}, err
 	}
 
-	payload, err := encodeImage(format, img)
+	payload, err := encodeImage(format, img, wireLimit)
 	if err != nil {
 		if errors.Is(err, errImageTooLarge) {
-			return core.ToolOutput{}, fmt.Errorf("%s: re-encoded image exceeds the %d byte limit; reduce the image's size or detail", path, imageWireLimit)
+			return core.ToolOutput{}, fmt.Errorf("%s: re-encoded image exceeds the %d byte limit; reduce the image's size or detail", path, wireLimit)
 		}
 
 		return core.ToolOutput{}, fmt.Errorf("%s: encode image: %w", path, err)
@@ -280,8 +280,8 @@ func scaledEdge(other, edge, longest int) int {
 
 // encodeImage re-encodes in the source's own format, bounded while writing so an
 // oversized payload never grows a full buffer first.
-func encodeImage(format string, img image.Image) ([]byte, error) {
-	w := &boundedBuffer{max: imageWireLimit}
+func encodeImage(format string, img image.Image, wireLimit int) ([]byte, error) {
+	w := &boundedBuffer{max: wireLimit}
 	var err error
 	switch format {
 	case "jpeg":

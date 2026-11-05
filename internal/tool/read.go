@@ -14,7 +14,10 @@ import (
 const maxReadLines = 2000
 
 // Read returns a text file's numbered lines, or a PNG/JPEG image's pixels.
-type Read struct{}
+type Read struct {
+	// wireLimit bounds one encoded image payload; zero means core.MaxImageBytes.
+	wireLimit int
+}
 
 // Name implements Tool.
 func (Read) Name() string { return "read" }
@@ -64,7 +67,7 @@ type readArgs struct {
 }
 
 // Run implements Tool.
-func (Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+func (r Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	a, err := decode[readArgs]("read", args)
 	if err != nil {
 		return core.ToolOutput{}, err
@@ -92,7 +95,7 @@ func (Read) Run(ctx context.Context, args json.RawMessage) (core.ToolOutput, err
 		if a.Offset.Set || a.Limit.Set {
 			return core.ToolOutput{}, fmt.Errorf("read: %s is a %s image; image reads cannot be paged with offset or limit", a.Path, format)
 		}
-		out, err := readImage(ctx, a.Path, data)
+		out, err := readImage(ctx, a.Path, data, r.wireLimit)
 		if err != nil {
 			return core.ToolOutput{}, fmt.Errorf("read: %w", err)
 		}

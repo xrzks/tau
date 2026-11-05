@@ -270,12 +270,10 @@ func TestOversizedRequestFailsBeforeTheNetwork(t *testing.T) {
 }
 
 func TestExactJSONByteLimit(t *testing.T) {
-	saved := requestLimit
-	requestLimit = 1500
-	t.Cleanup(func() { requestLimit = saved })
+	t.Parallel()
 
 	var calls int
-	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+	c := newTestClientConfig(t, Config{RequestLimit: 1500}, func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		writeSSE(t, w, finishFrame(t, "stop"))
 	})

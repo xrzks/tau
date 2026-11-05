@@ -339,12 +339,9 @@ func TestImageAlphaIsPreserved(t *testing.T) {
 }
 
 func TestEncodedImageLimitIsEnforced(t *testing.T) {
-	// The limit is lowered for the test instead of generating a payload over the
-	// real one: what is asserted is the bound and the error, not the fixture.
-	saved := imageWireLimit
-	imageWireLimit = 1000
-	t.Cleanup(func() { imageWireLimit = saved })
-
+	t.Parallel()
+	// The limit is lowered for this reader instead of generating a payload over
+	// the real one: what is asserted is the bound and the error, not the fixture.
 	rng := rand.New(rand.NewSource(1))
 	src := image.NewNRGBA(image.Rect(0, 0, 64, 64))
 	for i := range src.Pix {
@@ -352,7 +349,8 @@ func TestEncodedImageLimitIsEnforced(t *testing.T) {
 	}
 	path := imageFile(t, "noise.png", encodePNG(t, src))
 
-	_, err := runRead(t, path, "")
+	args := []byte(fmt.Sprintf(`{"path":%q}`, path))
+	_, err := (Read{wireLimit: 1000}).Run(context.Background(), args)
 	if err == nil || !strings.Contains(err.Error(), "byte limit") || !strings.Contains(err.Error(), "reduce") {
 		t.Fatalf("error = %v, want an actionable encoded-size error", err)
 	}
@@ -588,7 +586,7 @@ func BenchmarkReadImageWorstAccepted(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		out, err := readImage(context.Background(), "/tmp/large.png", data)
+		out, err := readImage(context.Background(), "/tmp/large.png", data, 0)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -612,7 +610,7 @@ func BenchmarkEncodeImageWorstEncoded(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		// Noise at this size is expected to reach the cap: the benchmark measures
 		// the bounded encoder, including its refusal.
-		if _, err := encodeImage("png", img); err != nil && !errors.Is(err, errImageTooLarge) {
+		if _, err := encodeImage("png", img, core.MaxImageBytes); err != nil && !errors.Is(err, errImageTooLarge) {
 			b.Fatal(err)
 		}
 	}

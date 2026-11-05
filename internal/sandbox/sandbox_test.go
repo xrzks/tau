@@ -585,10 +585,9 @@ func TestNoticeNamesEveryReason(t *testing.T) {
 }
 
 func TestMainRunsInProcessWhenUndesired(t *testing.T) {
-	outside(t)
 	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
 	args := []string{"--no-sandbox", "-p", "hi"}
-	code := Main(args, io.Discard, io.Discard, func(got []string) int {
+	code := mainOn(t, host{}, args, io.Discard, io.Discard, func(got []string) int {
 		if strings.Join(got, " ") != "-p hi" {
 			t.Errorf("inner args = %q, want the launcher flag stripped", got)
 		}
@@ -605,7 +604,7 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 	// A flag that describes a launch cannot be honoured when nothing is
 	// launched, and dropping it silently would make --dry-run print nothing.
 	for _, arg := range []string{"--dry-run", "--tmp=/scratch"} {
-		if code := Main([]string{"--no-sandbox", arg}, io.Discard, io.Discard, func([]string) int {
+		if code := mainOn(t, host{}, []string{"--no-sandbox", arg}, io.Discard, io.Discard, func([]string) int {
 			t.Errorf("%s reached the inner tau", arg)
 
 			return 0
@@ -615,13 +614,18 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 	}
 }
 
-// outside points the markers at nothing, so a test exercises the launch path
-// even when the suite itself runs in a container.
-func outside(t *testing.T) {
+// mainOn runs one launch request for the host the test names, which parse would
+// otherwise read from the machine the suite runs on. A zero host means the test
+// process is not in a container, wherever the suite runs.
+func mainOn(t *testing.T, h host, args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	t.Helper()
-	saved := containerMarkers
-	containerMarkers = nil
-	t.Cleanup(func() { containerMarkers = saved })
+	opts, err := parse(args)
+	if err != nil {
+		t.Fatalf("parse(%q): %v", args, err)
+	}
+	opts.host = h
+
+	return execute(opts, stdout, stderr, run)
 }
 
 func TestMainInsideContainerRunsInProcess(t *testing.T) {
@@ -629,12 +633,10 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 	t.Setenv(SandboxedEnv, "")
 	marker := filepath.Join(t.TempDir(), ".containerenv")
 	putFile(t, marker, "")
-	saved := containerMarkers
-	containerMarkers = []string{marker}
-	t.Cleanup(func() { containerMarkers = saved })
+	h := host{markers: []string{marker}}
 
 	called := false
-	if code := Main([]string{"-p", "hi"}, io.Discard, io.Discard, func(got []string) int {
+	if code := mainOn(t, h, []string{"-p", "hi"}, io.Discard, io.Discard, func(got []string) int {
 		called = true
 		if strings.Join(got, " ") != "-p hi" {
 			t.Errorf("inner args = %q", got)
@@ -647,7 +649,7 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 
 	// A launcher flag from inside is a mistake, not a second launch.
 	var stderr bytes.Buffer
-	if code := Main([]string{"--dry-run"}, io.Discard, &stderr, func([]string) int {
+	if code := mainOn(t, h, []string{"--dry-run"}, io.Discard, &stderr, func([]string) int {
 		t.Error("--dry-run reached the inner tau")
 
 		return 0
@@ -656,7 +658,7 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 	}
 
 	// --no-sandbox asks for no launch, which inside a container is already true.
-	if code := Main([]string{"--no-sandbox", "-p", "hi"}, io.Discard, io.Discard, func(got []string) int {
+	if code := mainOn(t, h, []string{"--no-sandbox", "-p", "hi"}, io.Discard, io.Discard, func(got []string) int {
 		if strings.Join(got, " ") != "-p hi" {
 			t.Errorf("inner args = %q", got)
 		}
@@ -672,13 +674,11 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 func TestMainInsideForeignContainerSaysSo(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), ".containerenv")
 	putFile(t, marker, "")
-	saved := containerMarkers
-	containerMarkers = []string{marker}
-	t.Cleanup(func() { containerMarkers = saved })
+	h := host{markers: []string{marker}}
 	t.Setenv(SandboxedEnv, "")
 	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
 
-	if code := Main([]string{"-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
+	if code := mainOn(t, h, []string{"-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
 		t.Fatalf("Main = %d", code)
 	}
 	if got := os.Getenv(NoSandboxEnv); got != ForeignReason {
@@ -688,7 +688,7 @@ func TestMainInsideForeignContainerSaysSo(t *testing.T) {
 	// Its own launch marks the container, and that is not an escape.
 	t.Setenv(NoSandboxEnv, "")
 	t.Setenv(SandboxedEnv, "1")
-	if code := Main([]string{"-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
+	if code := mainOn(t, h, []string{"-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
 		t.Fatalf("Main = %d", code)
 	}
 	if got := os.Getenv(NoSandboxEnv); got != "" {
@@ -699,7 +699,7 @@ func TestMainInsideForeignContainerSaysSo(t *testing.T) {
 	// reason: the flag is what the user asked for, not something tau infers.
 	t.Setenv(SandboxedEnv, "")
 	t.Setenv(NoSandboxEnv, "")
-	if code := Main([]string{"--no-sandbox", "-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
+	if code := mainOn(t, h, []string{"--no-sandbox", "-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
 		t.Fatalf("Main = %d", code)
 	}
 	if got := os.Getenv(NoSandboxEnv); got != DisabledReason {
@@ -712,18 +712,16 @@ func TestMainInsideForeignContainerSaysSo(t *testing.T) {
 func TestInsideRecognizesDocker(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), ".dockerenv")
 	putFile(t, marker, "")
-	saved := containerMarkers
-	containerMarkers = []string{filepath.Join(t.TempDir(), "absent"), marker}
-	t.Cleanup(func() { containerMarkers = saved })
-	if !Inside() {
-		t.Fatal("Inside() = false with a Docker container marker present")
+	h := host{markers: []string{filepath.Join(t.TempDir(), "absent"), marker}}
+	if !h.inside() {
+		t.Fatal("inside() = false with a Docker container marker present")
 	}
 }
 
 func TestMainHelpDoesNotNeedPodman(t *testing.T) {
 	for _, arg := range []string{"-h", "--help", "help"} {
 		called := false
-		if code := Main([]string{arg}, io.Discard, io.Discard, func(got []string) int {
+		if code := mainOn(t, host{}, []string{arg}, io.Discard, io.Discard, func(got []string) int {
 			called = true
 
 			return 0
@@ -734,11 +732,10 @@ func TestMainHelpDoesNotNeedPodman(t *testing.T) {
 }
 
 func TestMainDryRun(t *testing.T) {
-	outside(t)
 	f := newFixture(t, bubbleCase{name: "ordinary root"})
 	t.Chdir(f.cwd)
 	var stdout bytes.Buffer
-	code := Main([]string{"--dry-run", "-p", "hi"}, &stdout, io.Discard, func([]string) int {
+	code := mainOn(t, host{}, []string{"--dry-run", "-p", "hi"}, &stdout, io.Discard, func([]string) int {
 		t.Error("dry run reached the inner tau")
 
 		return 1

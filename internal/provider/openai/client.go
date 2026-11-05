@@ -37,14 +37,18 @@ type Config struct {
 	HTTPClient *http.Client
 	// IdleTimeout bounds the gap between bytes read from an open stream.
 	IdleTimeout time.Duration
+	// RequestLimit bounds the serialized request body; zero means
+	// core.MaxRequestBytes.
+	RequestLimit int
 }
 
 // Client is an OpenAI-compatible chat/completions provider.
 type Client struct {
-	apiKey      string
-	baseURL     string
-	http        *http.Client
-	idleTimeout time.Duration
+	apiKey       string
+	baseURL      string
+	http         *http.Client
+	idleTimeout  time.Duration
+	requestLimit int
 }
 
 // New returns a client.
@@ -64,12 +68,17 @@ func New(cfg Config) *Client {
 	if idle < 0 {
 		idle = 0
 	}
+	limit := cfg.RequestLimit
+	if limit <= 0 {
+		limit = core.MaxRequestBytes
+	}
 
 	return &Client{
-		apiKey:      cfg.APIKey,
-		baseURL:     base,
-		http:        hc,
-		idleTimeout: idle,
+		apiKey:       cfg.APIKey,
+		baseURL:      base,
+		http:         hc,
+		idleTimeout:  idle,
+		requestLimit: limit,
 	}
 }
 
@@ -84,8 +93,8 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 	images := hasImages(req)
 	// Cheap preflight: refuse an obviously oversized request before allocating
 	// its full body.
-	if n := estimateBytes(req); n > requestLimit {
-		return nil, requestTooLarge(n, requestLimit)
+	if n := estimateBytes(req); n > c.requestLimit {
+		return nil, requestTooLarge(n, c.requestLimit)
 	}
 	wire, err := newWireRequest(req)
 	if err != nil {
@@ -95,8 +104,8 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 	if err != nil {
 		return nil, fmt.Errorf("provider: encode request: %w", err)
 	}
-	if len(body) > requestLimit {
-		return nil, requestTooLarge(len(body), requestLimit)
+	if len(body) > c.requestLimit {
+		return nil, requestTooLarge(len(body), c.requestLimit)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -139,10 +148,6 @@ func (c *Client) Stream(ctx context.Context, req core.Request) (core.Stream, err
 
 	return newSSEStream(c.bounded(resp.Body), images), nil
 }
-
-// requestLimit bounds the serialized body. It is a variable so boundary tests
-// can lower it instead of building a 40 MiB request.
-var requestLimit = core.MaxRequestBytes
 
 // requestTooLarge reports a request tau refused to send.
 func requestTooLarge(bytes, limit int) error {

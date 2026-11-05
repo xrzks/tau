@@ -19,10 +19,17 @@ import (
 func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 
+	return newTestClientConfig(t, Config{}, handler)
+}
+
+func newTestClientConfig(t *testing.T, cfg Config, handler http.HandlerFunc) *Client {
+	t.Helper()
+
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
+	cfg.APIKey, cfg.BaseURL = "test", srv.URL
 
-	return New(Config{APIKey: "test", BaseURL: srv.URL})
+	return New(cfg)
 }
 
 func writeSSE(t *testing.T, w http.ResponseWriter, payload string) {

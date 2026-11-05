@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -19,10 +18,6 @@ const (
 // raycastClipboard is the macOS Raycast clipboard directory, below the resolved
 // $HOME. It is the only Raycast path the sandbox exposes.
 var raycastClipboard = filepath.Join("Library", "Application Support", "com.raycast.macos", "clipboard")
-
-// hostOS is the host the launch is planned for. It is a variable so tests on any
-// CI OS can plan the macOS mount without pretending to be macOS.
-var hostOS = runtime.GOOS
 
 type mount struct {
 	src, dst string
@@ -172,7 +167,7 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		return nil, err
 	}
 
-	if err := p.addRaycastClipboard(home); err != nil {
+	if err := p.addRaycastClipboard(home, opts.host.goos); err != nil {
 		return nil, err
 	}
 
@@ -243,8 +238,8 @@ func (p *launch) addInstructionMounts(work, root string) error {
 // its real path, so a path copied from Raycast works without rewriting it. The
 // directory is optional: absence is silent, and anything unusable is skipped
 // with a warning instead of stopping the launch.
-func (p *launch) addRaycastClipboard(home string) error {
-	if hostOS != "darwin" {
+func (p *launch) addRaycastClipboard(home, goos string) error {
+	if goos != "darwin" {
 		return nil
 	}
 
