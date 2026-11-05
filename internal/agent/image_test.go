@@ -159,7 +159,7 @@ func admittedHistory(image core.ImagePart) []core.Message {
 func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "they looked at an old picture"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
 
@@ -196,7 +196,7 @@ func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
 func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("summarizer down")}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
 	before := len(a.messages)
@@ -270,7 +270,7 @@ func TestSessionRecordsImageMetadataOnly(t *testing.T) {
 func TestCompactionSummarizesImagesAndKeepsRecentOnes(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "summary"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 3
+	tune(a, agentOpts{keepMessages: 3})
 
 	old := imageOf("/tmp/old.png", 128)
 	recent := imageOf("/tmp/recent.png", 256)
@@ -323,7 +323,7 @@ func TestCompactionSummarizesImagesAndKeepsRecentOnes(t *testing.T) {
 func TestCompactionFailureLeavesImagesAlone(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 1
+	tune(a, agentOpts{keepMessages: 1})
 	old := imageOf("/tmp/old.png", 128)
 	a.messages = admittedHistory(old)
 
@@ -345,7 +345,7 @@ func TestRequestTooLargeGetsOneCompaction(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	if err := a.Run(context.Background(), "continue"); err != nil {
@@ -370,7 +370,7 @@ func TestRequestTooLargeRetryIsBounded(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "never"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "continue")

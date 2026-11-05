@@ -15,7 +15,7 @@ import (
 func TestLoadSessionRebuildsCompactedContext(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "the parser is in place"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: "implement the parser"}}, 0)
 
 	var buf bytes.Buffer

@@ -97,7 +97,7 @@ func TestCutIndex(t *testing.T) {
 func TestCompactRewritesTheTranscript(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "they read config.go"}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 	a.promptTokens = 90_000
 
@@ -190,7 +190,7 @@ func TestCompactCutsInsideATurn(t *testing.T) {
 	const task = "implement the parser; keep the public API stable"
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "the parser is in place"}}}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: task}}, 0)
 	a.promptTokens = 90_000
 
@@ -234,7 +234,7 @@ func TestCompactKeepsTheActiveTaskAcrossRounds(t *testing.T) {
 
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
-	a.keepMessages = 4
+	tune(a, agentOpts{keepMessages: 4})
 	a.messages = []core.Message{{Role: core.RoleUser, Text: task}}
 
 	for round := 0; round < 6; round++ {
@@ -276,7 +276,7 @@ func TestCompactKeepsTheTailOfAPriorSummary(t *testing.T) {
 
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = append([]core.Message{{Role: core.RoleSystem, Text: prior}},
 		turn([]core.Message{{Role: core.RoleUser, Text: "read it"}}, 0)...)
 	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
@@ -303,7 +303,7 @@ func TestCompactKeepsBothEndsOfALongUserMessage(t *testing.T) {
 
 	p := &keepProvider{}
 	a := New(Config{Provider: p, Model: "test", System: "system"})
-	a.keepMessages = 1
+	tune(a, agentOpts{keepMessages: 1})
 	a.messages = turn([]core.Message{{Role: core.RoleUser, Text: request}}, 0)
 	a.messages = append(a.messages, core.Message{Role: core.RoleUser, Text: "go on"})
 
@@ -319,7 +319,7 @@ func TestCompactKeepsBothEndsOfALongUserMessage(t *testing.T) {
 func TestCompactKeepsTheTranscriptOnFailure(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 	before := append([]core.Message(nil), a.messages...)
 
@@ -368,7 +368,7 @@ func TestCompactReportsNothingToCompact(t *testing.T) {
 func TestCompactEndsWithDone(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	if _, err := a.Compact(context.Background()); err == nil {
@@ -390,7 +390,7 @@ func TestRunRecoversFromAContextRejection(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40, Out: 2}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	if err := a.Run(context.Background(), "go on"); err != nil {
@@ -432,7 +432,7 @@ func TestRunStopsAfterOneRetry(t *testing.T) {
 		{streamErr: core.ErrContext},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
@@ -456,7 +456,7 @@ func TestRunDoesNotCompactWithOpenCalls(t *testing.T) {
 		recvErr: core.ErrContext,
 	}}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
-	a.keepMessages = 2
+	tune(a, agentOpts{keepMessages: 2})
 	a.messages = history()
 
 	err := a.Run(context.Background(), "go on")
@@ -475,8 +475,7 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 		{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}},
 	}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.keepMessages = 2
-	a.compactAtTokens = 100
+	tune(a, agentOpts{keepMessages: 2, compactAtTokens: 100})
 	a.messages = history()
 	a.promptTokens = 150
 
@@ -511,7 +510,7 @@ func TestRunCompactsAtTheThreshold(t *testing.T) {
 func TestRunLeavesASmallContextAlone(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{chunks: []core.Chunk{{Text: "done", Usage: &core.Usage{In: 40}}}}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	a.compactAtTokens = 100
+	tune(a, agentOpts{compactAtTokens: 100})
 	a.messages = history()
 	a.promptTokens = 40
 

@@ -21,7 +21,6 @@ var ErrNothingToCompact = errors.New("nothing to compact")
 // Compaction defaults.
 const (
 	DefaultContextBudget = 512_000
-	defaultKeepMessages  = 8
 	compactNumerator     = 3
 	compactDenominator   = 4
 
@@ -66,7 +65,7 @@ func (a *Agent) Compact(ctx context.Context) (Compaction, error) {
 // compact is Compact without the reporting, so the run loop can compact as a
 // best effort and carry on when it fails.
 func (a *Agent) compact(ctx context.Context) (Compaction, error) {
-	cut, ok := cutIndex(a.messages, a.keepMessages)
+	cut, ok := cutIndex(a.messages, a.opts.keepMessages)
 	if !ok {
 		return Compaction{}, ErrNothingToCompact
 	}

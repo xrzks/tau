@@ -44,27 +44,10 @@ type Config struct {
 	Events        Events
 }
 
-// Defaults for the run's limits.
-const (
-	defaultMaxSteps    = 200
-	defaultToolBudget  = 65536
-	defaultToolTimeout = 120 * time.Second
-	defaultMaxRetries  = 3
-	defaultRetryWait   = 500 * time.Millisecond
-)
-
 // Agent is the loop.
 type Agent struct {
-	cfg Config
-
-	maxSteps     int
-	toolBudget   int
-	toolTimeout  time.Duration
-	maxRetries   int
-	retryWait    time.Duration
-	keepMessages int
-	// compactAtTokens overrides the compaction trigger in tokens when positive.
-	compactAtTokens int
+	cfg  Config
+	opts agentOpts
 
 	messages []core.Message
 	idSeq    int
@@ -92,14 +75,9 @@ func New(cfg Config) *Agent {
 	}
 
 	return &Agent{
-		cfg:          cfg,
-		maxSteps:     defaultMaxSteps,
-		toolBudget:   defaultToolBudget,
-		toolTimeout:  defaultToolTimeout,
-		maxRetries:   defaultMaxRetries,
-		retryWait:    defaultRetryWait,
-		keepMessages: defaultKeepMessages,
-		ids:          make(map[string]bool),
+		cfg:  cfg,
+		opts: defaultOpts(),
+		ids:  make(map[string]bool),
 	}
 }
 
@@ -193,8 +171,8 @@ func (a *Agent) run(ctx context.Context, input string) error {
 
 	compactions := 0
 	for steps := 0; ; {
-		if steps >= a.maxSteps {
-			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.maxSteps)
+		if steps >= a.opts.maxSteps {
+			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.opts.maxSteps)
 		}
 		steps++
 
@@ -289,8 +267,8 @@ func (a *Agent) compactIfFull(ctx context.Context) {
 
 // compactAt is the prompt size in tokens that triggers a compaction.
 func (a *Agent) compactAt() int {
-	if a.compactAtTokens > 0 {
-		return a.compactAtTokens
+	if a.opts.compactAtTokens > 0 {
+		return a.opts.compactAtTokens
 	}
 
 	return a.cfg.ContextBudget * compactNumerator / compactDenominator
@@ -325,12 +303,12 @@ func (a *Agent) read(ctx context.Context, req core.Request, report bool) (string
 		after, ok := transient(err)
 		// A retried step must not repeat text the user already saw, and a call set must
 		// never be cut in half.
-		if !ok || attempt >= a.maxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
+		if !ok || attempt >= a.opts.maxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
 			return text, calls, usage, err
 		}
 
-		wait := retryWait(a.retryWait, attempt, after)
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: retryText(err, wait, attempt, a.maxRetries)}})
+		wait := retryWait(a.opts.retryWait, attempt, after)
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: retryText(err, wait, attempt, a.opts.maxRetries)}})
 		if err := sleepWait(ctx, wait); err != nil {
 			return text, calls, usage, err
 		}
@@ -517,7 +495,7 @@ func (a *Agent) startCall(call core.CallPart) tool.Meta {
 // execCall runs one tool with its effective timeout, applies the output
 // budget to its text and returns the result.
 func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta) (core.ToolOutput, bool) {
-	timeout := a.toolTimeout
+	timeout := a.opts.toolTimeout
 	if meta.Timeout > 0 {
 		timeout = meta.Timeout
 	}
@@ -552,7 +530,7 @@ func (a *Agent) execCall(ctx context.Context, call core.CallPart, meta tool.Meta
 		out.Text = withNote(out.Text, err.Error())
 	}
 
-	out.Text, _ = tool.Truncate(out.Text, a.toolBudget, isErr)
+	out.Text, _ = tool.Truncate(out.Text, a.opts.toolBudget, isErr)
 	if isErr {
 		// Text truncation never touches images, and a failed call owns none.
 		out.Images = nil

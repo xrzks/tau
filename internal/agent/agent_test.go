@@ -143,9 +143,7 @@ func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSt
 			events = append(events, e)
 		},
 	})
-	a.maxSteps = maxSteps
-	a.toolBudget = 4096
-	a.toolTimeout = timeout
+	tune(a, agentOpts{maxSteps: maxSteps, toolBudget: 4096, toolTimeout: timeout})
 
 	return a, &events
 }
@@ -926,28 +924,6 @@ func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
 	last := lastResult(a.messages)
 	if last.CallID != "c1" || !last.IsError || !strings.Contains(last.Content, "provider error") {
 		t.Fatalf("last result = %+v, want c1 closed with the provider error", last)
-	}
-}
-
-func TestNewAppliesLimits(t *testing.T) {
-	a := New(Config{})
-	if a.maxSteps != defaultMaxSteps {
-		t.Errorf("maxSteps = %d, want %d", a.maxSteps, defaultMaxSteps)
-	}
-	if a.toolBudget != defaultToolBudget {
-		t.Errorf("toolBudget = %d, want %d", a.toolBudget, defaultToolBudget)
-	}
-	if a.toolTimeout != defaultToolTimeout {
-		t.Errorf("toolTimeout = %s, want %s", a.toolTimeout, defaultToolTimeout)
-	}
-	if a.maxRetries != defaultMaxRetries {
-		t.Errorf("maxRetries = %d, want %d", a.maxRetries, defaultMaxRetries)
-	}
-	if a.retryWait != defaultRetryWait {
-		t.Errorf("retryWait = %s, want %s", a.retryWait, defaultRetryWait)
-	}
-	if a.keepMessages != defaultKeepMessages {
-		t.Errorf("keepMessages = %d, want %d", a.keepMessages, defaultKeepMessages)
 	}
 }
 

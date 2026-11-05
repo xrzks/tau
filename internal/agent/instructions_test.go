@@ -252,7 +252,7 @@ func TestRunAddsScopedInstructionsAfterTheResults(t *testing.T) {
 			}
 		},
 	})
-	a.toolBudget = 4096
+	tune(a, agentOpts{toolBudget: 4096})
 
 	if err := a.Run(context.Background(), "go"); err != nil {
 		t.Fatalf("Run: %v", err)

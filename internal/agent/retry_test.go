@@ -24,8 +24,7 @@ func newRetryAgent(t *testing.T, p *fakeProvider, maxSteps int) (*Agent, *[]Even
 	t.Helper()
 
 	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, maxSteps)
-	a.maxRetries = 2
-	a.retryWait = time.Millisecond
+	tune(a, agentOpts{maxRetries: 2, retryWait: time.Millisecond})
 
 	return a, events
 }
@@ -68,8 +67,8 @@ func TestTransientFailureGivesUpAfterMaxRetries(t *testing.T) {
 	if _, ok := transient(err); !ok {
 		t.Fatalf("Run = %v, want the transient error", err)
 	}
-	if len(p.reqs) != a.maxRetries+1 {
-		t.Fatalf("requests = %d, want %d", len(p.reqs), a.maxRetries+1)
+	if len(p.reqs) != a.opts.maxRetries+1 {
+		t.Fatalf("requests = %d, want %d", len(p.reqs), a.opts.maxRetries+1)
 	}
 }
 
