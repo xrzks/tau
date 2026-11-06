@@ -13,10 +13,6 @@ import (
 	"github.com/xrzks/tau/internal/testutil"
 )
 
-// originalEnv is the environment the test binary started with, before any test
-// redirects HOME and friends. Podman itself needs it to find its image store.
-var originalEnv = os.Environ()
-
 type bubbleCase struct {
 	name   string
 	linked bool
@@ -33,9 +29,9 @@ var bubbleCases = []bubbleCase{
 }
 
 type fixture struct {
-	base, root, cwd, common, gitdir, home, state, binary, tmp string
-	secret, parent                                            string
-	protected                                                 map[string][]byte
+	base, root, cwd, common, gitdir, home, state, binary string
+	secret, parent                                       string
+	protected                                            map[string][]byte
 }
 
 func putFile(t *testing.T, path, text string) {
@@ -62,21 +58,19 @@ func newFixture(t *testing.T, c bubbleCase) *fixture {
 	}
 	f.home = filepath.Join(base, "isolated home")
 	f.state = filepath.Join(base, "isolated state", "tau")
-	f.binary = filepath.Join(base, "bin", "tau-linux")
-	f.tmp = filepath.Join(base, "isolated tmp")
-	for _, dir := range []string{f.cwd, f.home, f.state, f.tmp} {
+	f.binary = filepath.Join(base, "bin", "tau")
+	for _, dir := range []string{f.cwd, f.home, f.state} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("HOME", f.home)
 	t.Setenv("XDG_STATE_HOME", filepath.Dir(f.state))
-	t.Setenv("TMPDIR", f.tmp)
 	t.Setenv("LANG", "C")
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("TERM", "dumb")
 
-	// Mount planning needs only a companion path, never a source tree or Go.
+	// Planning needs only an executable path, never a source tree or Go.
 	putFile(t, f.binary, "fixture binary\n")
 	if err := os.Chmod(f.binary, 0o755); err != nil {
 		t.Fatal(err)
@@ -85,11 +79,11 @@ func newFixture(t *testing.T, c bubbleCase) *fixture {
 	// and, for a nested launch, the ancestor working tree.
 	f.secret = filepath.Join(base, "unrelated sibling", "secret")
 	f.parent = filepath.Join(f.root, "parent-working-secret")
-	putFile(t, f.secret, "not available in container\n")
+	putFile(t, f.secret, "not available in the sandbox\n")
 	putFile(t, f.parent, "parent working file\n")
 	// Guidance sits at the project root: inside the workdir for a root launch,
 	// above it for a nested one.
-	putFile(t, filepath.Join(f.root, instructionName), "fixture project guidance\n")
+	putFile(t, filepath.Join(f.root, "AGENTS.md"), "fixture project guidance\n")
 	for _, name := range []string{".env", ".env.local", ".env.example", ".env.sample", ".env.template"} {
 		putFile(t, filepath.Join(f.cwd, name), "fixture secret\n")
 	}
@@ -168,7 +162,7 @@ func TestPlan(t *testing.T) {
 	for _, c := range bubbleCases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, c)
-			clearForwardedEnv(t)
+			clearSandboxEnv(t)
 			t.Chdir(f.cwd)
 			p, err := newLaunch(Options{Args: []string{"argument with spaces"}}, f.binary)
 			if err != nil {
@@ -187,128 +181,51 @@ func TestPlan(t *testing.T) {
 // planSnapshot is the part of a launch that TestPlan compares. Fixture paths
 // become $BASE, so the fixture is stable across runs.
 type planSnapshot struct {
-	Argv     []string `json:"argv"`
-	Warnings []string `json:"warnings,omitempty"`
+	Argv    []string `json:"argv"`
+	Profile []string `json:"profile"`
+	Env     []string `json:"env"`
 }
 
 func snapshot(f *fixture, p *launch) planSnapshot {
 	normal := func(s string) string { return strings.ReplaceAll(s, f.base, "$BASE") }
 	var s planSnapshot
-	for _, arg := range p.argv() {
+	for i, arg := range p.argv() {
+		// The profile has a snapshot of its own, a line at a time.
+		if i == 2 {
+			continue
+		}
 		s.Argv = append(s.Argv, normal(arg))
 	}
-	for _, warning := range p.Warnings {
-		s.Warnings = append(s.Warnings, normal(warning))
-	}
+	s.Profile = strings.Split(strings.TrimRight(normal(p.profile()), "\n"), "\n")
+	s.Env = p.Env
 
 	return s
 }
 
-// clearForwardedEnv drops the optional variables a host may set, so the planned
-// argv is the same on every machine. The fixture sets LANG and LC_ALL itself.
-func clearForwardedEnv(t *testing.T) {
+// clearSandboxEnv drops the variables that add to the planned paths, so the
+// plan is the same on every machine.
+func clearSandboxEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"COLORTERM", "NO_COLOR", "TZ",
-		"TAU_MODEL", "TAU_BASE_URL", "TAU_REASONING_EFFORT", "TAU_SYSTEM_PROMPT_FILE",
-		"DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
-		"TAU_SANDBOX_ARGS", "TAU_SANDBOX_ENV",
+		"TAU_SANDBOX_PROFILE", "TAU_SANDBOX_WRITE",
+		"VP_HOME", "GOMODCACHE", "GOPATH", "GOCACHE",
 	} {
 		if value, ok := os.LookupEnv(name); ok {
-			t.Cleanup(func() { os.Setenv(name, value) })
-			os.Unsetenv(name)
+			t.Cleanup(func() { _ = os.Setenv(name, value) })
+			_ = os.Unsetenv(name)
 		}
 	}
 }
 
-type bubbleMount struct {
-	src, dst string
-	ro       bool
-}
-
-func bubbleMounts(t *testing.T, args []string) map[string]bubbleMount {
-	t.Helper()
-	mounts := make(map[string]bubbleMount)
-	for i := 0; i < len(args); i++ {
-		if args[i] != "--mount" {
-			continue
+// has reports whether path is in list.
+func has(list []string, path string) bool {
+	for _, have := range list {
+		if have == path {
+			return true
 		}
-		i++
-		if i == len(args) {
-			t.Fatal("missing --mount value")
-		}
-		var m bubbleMount
-		for _, field := range strings.Split(args[i], ",") {
-			switch {
-			case strings.HasPrefix(field, "src="):
-				m.src = strings.TrimPrefix(field, "src=")
-			case strings.HasPrefix(field, "dst="):
-				m.dst = strings.TrimPrefix(field, "dst=")
-			case field == "ro":
-				m.ro = true
-			}
-		}
-		if m.dst == "" {
-			t.Fatalf("mount without destination: %q", args[i])
-		}
-		if _, exists := mounts[m.dst]; exists {
-			t.Errorf("duplicate mount destination: %s", m.dst)
-		}
-		mounts[m.dst] = m
 	}
 
-	return mounts
-}
-
-// Guidance loads from the project root down to the working directory, so every
-// ancestor directory with a file has to be mounted, not just the root.
-func TestPlanMountsEveryAncestorInstruction(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary", git: true})
-	middle := filepath.Join(f.root, "middle")
-	deep := filepath.Join(middle, "deep")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	putFile(t, filepath.Join(middle, instructionName), "middle guidance\n")
-	t.Chdir(deep)
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mounts := bubbleMounts(t, p.argv())
-	for _, dir := range []string{f.root, middle} {
-		path := filepath.Join(dir, instructionName)
-		if m, ok := mounts[path]; !ok || m != (bubbleMount{path, path, true}) {
-			t.Errorf("guidance mount %s = %+v (present %v), want read-only", path, m, ok)
-		}
-	}
-	if len(p.Warnings) != 0 {
-		t.Fatalf("warnings = %v", p.Warnings)
-	}
-}
-
-// A symlinked guidance file could point anywhere on the host, so it stays out
-// and the launch says so instead of skipping it silently.
-func TestPlanSkipsSymlinkedInstructions(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary nested", nested: true, git: true})
-	path := filepath.Join(f.root, instructionName)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.secret, path); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	t.Chdir(f.cwd)
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := bubbleMounts(t, p.argv())[path]; ok {
-		t.Errorf("symlinked guidance mounted: %s", path)
-	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "is a symlink") {
-		t.Fatalf("warnings = %v, want one about a symlink", p.Warnings)
-	}
+	return false
 }
 
 func TestPlanRefusesHomeWorkdir(t *testing.T) {
@@ -320,81 +237,13 @@ func TestPlanRefusesHomeWorkdir(t *testing.T) {
 	// The root workdir must be refused too: it contains every $HOME.
 	for _, cwd := range []string{"/", "//"} {
 		t.Chdir(cwd)
-		if _, err := newLaunch(Options{}, "/bin/tau-linux"); err == nil || !strings.Contains(err.Error(), "workdir contains $HOME") {
+		if _, err := newLaunch(Options{}, "/bin/tau"); err == nil || !strings.Contains(err.Error(), "workdir contains $HOME") {
 			t.Errorf("%s: plan error = %v, want a refusal", cwd, err)
 		}
 	}
 }
 
-func TestEnvironmentAllowlist(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
-	t.Setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
-	t.Setenv("OPENAI_API_KEY", "unrelated-key")
-	t.Setenv("OPENROUTER_API_KEY", "unrelated-key")
-
-	for _, explicit := range []bool{false, true} {
-		name := "default"
-		if explicit {
-			name = "explicit"
-			t.Setenv("TAU_SANDBOX_ENV", "OPENAI_API_KEY OPENROUTER_API_KEY")
-		} else {
-			t.Setenv("TAU_SANDBOX_ENV", "")
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Chdir(f.cwd)
-			p, err := newLaunch(Options{}, f.binary)
-			if err != nil {
-				t.Fatal(err)
-			}
-			forwarded := make(map[string]bool)
-			for _, entry := range p.Env {
-				forwarded[strings.SplitN(entry, "=", 2)[0]] = true
-			}
-			if !forwarded["DEEPSEEK_API_KEY"] {
-				t.Fatal("DeepSeek credential not forwarded")
-			}
-			for _, key := range []string{"OPENAI_API_KEY", "OPENROUTER_API_KEY"} {
-				if forwarded[key] != explicit {
-					t.Fatalf("%s forwarded = %t, want %t", key, forwarded[key], explicit)
-				}
-			}
-		})
-	}
-}
-
-// tau inside re-derives its state directory from $XDG_STATE_HOME and an
-// ephemeral $HOME, so the launch has to name the resolved directory it mounted —
-// and a forwarded name must not put the host's spelling back.
-func TestStateDirEnvironmentMatchesMount(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
-	real := filepath.Join(f.base, "real state")
-	link := filepath.Join(f.base, "linked state")
-	putFile(t, filepath.Join(real, "tau", "keep"), "")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_STATE_HOME", link)
-	t.Setenv("TAU_SANDBOX_ENV", "XDG_STATE_HOME")
-	t.Chdir(f.cwd)
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dst := filepath.Join(real, "tau"); bubbleMounts(t, p.argv())[dst].dst != dst {
-		t.Fatalf("state not mounted at its resolved path %s", dst)
-	}
-	var got []string
-	for _, entry := range p.Env {
-		if strings.HasPrefix(entry, "XDG_STATE_HOME=") {
-			got = append(got, entry)
-		}
-	}
-	if want := "XDG_STATE_HOME=" + real; len(got) != 1 || got[0] != want {
-		t.Fatalf("XDG_STATE_HOME entries = %q, want exactly %q", got, want)
-	}
-}
-
-func TestArgumentsAfterImage(t *testing.T) {
+func TestArgumentsAfterBinary(t *testing.T) {
 	f := newFixture(t, bubbleCase{name: "ordinary root"})
 
 	for _, tc := range []struct {
@@ -420,33 +269,15 @@ func TestArgumentsAfterImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := p.argv()
-			for _, a := range args {
-				// Only Podman's arguments matter; tau's -p is a prompt.
-				if a == image {
-					break
-				}
-				if a == "--publish" || a == "--publish-all" || a == "-P" || strings.HasPrefix(a, "--publish=") {
-					t.Fatalf("unexpected port publishing: %q", args)
-				}
+			// sandbox-exec, the profile flag and the profile, then the program.
+			if len(args) < 4 || args[0] != sandboxExec || args[1] != "-p" || args[3] != f.binary {
+				t.Fatalf("argv = %q, want %s -p PROFILE %s ...", args, sandboxExec, f.binary)
 			}
-			if got := afterImage(t, args); strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+			if got := args[4:]; strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
 				t.Fatalf("tau argv = %q, want %q", got, tc.want)
 			}
 		})
 	}
-}
-
-// afterImage returns the arguments passed to tau: everything after the image.
-func afterImage(t *testing.T, args []string) []string {
-	t.Helper()
-	for i, a := range args {
-		if a == image {
-			return args[i+1:]
-		}
-	}
-	t.Fatalf("no image name in %q", args)
-
-	return nil
 }
 
 func TestParseLauncherFlags(t *testing.T) {
@@ -479,7 +310,7 @@ func TestParseLauncherFlags(t *testing.T) {
 }
 
 // An empty --tmp must not fall back to the launch directory, which is exactly
-// what keeping a workdir out of the container is meant to prevent.
+// what keeping a workdir out of the sandbox is meant to prevent.
 func TestEmptyScratchRejected(t *testing.T) {
 	for _, args := range [][]string{{"--tmp="}, {"--tmp", ""}, {"--tmp", "", "-p"}} {
 		if _, err := parse(args); err == nil || !strings.Contains(err.Error(), "empty directory") {
@@ -570,7 +401,7 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 
 // mainOn runs one launch request for the host the test names, which parse would
 // otherwise read from the machine the suite runs on. A zero host means the test
-// process is not in a container, wherever the suite runs.
+// process is in no boundary, wherever the suite runs.
 func mainOn(t *testing.T, h host, args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	t.Helper()
 	opts, err := parse(args)
@@ -672,7 +503,7 @@ func TestInsideRecognizesDocker(t *testing.T) {
 	}
 }
 
-func TestMainHelpDoesNotNeedPodman(t *testing.T) {
+func TestMainHelpDoesNotNeedSandboxExec(t *testing.T) {
 	for _, arg := range []string{"-h", "--help", "help"} {
 		called := false
 		if code := mainOn(t, host{}, []string{arg}, io.Discard, io.Discard, func(got []string) int {
@@ -697,7 +528,207 @@ func TestMainDryRun(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("Main = %d, want 0", code)
 	}
-	if !strings.HasPrefix(stdout.String(), "podman run ") {
-		t.Fatalf("stdout = %q, want the Podman command", stdout.String())
+	if !strings.HasPrefix(stdout.String(), "env ") || !strings.Contains(stdout.String(), sandboxExec+" -p ") {
+		t.Fatalf("stdout = %q, want the sandbox-exec command", stdout.String())
+	}
+}
+
+// Seatbelt cannot be applied twice, so a process already under a profile is
+// inside somebody's boundary. tau's own is told from a foreign one by the
+// variable the launcher sets, and a variable left exported is not believed
+// without the profile to go with it.
+func TestMainInsideSeatbelt(t *testing.T) {
+	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
+	confined := host{confined: func() bool { return true }}
+	free := host{confined: func() bool { return false }}
+	run := func(h host, args ...string) (code int, called bool) {
+		code = mainOn(t, h, args, io.Discard, io.Discard, func([]string) int {
+			called = true
+
+			return 0
+		})
+
+		return code, called
+	}
+
+	t.Setenv(SandboxedEnv, "1")
+	t.Setenv(NoSandboxEnv, "")
+	if code, called := run(confined, "-p", "hi"); code != 0 || !called {
+		t.Fatalf("own sandbox: Main = %d, called = %t", code, called)
+	}
+	if got := os.Getenv(NoSandboxEnv); got != "" {
+		t.Fatalf("%s = %q in tau's own sandbox, want it unset", NoSandboxEnv, got)
+	}
+
+	// Somebody else's profile is not tau's boundary, and the session says so.
+	t.Setenv(SandboxedEnv, "")
+	if code, called := run(confined, "-p", "hi"); code != 0 || !called {
+		t.Fatalf("foreign sandbox: Main = %d, called = %t", code, called)
+	}
+	if got := os.Getenv(NoSandboxEnv); got != ForeignReason {
+		t.Fatalf("%s = %q in a foreign sandbox, want %q", NoSandboxEnv, got, ForeignReason)
+	}
+
+	// A stale variable with no profile behind it launches, rather than trusting it.
+	t.Setenv(NoSandboxEnv, "")
+	t.Setenv(SandboxedEnv, "1")
+	f := newFixture(t, bubbleCase{name: "ordinary root"})
+	t.Chdir(f.cwd)
+	var stdout bytes.Buffer
+	if code := mainOn(t, free, []string{"--dry-run"}, &stdout, io.Discard, func([]string) int {
+		t.Error("a stale variable skipped the launch")
+
+		return 1
+	}); code != 0 || !strings.HasPrefix(stdout.String(), "env ") {
+		t.Fatalf("stale variable: Main = %d, stdout = %q", code, stdout.String())
+	}
+}
+
+// The sandbox guards against accidental writes and nothing else, so the plan is
+// a list of what may be written and what stays unwritable, and no read is
+// restricted.
+func TestPlanIsAWriteFence(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "ordinary root", git: true})
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{f.cwd, f.state} {
+		if !has(p.Writable, path) {
+			t.Errorf("writable = %v, want %s", p.Writable, path)
+		}
+	}
+	for _, path := range []string{f.common, filepath.Join(f.cwd, ".env"), filepath.Join(f.cwd, ".env.local")} {
+		if !has(p.ReadOnly, path) {
+			t.Errorf("read-only = %v, want %s", p.ReadOnly, path)
+		}
+	}
+	for _, path := range []string{filepath.Join(f.cwd, ".env.example"), f.home} {
+		if has(p.ReadOnly, path) || has(p.Writable, path) {
+			t.Errorf("%s has a rule, want it left to the default", path)
+		}
+	}
+	profile := p.profile()
+	for _, rule := range []string{"file-read", "network", "signal", "process-info"} {
+		if strings.Contains(profile, rule) {
+			t.Errorf("profile restricts %q, but the sandbox only guards writes:\n%s", rule, profile)
+		}
+	}
+}
+
+// /tmp is always writable, and so is every directory the host's tools keep
+// their caches in: what one downloads or builds the other finds. Programs, which
+// live next to some of them, are not.
+func TestPlanSharesTempAndCachesWithTheHost(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "non git"})
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/private/tmp", "/private/var/folders",
+		filepath.Join(f.home, "Library", "Caches"),
+		filepath.Join(f.home, ".cache"),
+		filepath.Join(f.home, ".npm"),
+		filepath.Join(f.home, "go", "pkg", "mod"),
+	} {
+		if !has(p.Writable, path) {
+			t.Errorf("writable = %v, want the shared %s", p.Writable, path)
+		}
+	}
+	for _, path := range []string{f.home, filepath.Join(f.home, "go"), filepath.Join(f.home, "go", "bin"), filepath.Join(f.home, ".cargo", "bin")} {
+		if has(p.Writable, path) {
+			t.Errorf("%s is writable, but it holds programs or the user's own files", path)
+		}
+	}
+	// A fresh machine has no ~/go yet, and creating the module cache means
+	// creating its parents, which may be made but not otherwise changed.
+	for _, path := range []string{filepath.Join(f.home, "go"), filepath.Join(f.home, "go", "pkg"), filepath.Join(f.home, ".local", "share"), filepath.Join(f.home, "Library")} {
+		if !has(p.Creatable, path) {
+			t.Errorf("creatable = %v, want %s", p.Creatable, path)
+		}
+	}
+	if has(p.Creatable, f.home) {
+		t.Errorf("creatable = %v, want the home directory itself left out", p.Creatable)
+	}
+}
+
+func TestPlanFollowsGoCacheSettings(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "non git"})
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
+	mod := filepath.Join(f.base, "mod cache")
+	build := filepath.Join(f.base, "build cache")
+	t.Setenv("GOMODCACHE", mod)
+	t.Setenv("GOCACHE", build)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{mod, build} {
+		if !has(p.Writable, path) {
+			t.Errorf("writable = %v, want %s", p.Writable, path)
+		}
+	}
+
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPATH", filepath.Join(f.base, "first")+string(os.PathListSeparator)+filepath.Join(f.base, "second"))
+	if p, err = newLaunch(Options{}, f.binary); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(f.base, "first", "pkg", "mod"); !has(p.Writable, want) {
+		t.Errorf("writable = %v, want the first GOPATH entry's module cache %s", p.Writable, want)
+	}
+}
+
+// The environment is the host's: the sandbox adds two entries and takes nothing
+// away, so tools find the same caches, credentials and settings they do outside.
+func TestPlanAddsToTheEnvironmentOnly(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "non git"})
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.Env, " "); got != "GIT_OPTIONAL_LOCKS=0 "+SandboxedEnv+"=1" {
+		t.Fatalf("added environment = %q", got)
+	}
+}
+
+// A nested launch writes in its own directory only; the project above it, where
+// the rest of the working tree and its guidance live, is read but not changed.
+func TestPlanNestedLaunchLeavesTheProjectUnwritable(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "ordinary nested", nested: true, git: true})
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(p.Writable, f.cwd) || has(p.Writable, f.root) {
+		t.Fatalf("writable = %v, want %s and not %s", p.Writable, f.cwd, f.root)
+	}
+}
+
+// A bare repository has no working tree, so the launch directory is its Git
+// directory: making it writable would expose hooks, refs and config.
+func TestPlanKeepsABareRepositoryReadOnly(t *testing.T) {
+	f := newFixture(t, bubbleCase{name: "ordinary root"})
+	clearSandboxEnv(t)
+	bare := filepath.Join(f.root, "bare.git")
+	runGit(t, f.root, "init", "--bare", "-q", bare)
+	t.Chdir(bare)
+
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatalf("newLaunch: %v", err)
+	}
+	if has(p.Writable, bare) || !has(p.ReadOnly, bare) {
+		t.Fatalf("writable %v, read-only %v; want the Git directory read-only", p.Writable, p.ReadOnly)
 	}
 }

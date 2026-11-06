@@ -2,16 +2,16 @@ package sandbox
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-// linuxBinary resolves the companion next to the actual executable, not the
-// working directory or a symlink used to invoke tau. Startup never builds it.
-func linuxBinary() (string, error) {
+// executable resolves this very program, not a symlink used to invoke it or the
+// working directory. The sandboxed copy is the same file, so there is nothing
+// beside it to build or install.
+func executable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("cannot locate tau: %w", err)
@@ -21,52 +21,44 @@ func linuxBinary() (string, error) {
 		return "", fmt.Errorf("cannot resolve tau executable: %w", err)
 	}
 
-	return filepath.Join(filepath.Dir(exe), "tau-linux"), nil
+	return exe, nil
 }
 
-// prepare only checks prerequisites. Building binaries and images is explicit.
+// prepare checks the prerequisites. Nothing is built or installed.
 func (p *launch) prepare() error {
+	if fi, err := os.Stat(sandboxExec); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s", noSandboxExec)
+	}
 	fi, err := os.Stat(p.Binary)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("linux companion %s is missing or not executable; run: just build (install tau and tau-linux together)", p.Binary)
-	}
-	if _, err := exec.LookPath("podman"); err != nil {
-		return fmt.Errorf("%s", noPodman)
-	}
-	if err := exec.Command("podman", "image", "exists", image).Run(); err != nil {
-		return fmt.Errorf("cannot find sandbox image %s; check Podman is running and run: just sandbox-image", image)
+		return fmt.Errorf("tau executable %s is missing or not executable", p.Binary)
 	}
 
 	return nil
 }
 
-// tty reports whether Podman should allocate a pty for the run.
-func tty() bool {
-	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
+// seatbeltConfined reports whether this process already runs under a Seatbelt
+// profile. A profile cannot be applied inside another, and sandbox-exec says so
+// by name, which tells that refusal from every other way it can fail.
+func seatbeltConfined() bool {
+	out, _ := exec.Command(sandboxExec, "-p", "(version 1)(allow default)", "/usr/bin/true").CombinedOutput()
+
+	return strings.Contains(string(out), "sandbox_apply: Operation not permitted")
 }
 
-func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-// reportWarnings prints the planning problems that skipped optional mounts, so
-// --dry-run exposes them too.
-func (p *launch) reportWarnings(w io.Writer) {
-	for _, warning := range p.Warnings {
-		_, _ = fmt.Fprintf(w, "tau: %s\n", warning)
-	}
-}
-
-// command renders the plan as a reusable shell command line for --dry-run.
+// command renders the plan as a reusable shell command line for --dry-run. The
+// environment is inherited, so only what the launch adds is spelled out; the
+// output holds no credential.
 func (p *launch) command() string {
-	quoted := make([]string, 0, len(p.argv()))
+	words := []string{"env"}
+	for _, entry := range p.Env {
+		words = append(words, shellQuote(entry))
+	}
 	for _, arg := range p.argv() {
-		quoted = append(quoted, shellQuote(arg))
+		words = append(words, shellQuote(arg))
 	}
 
-	return strings.Join(quoted, " ")
+	return strings.Join(words, " ")
 }
 
 func shellQuote(s string) string {

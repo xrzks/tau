@@ -100,7 +100,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 		}
 		notices = resumeNotices(replay)
 		if replay.ReadOnly && !mode.Available() {
-			notices = append(notices, "read-only mode needs bwrap on PATH; write and edit stay withheld")
+			notices = append(notices, "read-only mode needs bwrap on PATH, which only Linux has; write and edit stay withheld")
 		}
 	} else {
 		session, closeSession = openSession(agent.Info{Cwd: cwd, Model: cfg.model}, agent.Meta{
@@ -155,7 +155,7 @@ func run(cfg config, stdout, stderr io.Writer) int {
 
 		notices := resumeNotices(next)
 		if next.ReadOnly && !mode.Available() {
-			notices = append(notices, "read-only mode needs bwrap on PATH; write and edit stay withheld")
+			notices = append(notices, "read-only mode needs bwrap on PATH, which only Linux has; write and edit stay withheld")
 		}
 
 		return next, notices, nil

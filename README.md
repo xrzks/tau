@@ -10,25 +10,20 @@ multi-provider client.
 
 ## Build
 
-Requires Go, [just](https://github.com/casey/just), and rootless Podman on the
-host. On macOS, start your Podman machine first.
+Requires Go, [just](https://github.com/casey/just), and macOS, whose Seatbelt
+sandbox tau uses to confine itself.
 
 ```sh
-just sandbox-image   # once; rebuild when container tools or the Go version change
-just build           # builds bin/tau and bin/tau-linux from the same source
+just build           # builds bin/tau
 ./bin/tau
 ```
 
-After editing tau, run `just build` again. Startup never compiles code, builds an
-image, or falls back to another copy of tau. The image contains only the toolchain
-and tools; `bin/tau` mounts its Linux companion into it.
-
-To install, copy **both** `bin/tau` and `bin/tau-linux` into the same directory on
-`PATH`. The companion is located beside the actual executable, even if `tau` is
-invoked through a symlink or from another project. `go install` or `go run` alone
-does not provide the companion; use `--no-sandbox` for those workflows, or build
-and run the pair above. The Linux architecture defaults to the host's; override
-it at build time with `just arch=amd64 build` if your Podman machine needs it.
+After editing tau, run `just build` again. Startup never compiles code or falls
+back to another copy of tau. To install, copy `bin/tau` anywhere on `PATH`; it is
+one self-contained binary, and the sandboxed copy it launches is itself. `go
+install` works too. The tools the agent runs (`git`, `rg`, `fd`, `jq`, `go` and
+the like) are the host's own, found on the `PATH` tau starts with; there is no
+image to build.
 
 ## Usage
 
@@ -43,7 +38,7 @@ tau --resume <id>        # resume a session by its transcript id
 
 Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`,
 `--continue` and `--resume`. Launcher flags precede them and are described under
-[Container boundary](#container-boundary).
+[Sandbox](#sandbox).
 
 A failed tool call keeps its call line, marked as failed, plus one hint row;
 `ctrl+o` opens the full output of the newest call that has any, and `esc` closes
@@ -80,40 +75,39 @@ interrupted.
 While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
 and `ctrl+c` keeps its usual meaning.
 
-## Container boundary
+## Sandbox
 
-tau runs its prebuilt Linux companion in rootless Podman. The process you start
-resolves the container command and runs Podman as its child, for both TUI and
-headless mode, so the pane stays named after tau. A missing companion, missing
-image or unavailable Podman is an error, never a reason to run unconfined.
-`--no-sandbox` is the one deliberate way out; it applies to that invocation only,
-and the session records it and says so once. A tau started inside a container it
-did not launch also has no boundary of its own and says so.
+tau runs itself under a macOS Seatbelt profile (`sandbox-exec`), and the sandbox
+has one job: **no accidental writes to important files.** The process you start
+applies the profile to a second copy of itself and runs that as its child, for
+both TUI and headless mode, so the pane stays named after tau. If `sandbox-exec`
+is missing, as on Linux, tau stops rather than run unconfined. `--no-sandbox` is
+the one deliberate way out; it applies to that invocation only, and the session
+records it and says so once. A tau started inside a sandbox or container it did
+not launch also has no boundary of its own and says so.
 
-The launch directory and tau's state directory are writable; `~/.gitconfig` and
-`~/.agents/skills` are mounted read-only, and tau itself is the host-built binary
-bind-mounted at `/usr/local/bin/tau`. The rest of `$HOME` is an ephemeral tmpfs,
-and the rest of the host filesystem, host binaries, the SSH agent and the
-container-engine socket are not visible. The root filesystem is read-only, all
-capabilities are dropped, `no-new-privileges` is set, SELinux labels are disabled
-(`label=disable`), the process runs as the host UID and GID, `/tmp` is a tmpfs,
-and the Go caches sit on named volumes that survive `--rm`. Container paths equal
-host paths. No ports are published. A launch directory that contains `$HOME` is
-refused.
+Only writes are fenced. Everything is read-only except the launch directory, tau's
+state directory, `/tmp` and the other temporary folders, and the caches the host's
+own tools use (`~/Library/Caches`, `~/.cache`, Go's module cache, `~/.npm` and so
+on), which tau shares with the host rather than keeping its own. The rest of
+`$HOME`, including your dotfiles and the programs in `~/go/bin` and `~/.cargo/bin`,
+cannot be changed. Reading, the network and the environment are the host's, and
+the tools are too.
 
-Git metadata is mounted read-only, so `git add` fails at the index: **staging and
+Git metadata is write-protected, so `git add` fails at the index: **staging and
 committing happen on the host**. Existing `.env` and `.env.*` files directly in
-the launch directory are masked as empty read-only files. On macOS the Raycast
-clipboard directory is also mounted read-only at its real path, so a path copied
-from Raycast works as-is.
+the launch directory can be read but not changed. Read-only mode (`/ro`) is
+refused under this sandbox: macOS cannot nest a second profile, and `bwrap` is
+Linux-only.
 
-The boundary protects the host, not the credential: `DEEPSEEK_API_KEY` is in the
-container's environment, so a prompt-injected `bash` command can print it.
+This is a guard against accidents, not a boundary against a hostile command: a
+`bash` call can still read `DEEPSEEK_API_KEY`, `~/.ssh` or anything else you can,
+and use the network.
 
-`--tmp [DIR]` runs tau from a scratch directory and does not mount the host launch
-directory. `--dry-run` prints the planned Podman command without contacting the
-engine. `TAU_SANDBOX_ARGS` supplies raw Podman options. The environment allowlist,
-the full mount and Git rules, and the opt-in Podman tests are in
+`--tmp [DIR]` runs tau from a scratch directory instead of the launch directory.
+`--dry-run` prints the planned `sandbox-exec` command without running it.
+`TAU_SANDBOX_WRITE` makes more paths writable and `TAU_SANDBOX_PROFILE` adds raw
+profile rules. The full list of paths, the Git rules and the probe tests are in
 [docs/sandbox.md](docs/sandbox.md).
 
 ## More
@@ -123,7 +117,7 @@ Per-subsystem detail lives in `docs/`:
 | Topic | Document |
 | --- | --- |
 | Images: limits, re-encoding, compaction and resumes | [docs/images.md](docs/images.md) |
-| Container boundary: mounts, environment, Git, tests | [docs/sandbox.md](docs/sandbox.md) |
+| Sandbox: paths, environment, Git, tests | [docs/sandbox.md](docs/sandbox.md) |
 | Commands and file mentions | [docs/commands.md](docs/commands.md) |
 | Compaction and the context budget | [docs/compaction.md](docs/compaction.md) |
 | Project instructions and skills | [docs/instructions.md](docs/instructions.md) |

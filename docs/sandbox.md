@@ -1,135 +1,134 @@
-# Container boundary
+# Sandbox
 
-tau runs its prebuilt Linux companion in rootless Podman. The process you start
-resolves the container command and runs Podman as its child, for both TUI and
-headless mode, so the pane stays named after tau rather than after the Podman
-client Podman re-executes. A missing companion, missing image or unavailable Podman is an
-error, never a reason to run unconfined. `--no-sandbox` is the one deliberate way out; it
-applies to that invocation only, and the session records it and says so once —
-in the transcript under the TUI, on stderr in headless mode. A tau started
-inside a container it did not launch — one carrying Podman's or Docker's
-marker — has no boundary of tau's own either, and says that instead of passing
-the container's for its own — unless `--no-sandbox` says so explicitly, which
-then names the reason the flag does.
+The sandbox has one job: **no accidental writes to important files.** It is a
+fence around writes, not a way to contain a hostile program. Reading, the
+network, processes and the environment are the host's, so tau and the commands it
+runs see the same files, caches, credentials and settings you do; they just
+cannot change most of them.
 
-The launch directory and tau's state directory are writable; `~/.gitconfig` and
-`~/.agents/skills` are mounted read-only, and tau itself is the host-built
-binary bind-mounted at `/usr/local/bin/tau`. The rest of `$HOME` is an ephemeral
-tmpfs, and the rest of the host filesystem, host binaries, the SSH agent and the
-container-engine socket are not visible. The root filesystem is read-only, all
-capabilities are dropped, `no-new-privileges` is set, SELinux labels are
-disabled (`label=disable`) so the host mounts need no relabeling, the process
-runs as the host UID and GID, `/tmp` is a tmpfs, and the Go caches sit on named
-volumes that survive `--rm`. Container paths equal host paths, so mounts reuse
-the paths the agent sees on the host. No ports are published: the container has
-outbound network only. A launch directory that contains `$HOME` is refused.
+tau confines itself with a macOS Seatbelt profile. The process you start resolves
+its own executable, renders a profile for this launch and runs
+`/usr/bin/sandbox-exec -p PROFILE tau …` as its child, for both TUI and headless
+mode, so the pane stays named after tau. A missing `sandbox-exec` (anywhere but
+macOS) is an error, never a reason to run unconfined. `--no-sandbox` is the one
+deliberate way out; it applies to that invocation only, and the session records
+it and says so once — in the transcript under the TUI, on stderr in headless
+mode.
 
-On macOS the Raycast clipboard directory,
-`$HOME/Library/Application Support/com.raycast.macos/clipboard`, is also mounted
-read-only at the same absolute path, so a path copied from Raycast works as-is.
-Absence is silent; a directory that is inaccessible, not a directory, or reached
-through a symlink below `$HOME` is skipped with a warning on stderr (and in
-`--dry-run`, which prints the mounts without contacting the engine). The whole
-directory becomes readable by every tool, including unrelated clipboard history:
-read-only prevents modification, not disclosure. A workdir or state directory at
-or inside that clipboard directory is refused at planning time rather than
-granting it write access. No other Raycast or `Library` path is mounted, and
-this applies to `--tmp` launches too. The mount uses the canonical `$HOME`, so a
-path spelled through a home-directory alias may not resolve; symlinks *inside*
-the clipboard authorize no extra mount, and a target outside it fails with the
-normal read error.
+A tau that is already inside a boundary it did not launch has none of its own,
+and says that instead of passing the boundary for its own. Two things count: a
+container, which leaves `/run/.containerenv` or `/.dockerenv`, and a Seatbelt
+profile, which refuses to be applied twice (tau probes for that refusal). The
+launcher sets `TAU_SANDBOXED=1` for the tau it confines, so that tau knows the
+profile is its own; a variable left exported with no profile behind it is not
+believed.
 
-The boundary protects the host, not the credential: `DEEPSEEK_API_KEY` is in the
-container's environment, so a prompt-injected `bash` command can print it.
-Keeping the key on the host and proxying the API would close that; it is not
-built.
+There is no companion binary, image or container engine. The sandboxed tau is the
+same executable, and the tools it runs — `git`, `rg`, `fd`, `jq`, `go`,
+`tectonic`, `vp` — are the host's own.
 
-The environment is a short allowlist, not a copy of the host's: `COLORTERM`,
-`NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, the model settings (`TAU_MODEL`,
-`TAU_BASE_URL`, `TAU_REASONING_EFFORT`, `TAU_SYSTEM_PROMPT_FILE`),
-`DEEPSEEK_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, plus whatever `TAU_SANDBOX_ENV`
-names. `XDG_STATE_HOME` is set, not forwarded, to the resolved parent of the
-mounted state directory, so transcripts land in the mount even when the
-host path contains a symlink. `TAU_SYSTEM_PROMPT_FILE` is forwarded unchanged, so the file is readable
-only if it lies under a mounted path. `TERM` is rewritten to `xterm-256color`
-(or kept as `dumb`) because the pty belongs to Podman and the image carries
-Debian's minimal terminfo, which has no entry for kitty, ghostty, wezterm,
-alacritty or `tmux-256color`; advertising a base the image knows lets
-`COLORTERM` carry the truecolor bit instead of tau guessing at a screen it
-cannot query.
+## What can be written
+
+Everything is read-only except:
+
+| Path | Why |
+| --- | --- |
+| the launch directory | the project (the project root only for a launch from it; a nested launch writes its own directory, not the project above) |
+| tau's state directory | transcripts |
+| `/tmp`, `/var/tmp`, `/var/folders` | scratch space, `$TMPDIR` and the system frameworks' caches; `/tmp` is always writable |
+| `~/Library/Caches`, `~/.cache` | the usual cache homes, Go's build cache among them |
+| `$GOMODCACHE`, else `$GOPATH/pkg/mod`, else `~/go/pkg/mod`; `$GOCACHE` | Go's module and build caches |
+| `~/.npm`, `~/.local/share/pnpm`, `~/Library/pnpm`, `~/.cargo/registry`, `~/.cargo/git` | package manager caches |
+| `$VP_HOME`, `~/.local/share/vite-plus`, `~/.local/state/vite-plus` | Vite+ installs the Node.js versions and package managers it resolves here |
+| `TAU_SANDBOX_WRITE` paths | anything else you name |
+| `/dev/null`, `/dev/tty` and a few device nodes | shells and terminals |
+
+The caches are the host's own, not copies: a module downloaded or a package built
+in one place is found by the other. Only caches are writable. The programs next
+to them (`~/go/bin`, `~/.cargo/bin`) are not, nor is `~/.zshrc`, `~/.ssh`,
+`~/.gitconfig` or the rest of `$HOME`. The parents of a cache that a fresh machine
+does not have yet (`~/go` above `~/go/pkg/mod`) can be created but not moved or
+removed.
+
+On top of the writable paths, these stay unwritable even when they sit inside one:
+
+- **Git metadata**: the repository's `.git`, and for a linked worktree or a
+  nested launch the common directory and the worktree's own directory. Hooks,
+  config, refs, the index and objects can be neither changed, removed nor added
+  to, whether or not the path exists yet. Reads work, so `status`, `log`, `diff`,
+  `ls-files` and the file picker do. **Staging and committing happen on the
+  host**; `git add` fails at the read-only index. `GIT_OPTIONAL_LOCKS=0` stops Git
+  from attempting the index refresh it cannot write. A bare repository has no
+  working tree, so the launch directory itself is read-only.
+- **`.env` and `.env.*` files** directly in the launch directory, so a stray
+  `>> .env` cannot damage them. They can still be read; `.example`, `.sample` and
+  `.template` files are not covered, and neither are `.env` files that do not
+  exist when tau starts.
+
+A launch directory that contains `$HOME` is refused: it would make everything in
+it writable.
+
+## Environment
+
+tau and its commands inherit the host's environment unchanged. The launcher adds
+`TAU_SANDBOXED=1` and `GIT_OPTIONAL_LOCKS=0`. Nothing is hidden or rewritten, so
+`GOPATH`, `GOCACHE`, `SSH_AUTH_SOCK`, `DEEPSEEK_API_KEY` and the rest behave as
+they do outside. The sandbox does not protect a credential from a command: a
+`bash` call can read and print the key.
+
+## Settings
 
 `--tmp [DIR]` runs tau from a scratch directory (default
-`${TMPDIR:-/tmp}/tau-scratch`) and does not mount the host launch directory at
-all, which suits clean experiments. `--dry-run` prints the planned Podman
-command without building anything or contacting the engine. `TAU_SANDBOX_ARGS`
-supplies raw Podman options, so it can weaken the boundary deliberately, e.g.
-`TAU_SANDBOX_ARGS="--network=none"`.
+`${TMPDIR:-/tmp}/tau-scratch`) instead of the launch directory, which is then not
+writable. This suits clean experiments. `--dry-run` prints the planned command
+without running anything.
 
-`just sandbox-image` builds `localhost/tau:latest`, taking the Go version from
-`go.mod`. Rebuild it when the Containerfile or Go version changes; tau source
-changes need only `just build`. Every normal launch checks that the image exists,
-and Podman is told never to pull, so a missing image is an error rather than a
-download. Running an installed pair needs neither Go nor a source checkout on the
-host.
+| Variable | Effect |
+| --- | --- |
+| `TAU_SANDBOX_WRITE` | Space-separated absolute paths to make writable. |
+| `TAU_SANDBOX_PROFILE` | Raw Seatbelt rules appended last, e.g. a `(deny file-write* (subpath "/path"))` to protect one more thing. |
 
-There is no runtime source discovery, binary cache, automatic build, or image-baked
-agent. The old `--build` flag and `TAUBUBBLE_*`, `TAU_SANDBOX_SRC`, and
-`TAU_SANDBOX_GOARCH` settings are no longer supported.
+The old `--build` flag and the `TAUBUBBLE_*`, `TAU_SANDBOX_SRC`,
+`TAU_SANDBOX_GOARCH`, `TAU_SANDBOX_ARGS`, `TAU_SANDBOX_ENV` and `TAU_SANDBOX_READ`
+settings are gone: there is no container to forward variables into, and nothing
+is hidden from reading.
 
-Git metadata is resolved on the host before mounts are constructed and is
-mounted **read-only**: the repository's `.git`, and for a linked worktree or a
-nested launch the common directory or ancestor metadata that discovery needs.
-Ordinary checkouts, linked worktrees, and launches from nested directories all
-keep their index, objects, refs, hooks, and config readable, so `status`, `log`,
-`diff`, `ls-files`, and the file picker work. A nested launch exposes the
-ancestor's Git metadata and its `AGENTS.md` files, **not** its other working
-files. Guidance loads from the project root down, so those files are mounted
-individually and read-only; a symlinked one is left out with a warning, because
-it could point anywhere on the host.
+## What it does not do
 
-The mount is the protection rather than a list of protected paths: hooks,
-`core.pager` and `core.fsmonitor` in config, `core.hooksPath`, and config
-`include.path` and `includeIf` targets cannot be modified, renamed, or created
-from inside, because bind mounts cannot be written. The launcher resolves the
-effective `core.hooksPath` and every include target on the host, following the
-include chain and its conditions; one that lands in the writable launch or state
-directory is mounted read-only at its real path, and a missing or symlinked one
-there refuses the launch rather than leaving a writable hook or include behind.
-A bare repository has no working tree, so it has nothing to write and the launch
-directory itself is mounted read-only. **Staging and committing happen on the
-host**; `git add` fails at the read-only index.
-`GIT_DISCOVERY_ACROSS_FILESYSTEM=1` keeps discovery working across the bind
-mounts, `GIT_OPTIONAL_LOCKS=0` stops Git from attempting the index refresh it
-cannot write, and `safe.directory=*` skips the ownership check the mounts would
-otherwise fail.
-
-Existing `.env` and `.env.*` files directly in the launch directory are masked
-as empty read-only files, because they are secrets tau has no business reading.
-`.example`, `.sample`, and `.template` suffixes are left alone; nested and newly
-created files are not masked.
+- It does not stop a command reading secrets, using the network, signalling other
+  processes or reaching the keychain. If you want that, this is not the tool.
+- Read-only mode (`/ro`) is unavailable. It layers `bwrap` over `bash`, and a
+  process under one Seatbelt profile cannot apply a second, so `/ro` is refused
+  with a message naming `bwrap`.
+- The shared caches and `/tmp` are writable by anything, so a command can fill
+  them or corrupt a cache entry. Go and the package managers check what they
+  read from their caches, so that costs a rebuild, not a wrong build.
+- `sandbox-exec` is deprecated by Apple, though macOS's own tools still use it;
+  a future release could remove it.
+- Programs that are setuid (`ps`, `top`) cannot run under it.
 
 ## Sandbox tests
 
-The default suite checks the exact Podman arguments using isolated Git fixtures;
-it requires Git but never invokes Podman or compiles anything:
+The default suite checks the planned profile against a golden file, using
+isolated Git fixtures. It needs Git and nothing else:
 
 ```sh
 go test ./...
 go test ./internal/sandbox -run TestPlan -v
 ```
 
-For actual mount isolation, run this **on the host** with a working rootless
-Podman installation and an already-built `localhost/tau:latest` image:
+On macOS the same run also executes `TestSeatbelt`, which applies the profile for
+real. It is skipped when the suite itself already runs under a Seatbelt profile,
+which cannot be nested:
 
 ```sh
-TAU_SANDBOX_TEST_PODMAN=1 go test ./internal/sandbox -run TestPodman -count=1 -v
+go test ./internal/sandbox -run TestSeatbelt -count=1 -v
 ```
 
-The integration suite uses temporary repositories and an isolated home/state,
-replaces tau's entrypoint with a shell probe, and neither pulls nor builds an
-image or binary. A fixture file stands in for the companion mount. It checks ordinary and
-linked checkouts at root and nested launch paths: Git metadata cannot be
-modified, removed, or added to, staging is refused, the read path still works,
-expected writable paths work, environment files are masked, and unrelated host
-files remain invisible. Without the opt-in variable it is skipped; when
-explicitly enabled, missing Podman or a missing image is a failure.
+The probe uses temporary repositories, runs a shell under the generated profile
+rather than tau, and puts a throwaway home directory under `/Users/Shared`. It
+checks ordinary and linked checkouts at root and nested launch paths: Git
+metadata cannot be modified, removed or added to, staging is refused, the read
+path still works, `/tmp` and the shared caches are writable, and the home
+directory, its programs and the rest of the host are not. Update the profile
+golden with `go test ./internal/sandbox -run TestPlan$ -update`.

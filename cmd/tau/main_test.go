@@ -7,7 +7,7 @@ import (
 )
 
 func TestStartPairsTheSandboxWithRun(t *testing.T) {
-	// Help asks for the command line without consulting the container, so this
+	// Help asks for the command line without consulting the sandbox, so this
 	// exercises the sandbox-to-run wiring on any machine.
 	var stdout, stderr bytes.Buffer
 	code := start([]string{"-h"}, &stdout, &stderr)

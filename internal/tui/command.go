@@ -83,7 +83,7 @@ func (m *model) readOnlyCommand(sub, args string) string {
 // setReadOnly applies the posture and reports whether it could.
 func (m *model) setReadOnly(on bool) bool {
 	if !m.mode.Available() {
-		m.transcript.add(block{kind: blockNotice, text: "read-only mode needs bwrap on PATH"})
+		m.transcript.add(block{kind: blockNotice, text: "read-only mode needs bwrap on PATH, which only Linux has"})
 		return false
 	}
 	if m.busy() {

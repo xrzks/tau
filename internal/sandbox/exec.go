@@ -10,27 +10,21 @@ import (
 	"syscall"
 )
 
-// runPodman runs Podman as a child instead of replacing this process. tmux
-// names a pane after the foreground process group leader, and Podman re-executes
-// itself during rootless setup, so an exec would leave the pane called podman or
-// podman-remote; staying alive keeps it tau. The pty, signals and exit code are
-// still Podman's: it inherits our terminal and process group, so the kernel
-// delivers ctrl-c and resizes to it directly, and its status becomes ours.
-func runPodman(argv []string, stdout, stderr io.Writer) int {
-	path, err := exec.LookPath(argv[0])
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "tau: "+noPodman)
-
-		return 2
-	}
-
-	cmd := exec.Command(path)
-	cmd.Args = argv
+// run starts tau under the profile as a child instead of replacing this
+// process. tmux names a pane after the foreground process group leader, and
+// sandbox-exec would otherwise show up under its own name. The terminal, signals
+// and exit code are still the child's: it inherits our terminal and process
+// group, so the kernel delivers ctrl-c and resizes to it directly, and its
+// status becomes ours.
+func (p *launch) run(stdout, stderr io.Writer) int {
+	argv := p.argv()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), p.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 
-	// Keep the shell's prompt from overtaking Podman's cleanup: an interrupt
-	// arrives at the child through the pty, and a termination signal is ours to
-	// pass on.
+	// Keep the shell's prompt from overtaking the child's cleanup: an interrupt
+	// arrives at the child through the terminal, and a termination signal is
+	// ours to pass on.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer func() {
@@ -42,7 +36,7 @@ func runPodman(argv []string, stdout, stderr io.Writer) int {
 	// signal falls through to the default disposition, and a signal that arrives
 	// before the child exists waits in the buffer for the forwarder below.
 	if err := cmd.Start(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: cannot start podman: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tau: cannot start %s: %v\n", argv[0], err)
 
 		return 1
 	}
@@ -55,7 +49,7 @@ func runPodman(argv []string, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	err = cmd.Wait()
+	err := cmd.Wait()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -67,7 +61,7 @@ func runPodman(argv []string, stdout, stderr io.Writer) int {
 
 		return exit.ExitCode()
 	}
-	_, _ = fmt.Fprintf(stderr, "tau: podman: %v\n", err)
+	_, _ = fmt.Fprintf(stderr, "tau: %s: %v\n", argv[0], err)
 
 	return 1
 }

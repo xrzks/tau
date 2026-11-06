@@ -11,52 +11,43 @@ import (
 	"github.com/xrzks/tau/internal/fsutil"
 )
 
-const (
-	image = "localhost/tau:latest"
-	// noPodman is the one wording for the one problem, wherever it is noticed.
-	noPodman = "the sandbox needs podman on PATH; pass --no-sandbox to run without it"
-)
+// sandboxExec is named by absolute path, so a PATH entry cannot stand in for the
+// one program that applies the profile. It is a variable only for tests.
+var sandboxExec = "/usr/bin/sandbox-exec"
 
-// raycastClipboard is the macOS Raycast clipboard directory, below the resolved
-// $HOME. It is the only Raycast path the sandbox exposes.
-var raycastClipboard = filepath.Join("Library", "Application Support", "com.raycast.macos", "clipboard")
+// noSandboxExec is the one wording for the one problem, wherever it is noticed.
+const noSandboxExec = "the sandbox needs /usr/bin/sandbox-exec, which only macOS has; pass --no-sandbox to run without it"
 
-type mount struct {
-	src, dst string
-	ro       bool
-}
-
-func (m mount) spec() string {
-	spec := "type=bind,src=" + m.src + ",dst=" + m.dst
-	if m.ro {
-		return spec + ",ro"
-	}
-
-	return spec
-}
-
-// launch is one resolved container launch: the paths it mounts, the environment
-// it forwards and the arguments tau receives inside.
+// launch is one resolved sandboxed launch: the paths the profile lets tau
+// write, the paths it keeps unwritable and the arguments tau receives. The
+// sandbox only guards against accidental writes, so nothing is hidden from
+// reading.
 type launch struct {
 	WorkDir string
-	Home    string
 	State   string
-	// Binary is the prebuilt Linux companion, always mounted as the entrypoint.
+	// Binary is this very executable, which is what runs inside the profile.
 	Binary string
-	Mounts []mount
-	// Warnings are planning problems that skip an optional mount without
-	// stopping the launch.
-	Warnings []string
-	Env      []string
-	Extra    []string // TAU_SANDBOX_ARGS, raw Podman options
-	Args     []string
 
-	tty     bool
-	mounted map[string]bool
+	// Writable are the subpaths tau may change: the project, its own state, the
+	// temporary directories and the caches it shares with the host.
+	Writable []string
+	// Creatable are directories tau may create but not otherwise change: the
+	// parents of a shared cache that a fresh machine does not have yet, such as
+	// ~/go above ~/go/pkg/mod. Moving or removing them stays refused.
+	Creatable []string
+	// ReadOnly are the subpaths that stay unwritable, even below a writable one.
+	// They win over Writable.
+	ReadOnly []string
+
+	// Env are the NAME=value entries added to the environment tau inherits.
+	Env []string
+	// Extra are raw profile rules from TAU_SANDBOX_PROFILE, appended last.
+	Extra string
+	Args  []string
 }
 
-// newLaunch resolves everything the container needs. It creates the directories it
-// will mount but runs neither Go nor Podman.
+// newLaunch resolves everything the profile needs. It creates the state
+// directory but runs neither Git's writers nor sandbox-exec.
 func newLaunch(opts Options, binary string) (*launch, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -94,321 +85,166 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 
 	p := &launch{
 		WorkDir: work,
-		Home:    home,
 		State:   state,
-		Args:    opts.Args,
 		Binary:  binary,
-		tty:     tty(),
-		mounted: make(map[string]bool),
+		Args:    opts.Args,
+		Extra:   os.Getenv("TAU_SANDBOX_PROFILE"),
+		Env: []string{
+			// The index is read-only, so Git must not try to refresh it.
+			"GIT_OPTIONAL_LOCKS=0",
+			// The profile the launcher sets is the one boundary tau can vouch for.
+			SandboxedEnv + "=1",
+		},
 	}
-	p.Extra = strings.Fields(os.Getenv("TAU_SANDBOX_ARGS"))
 
 	g := gitRepo(work)
 	// A bare repository has no working tree: the launch directory is its Git
-	// directory, so it holds metadata only and must not be mounted writable.
+	// directory, so it holds metadata only and must not be writable.
 	bare := g.dir != "" && g.top == ""
 
-	if err := p.addMount(work, work, bare); err != nil {
-		return nil, err
+	if !bare {
+		p.allowWrite(work)
 	}
-	if err := p.addMount(state, state, false); err != nil {
-		return nil, err
-	}
-
-	// The .env files are masked individually, on top of the workdir mount. The
-	// engine sorts mounts parent-first, so the mask is what hides the contents,
-	// not the order they are listed in.
-	for _, f := range envFiles(work) {
-		if err := p.addMount("/dev/null", f, true); err != nil {
-			return nil, err
+	p.allowWrite(state)
+	for _, path := range sharedDirs(home) {
+		p.allowWrite(path)
+		for dir := filepath.Dir(path); fsutil.Within(dir, home) && dir != home; dir = filepath.Dir(dir) {
+			p.Creatable = appendNew(p.Creatable, dir)
 		}
 	}
+	for _, path := range extraPaths("TAU_SANDBOX_WRITE") {
+		p.allowWrite(path)
+	}
 
-	// Git metadata is read-only as a whole, which is what keeps hooks, config
-	// and the index out of reach. A worktree's .git is a file, and a nested
-	// launch inherits only metadata.
+	// Git metadata is unwritable as a whole, which is what keeps the index, refs
+	// and history out of accidental reach. A worktree's .git is a file, and a
+	// nested launch inherits only metadata.
 	switch {
 	case g.dir != "":
 		if g.top != "" {
-			if err := p.addMount(filepath.Join(g.top, ".git"), filepath.Join(g.top, ".git"), true); err != nil {
-				return nil, err
-			}
+			p.keepReadOnly(filepath.Join(g.top, ".git"))
 		}
-		if err := p.addMount(g.common, g.common, true); err != nil {
-			return nil, err
-		}
+		p.keepReadOnly(g.common)
 		if !fsutil.Within(g.dir, g.common) {
-			if err := p.addMount(g.dir, g.dir, true); err != nil {
-				return nil, err
-			}
+			p.keepReadOnly(g.dir)
 		}
 	case fsutil.Exists(filepath.Join(work, ".git")):
-		// No usable host Git to resolve with; still never expose a writable .git.
-		if err := p.addMount(filepath.Join(work, ".git"), filepath.Join(work, ".git"), true); err != nil {
-			return nil, err
-		}
+		// No usable host Git to resolve with; still never leave a writable .git.
+		p.keepReadOnly(filepath.Join(work, ".git"))
 	}
 
-	// Project guidance loads from the project root down to the working
-	// directory, so a nested launch needs the ancestor files too.
-	if err := p.addInstructionMounts(work, g.top); err != nil {
-		return nil, err
+	// Environment files hold secrets that are easy to overwrite by accident.
+	for _, f := range envFiles(work) {
+		p.keepReadOnly(f)
 	}
-
-	if gitconfig := filepath.Join(home, ".gitconfig"); fsutil.Exists(gitconfig) {
-		if err := p.addMount(gitconfig, gitconfig, true); err != nil {
-			return nil, err
-		}
-	}
-	if skills := filepath.Join(home, ".agents", "skills"); fsutil.IsDir(skills) {
-		if err := p.addMount(skills, skills, true); err != nil {
-			return nil, err
-		}
-	}
-	if err := p.addMount(p.Binary, "/usr/local/bin/tau", true); err != nil {
-		return nil, err
-	}
-
-	if err := p.addRaycastClipboard(home, opts.host.goos); err != nil {
-		return nil, err
-	}
-
-	// Git reads hooks and included config from paths that may sit outside the
-	// metadata mount, including inside the writable workdir.
-	if err := p.protectGitPaths(work, g); err != nil {
-		return nil, err
-	}
-
-	p.Env = environment(home, state)
 
 	return p, nil
 }
 
-// addMount records one mount. A later read-only request is never dropped in
-// favor of an existing writable mount, and a writable request never replaces a
-// read-only one: either would weaken the boundary while the plan still claimed
-// otherwise.
-func (p *launch) addMount(src, dst string, ro bool) error {
-	if existing, ok := p.mounted[dst]; ok {
-		if ro && !existing {
-			return fmt.Errorf("cannot mount %s read-only: it is already mounted writable", dst)
-		}
-
-		return nil
+// sharedDirs are the places tau writes that the host's own tools use too, so a
+// module downloaded or a package built in one is not downloaded or built again
+// in the other: the temporary directories and the tool caches. They are
+// writable whether or not they exist yet. Only caches are here: ~/go/bin and the
+// like, which hold programs, are not.
+func sharedDirs(home string) []string {
+	dirs := []string{
+		"/private/tmp",
+		"/private/var/tmp",
+		// The user's temporary and cache folders, which TMPDIR and the system
+		// frameworks resolve into.
+		"/private/var/folders",
+		filepath.Join(home, "Library", "Caches"),
+		filepath.Join(home, ".cache"),
+		filepath.Join(home, ".npm"),
+		filepath.Join(home, ".cargo", "registry"),
+		filepath.Join(home, ".cargo", "git"),
+		filepath.Join(home, "Library", "pnpm"),
+		filepath.Join(home, ".local", "share", "pnpm"),
+		// Vite+ installs the Node.js versions and package managers it resolves
+		// into these.
+		filepath.Join(home, ".local", "share", "vite-plus"),
+		filepath.Join(home, ".local", "state", "vite-plus"),
+		goModCache(home),
 	}
-	p.mounted[dst] = ro
-	p.Mounts = append(p.Mounts, mount{src: src, dst: dst, ro: ro})
-
-	return nil
-}
-
-// instructionName matches the one file name the agent reads as project
-// guidance.
-const instructionName = "AGENTS.md"
-
-// addInstructionMounts mounts the AGENTS.md files between the project root and
-// the working directory read-only. Guidance loads from the root down to the
-// working directory, but a nested launch mounts only that directory, so without
-// these the ancestor files would be silently skipped. These files are the only
-// ancestor working files the launch reveals.
-func (p *launch) addInstructionMounts(work, root string) error {
-	if root == "" {
-		return nil
+	if vp := os.Getenv("VP_HOME"); vp != "" {
+		dirs = append(dirs, vp)
 	}
-	// The climb starts above the working directory, whose own file is already
-	// inside the writable workdir mount, and stops at the project root.
-	for dir := filepath.Dir(work); fsutil.Within(dir, root); dir = filepath.Dir(dir) {
-		path := filepath.Join(dir, instructionName)
-		switch fi, err := os.Lstat(path); {
-		case err == nil && fi.Mode()&os.ModeSymlink != 0:
-			// Following it could reveal a file from anywhere on the host.
-			p.warn(fmt.Sprintf("project guidance %s is a symlink; not mounting it", path))
-		case err == nil && fi.Mode().IsRegular():
-			if err := p.addMount(path, path, true); err != nil {
-				return err
-			}
-		}
-		if dir == root {
-			break
-		}
+	if cache := os.Getenv("GOCACHE"); cache != "" {
+		dirs = append(dirs, cache)
 	}
-
-	return nil
-}
-
-// addRaycastClipboard mounts the macOS Raycast clipboard directory read-only at
-// its real path, so a path copied from Raycast works without rewriting it. The
-// directory is optional: absence is silent, and anything unusable is skipped
-// with a warning instead of stopping the launch.
-func (p *launch) addRaycastClipboard(home, goos string) error {
-	if goos != "darwin" {
-		return nil
-	}
-
-	dir := filepath.Join(home, raycastClipboard)
-	// Never follow a symlink below home: it could point at a directory far
-	// broader than the clipboard.
-	rel, err := filepath.Rel(home, dir)
-	if err != nil {
-		p.warn(fmt.Sprintf("raycast clipboard %s is outside $HOME; not mounting it", dir))
-
-		return nil
-	}
-	cur := home
-	parts := strings.Split(rel, string(filepath.Separator))
-	for i, part := range parts {
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			p.warn(fmt.Sprintf("raycast clipboard %s is not readable (%v); not mounting it", dir, err))
-
-			return nil
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			p.warn(fmt.Sprintf("raycast clipboard %s has a symlinked path component; not mounting it", dir))
-
-			return nil
-		}
-		if !fi.IsDir() && i < len(parts)-1 {
-			p.warn(fmt.Sprintf("raycast clipboard %s has a non-directory path component; not mounting it", dir))
-
-			return nil
-		}
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		if err == nil {
-			p.warn(fmt.Sprintf("raycast clipboard %s is not a directory; not mounting it", dir))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			p.warn(fmt.Sprintf("raycast clipboard %s is not accessible (%v); not mounting it", dir, err))
-		}
-
-		return nil
-	}
-
-	// Writability at or below the clipboard would defeat the read-only mount.
-	if fsutil.Within(p.WorkDir, dir) {
-		return fmt.Errorf("workdir %s is inside the Raycast clipboard directory %s; cd into a project outside it", p.WorkDir, dir)
-	}
-	if fsutil.Within(p.State, dir) {
-		return fmt.Errorf("state directory %s is inside the Raycast clipboard directory %s; move XDG_STATE_HOME outside it", p.State, dir)
-	}
-
-	if err := p.addMount(dir, dir, true); err != nil {
-		return err
-	}
-	return nil
-}
-
-// warn records a problem that skipped an optional mount.
-func (p *launch) warn(msg string) {
-	p.Warnings = append(p.Warnings, msg)
-}
-
-// argv is the Podman command line, with this process's tau arguments at the end.
-func (p *launch) argv() []string {
-	argv := []string{"podman", "run", "--rm", "--init", "--pull=never"}
-	if p.tty {
-		argv = append(argv, "-it")
-	} else {
-		argv = append(argv, "-i")
-	}
-	argv = append(argv,
-		// The TUI owns ctrl-p; Podman's detach sequence would steal it.
-		"--detach-keys=",
-		"--userns=keep-id", "--cap-drop=all",
-		"--security-opt", "no-new-privileges",
-		"--security-opt", "label=disable",
-		"--read-only",
-		"--tmpfs=/tmp:rw,exec,mode=1777",
-		"--mount", "type=tmpfs,dst="+p.Home+",tmpfs-mode=0755,exec,U=true",
-		// Named volumes survive --rm.
-		"--mount", "type=volume,src=tau-go-mod,dst=/tmp/go/pkg/mod",
-		"--mount", "type=volume,src=tau-go-build,dst=/tmp/go-cache",
-		"-w", p.WorkDir,
-	)
-	for _, e := range p.Env {
-		argv = append(argv, "-e", e)
-	}
-	for _, m := range p.Mounts {
-		argv = append(argv, "--mount", m.spec())
-	}
-	argv = append(argv, p.Extra...)
-	argv = append(argv, image)
-	argv = append(argv, p.Args...)
-
-	return argv
-}
-
-// environment is a short allowlist, not a copy of the host's.
-func environment(home, state string) []string {
-	term := os.Getenv("TERM")
-	// The pty is Podman's and the image carries Debian's minimal terminfo, which
-	// has no entry for kitty, ghostty, wezterm or tmux-256color. Advertising a
-	// base the image knows lets COLORTERM carry the truecolor bit.
-	if term == "" || term == "dumb" {
-		term = "dumb"
-	} else {
-		term = "xterm-256color"
-	}
-
-	env := []string{
-		"HOME=" + home,
-		"GOPATH=/tmp/go",
-		"GOCACHE=/tmp/go-cache",
-		"GIT_DISCOVERY_ACROSS_FILESYSTEM=1",
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=safe.directory",
-		"GIT_CONFIG_VALUE_0=*",
-		"TERM=" + term,
-		// The state directory's resolved path, not the host's spelling of it:
-		// inside, fsutil.StateDir re-derives it from this and the ephemeral $HOME, and
-		// a symlinked parent on the host would otherwise name a different path.
-		"XDG_STATE_HOME=" + filepath.Dir(state),
-		// The container it launches is the one boundary tau can vouch for.
-		SandboxedEnv + "=1",
-	}
-	// A forwarded name cannot override a value set here: TAU_SANDBOX_ENV naming
-	// HOME or XDG_STATE_HOME would otherwise disagree with the mounts.
-	fixed := make(map[string]bool, len(env))
-	for _, entry := range env {
-		fixed[strings.SplitN(entry, "=", 2)[0]] = true
-	}
-	for _, name := range forwarded() {
-		if !fixed[name] {
-			env = append(env, name)
-		}
-	}
-
-	return env
-}
-
-// forwarded names the variables the container inherits from the host. Each is
-// passed by name, so Podman reads its value from this process.
-func forwarded() []string {
-	names := []string{
-		"COLORTERM", "NO_COLOR", "LANG", "LC_ALL", "TZ",
-		"TAU_MODEL", "TAU_BASE_URL", "TAU_REASONING_EFFORT", "TAU_SYSTEM_PROMPT_FILE",
-		"DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
-	}
-	names = append(names, strings.Fields(os.Getenv("TAU_SANDBOX_ENV"))...)
 
 	var out []string
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		if _, ok := os.LookupEnv(name); ok {
-			out = append(out, name)
+	for _, dir := range dirs {
+		out = append(out, resolved(dir))
+	}
+
+	return out
+}
+
+// goModCache is where Go keeps downloaded modules, by the same rules as go env.
+func goModCache(home string) string {
+	if dir := os.Getenv("GOMODCACHE"); dir != "" {
+		return dir
+	}
+	gopath := filepath.Join(home, "go")
+	if list := filepath.SplitList(os.Getenv("GOPATH")); len(list) > 0 && list[0] != "" {
+		gopath = list[0]
+	}
+
+	return filepath.Join(gopath, "pkg", "mod")
+}
+
+// resolved is the real path the profile has to match, as far as it exists.
+func resolved(path string) string {
+	real, _ := canonicalPath(path)
+
+	return real
+}
+
+// extraPaths reads a whitespace-separated list of absolute paths from an
+// environment variable.
+func extraPaths(name string) []string {
+	var out []string
+	for _, path := range strings.Fields(os.Getenv(name)) {
+		if filepath.IsAbs(path) {
+			out = append(out, resolved(path))
 		}
 	}
 
 	return out
+}
+
+// allowWrite opens a subpath for writing.
+func (p *launch) allowWrite(path string) {
+	p.Writable = appendNew(p.Writable, path)
+}
+
+// keepReadOnly makes a subpath unwritable even where a writable one contains it.
+// A symlink is pinned at both ends, because either could otherwise be swapped.
+func (p *launch) keepReadOnly(path string) {
+	for _, each := range []string{path, resolved(path)} {
+		p.ReadOnly = appendNew(p.ReadOnly, each)
+	}
+}
+
+// appendNew keeps each path in a list once, so the profile does not repeat a
+// rule.
+func appendNew(list []string, path string) []string {
+	for _, have := range list {
+		if have == path {
+			return list
+		}
+	}
+
+	return append(list, path)
+}
+
+// argv is the sandbox-exec command line, with this process's tau arguments at
+// the end.
+func (p *launch) argv() []string {
+	argv := []string{sandboxExec, "-p", p.profile(), p.Binary}
+
+	return append(argv, p.Args...)
 }
 
 // envFiles lists the .env files directly in dir; examples carry no secret.
@@ -445,7 +281,7 @@ func gitRepo(work string) gitInfo {
 		return gitInfo{}
 	}
 	// Two calls: a bare repository has a Git directory but no worktree, so
-	// --show-toplevel fails there while the metadata still needs mounting.
+	// --show-toplevel fails there while the metadata still needs protecting.
 	dirs := strings.Split(strings.TrimRight(output("git", "-C", work, "rev-parse",
 		"--absolute-git-dir", "--git-common-dir"), "\n"), "\n")
 	if len(dirs) != 2 || dirs[0] == "" {
@@ -459,9 +295,33 @@ func gitRepo(work string) gitInfo {
 	if !filepath.IsAbs(info.common) {
 		info.common = filepath.Join(work, info.common)
 	}
-	if resolved, err := filepath.EvalSymlinks(info.common); err == nil {
-		info.common = resolved
-	}
+	info.common = resolved(info.common)
 
 	return info
+}
+
+// canonicalPath resolves symlinks as far as the path exists and reports whether
+// resolution changed the path.
+func canonicalPath(path string) (string, bool) {
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved, resolved != clean
+	}
+	for dir := filepath.Dir(clean); ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			rel, err := filepath.Rel(dir, clean)
+			if err == nil {
+				resolved = filepath.Join(resolved, rel)
+
+				return resolved, resolved != clean
+			}
+
+			break
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+
+	return clean, false
 }

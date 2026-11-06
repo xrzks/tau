@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestLinuxBinaryIsBesideExecutable(t *testing.T) {
+func TestExecutableIsTheRunningProgram(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -16,17 +16,15 @@ func TestLinuxBinaryIsBesideExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Neither a different working directory nor obsolete source settings
-	// influence the companion path.
+	// The working directory and obsolete settings do not influence the path.
 	t.Chdir(t.TempDir())
 	t.Setenv("TAU_SANDBOX_SRC", t.TempDir())
-	got, err := linuxBinary()
-	if want := filepath.Join(filepath.Dir(exe), "tau-linux"); err != nil || got != want {
-		t.Fatalf("linuxBinary() = %q, %v; want %q", got, err, want)
+	if got, err := executable(); err != nil || got != exe {
+		t.Fatalf("executable() = %q, %v; want %q", got, err, exe)
 	}
 }
 
-func executable(t *testing.T, path, content string) {
+func putExecutable(t *testing.T, path, content string) {
 	t.Helper()
 	putFile(t, path, content)
 	if err := os.Chmod(path, 0o755); err != nil {
@@ -36,18 +34,16 @@ func executable(t *testing.T, path, content string) {
 
 func TestPrepareChecksOnlyPrerequisites(t *testing.T) {
 	for _, tc := range []struct {
-		name, binary, podman, want string
+		name, binary, want string
 	}{
-		{name: "missing companion", want: "just build"},
-		{name: "non executable companion", binary: "file", want: "just build"},
-		{name: "directory companion", binary: "directory", want: "just build"},
-		{name: "missing Podman", binary: "executable", want: noPodman},
-		{name: "missing image", binary: "executable", podman: "exit 1", want: "just sandbox-image"},
-		{name: "ready", binary: "executable", podman: "exit 0"},
+		{name: "missing executable", want: "is missing or not executable"},
+		{name: "non executable file", binary: "file", want: "is missing or not executable"},
+		{name: "directory", binary: "directory", want: "is missing or not executable"},
+		{name: "ready", binary: "executable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			binary := filepath.Join(dir, "tau-linux")
+			binary := filepath.Join(dir, "tau")
 			switch tc.binary {
 			case "file":
 				putFile(t, binary, "not executable")
@@ -56,15 +52,7 @@ func TestPrepareChecksOnlyPrerequisites(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "executable":
-				executable(t, binary, "companion fixture")
-			}
-			// No Go or just on PATH. Podman is allowed only an image-existence
-			// check; attempts to build, pull or launch fail this test.
-			t.Setenv("PATH", dir)
-			log := filepath.Join(dir, "podman.log")
-			if tc.podman != "" {
-				t.Setenv("PODMAN_LOG", log)
-				executable(t, filepath.Join(dir, "podman"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PODMAN_LOG\"\n"+tc.podman+"\n")
+				putExecutable(t, binary, "tau fixture")
 			}
 			p := launch{Binary: binary}
 			err := p.prepare()
@@ -75,17 +63,11 @@ func TestPrepareChecksOnlyPrerequisites(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("prepare() = %v, want %q", err, tc.want)
 			}
-			if tc.podman != "" {
-				got, err := os.ReadFile(log)
-				if want := "image exists " + image + "\n"; err != nil || string(got) != want {
-					t.Fatalf("Podman calls = %q, %v; want %q", got, err, want)
-				}
-			}
 		})
 	}
 }
 
-func TestScratchDoesNotMountLaunchDirectory(t *testing.T) {
+func TestScratchIsWritableInPlaceOfTheLaunchDirectory(t *testing.T) {
 	f := newFixture(t, bubbleCase{name: "non git"})
 	t.Chdir(f.cwd)
 	scratch := filepath.Join(f.base, "scratch")
@@ -93,11 +75,10 @@ func TestScratchDoesNotMountLaunchDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mounts := bubbleMounts(t, p.argv())
-	if _, ok := mounts[f.cwd]; ok {
-		t.Fatal("scratch launch exposed the original working directory")
+	if has(p.Writable, f.cwd) {
+		t.Fatal("scratch launch left the original working directory writable")
 	}
-	if m := mounts[scratch]; m.src != scratch || m.ro {
-		t.Fatalf("scratch mount = %+v, want writable %s", m, scratch)
+	if !has(p.Writable, scratch) {
+		t.Fatalf("writable = %v, want %s", p.Writable, scratch)
 	}
 }

@@ -58,8 +58,8 @@ category rather than shown as a text-only success. Because the request body can
 echo image data, provider error text is withheld for image-bearing requests.
 
 The Raycast clipboard path above works without changes on macOS: the sandbox
-mounts that one directory read-only at its real path (see
-[Container boundary](sandbox.md)). Everywhere else, a path must already
+opens that one directory read-only at its real path (see
+[Sandbox](sandbox.md)). Everywhere else, a path must already
 be reachable inside the boundary — the launch directory, the state directory, or
-a path a mount exposes. A read that cannot open a path says so; copying the file
+a path the sandbox opens. A read that cannot open a path says so; copying the file
 into the project is the portable workaround.

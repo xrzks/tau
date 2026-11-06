@@ -56,8 +56,8 @@ reported as a notice, and a run only fails when the retries do.
   applied, longest edge capped at 2048 px with a high-quality filter, then
   re-encoded in their own format. Only one image is decoded at a time, and a
   failed or rejected read attaches no pixels. See [Images](images.md).
-- There are no approval prompts or path confinement: the container is the
-  boundary. A conversation that outgrows the model's context is summarized
+- There are no approval prompts or path confinement in tau itself: the
+  [sandbox](sandbox.md) is the boundary. A conversation that outgrows the model's context is summarized
   rather than dropped; see [Compaction](compaction.md).
 
 ## DeepSeek peak pricing

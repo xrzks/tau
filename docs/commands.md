@@ -41,8 +41,9 @@ and refused, and every `bash` call is spawned inside
 `bwrap --ro-bind / / --dev /dev --die-with-parent`, so the working tree cannot be
 written from inside it (including `/tmp`, which means commands that need scratch
 space fail). The sandbox needs `bwrap` on `PATH`; without it `/ro` is refused,
-prompt included, rather than offering a weaker guarantee. The image installs
-it.
+prompt included, rather than offering a weaker guarantee. `bwrap` is a Linux
+tool, and macOS refuses to nest one Seatbelt profile inside another, so under
+[tau's own sandbox](sandbox.md) on macOS `/ro` is refused.
 
 Anything else beginning with a slash is sent to the model as ordinary text, so a
 path or a shell line is still a prompt.

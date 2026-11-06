@@ -1,24 +1,24 @@
 package sandbox
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
 )
 
-// TestPodman checks the mounts for real. It is opt-in because it needs a working
-// rootless Podman and an already-built image:
+// TestSeatbelt checks the profile for real: it plans a launch for each Git
+// layout and runs a shell probe under it. It needs macOS, and it is skipped when
+// the suite itself already runs under a Seatbelt profile, which cannot be nested:
 //
-//	TAU_SANDBOX_TEST_PODMAN=1 go test ./internal/sandbox -run TestPodman -count=1 -v
-func TestPodman(t *testing.T) {
-	if os.Getenv("TAU_SANDBOX_TEST_PODMAN") != "1" {
-		t.Skip("set TAU_SANDBOX_TEST_PODMAN=1 with a usable local " + image + " image")
+//	go test ./internal/sandbox -run TestSeatbelt -count=1 -v
+func TestSeatbelt(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Seatbelt is macOS only")
 	}
-	if _, err := exec.LookPath("podman"); err != nil {
-		t.Fatalf("Podman explicitly requested but unavailable: %v", err)
+	if seatbeltConfined() {
+		t.Skip("this suite already runs under a Seatbelt profile, which cannot be nested")
 	}
 	for _, c := range bubbleCases {
 		if !c.git {
@@ -26,38 +26,32 @@ func TestPodman(t *testing.T) {
 		}
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, c)
+			clearSandboxEnv(t)
 			t.Chdir(f.cwd)
+
+			// The temporary folder is writable, so a home inside it would prove
+			// nothing about what is closed. /Users/Shared is outside it.
+			home, err := os.MkdirTemp("/Users/Shared", "tau-seatbelt-")
+			if err != nil {
+				t.Skipf("no place outside the temporary folder for a home directory: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(home) })
+			if home, err = filepath.EvalSymlinks(home); err != nil {
+				t.Fatal(err)
+			}
+			f.home = home
+			t.Setenv("HOME", home)
+
 			p, err := newLaunch(Options{}, f.binary)
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := p.argv()
-			imageAt := -1
-			for i, arg := range args {
-				if arg == image {
-					imageAt = i
-
-					break
-				}
-			}
-			if imageAt < 0 {
-				t.Fatal("image argument missing")
-			}
-			// Preserve the security and mount arguments, replace the entrypoint
-			// with a probe. Podman reads -e NAME values from its own environment,
-			// so name them explicitly before handing it the real one.
-			run := append([]string{}, args[1:imageAt]...)
-			for i := 0; i+1 < len(run); i++ {
-				if run[i] == "-e" && !strings.Contains(run[i+1], "=") {
-					run[i+1] += "=" + os.Getenv(run[i+1])
-				}
-			}
-			run = append(run, "--entrypoint=/bin/sh", image, "-eu", "-c", probe, "probe",
-				f.common, f.gitdir, f.state, f.secret, fmt.Sprint(c.nested), f.parent, f.root,
-				filepath.Join(f.root, instructionName))
-			cmd := exec.Command(args[0], run...)
+			putFile(t, filepath.Join(f.home, "home-file"), "the user's own file\n")
+			args := []string{"-p", p.profile(), "/bin/sh", "-eu", "-c", probe, "probe",
+				f.common, f.gitdir, f.state, f.root, f.home}
+			cmd := exec.Command(sandboxExec, args...)
 			cmd.Dir = f.cwd
-			cmd.Env = originalEnv
+			cmd.Env = append(os.Environ(), p.Env...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("probe: %v\n%s", err, out)
 			}
@@ -66,16 +60,13 @@ func TestPodman(t *testing.T) {
 }
 
 const probe = `
-common=$1 gitdir=$2 state=$3 secret=$4 nested=$5 parent=$6 top=$7 guidance=$8
+common=$1 gitdir=$2 state=$3 top=$4 home=$5
 blocked() {
     if "$@" 2>/dev/null; then
         echo "unexpectedly allowed: $*" >&2
         exit 1
     fi
 }
-test -x /usr/local/bin/tau
-blocked sh -c 'printf changed >> /usr/local/bin/tau'
-blocked rm -f /usr/local/bin/tau
 for file in "$common/config" "$common/config.worktree" "$gitdir/config.worktree" "$common/worktrees/sibling/config.worktree" "$common/hooks/pre-commit"; do
     test -f "$file"
     test -r "$file"
@@ -88,8 +79,8 @@ if [ -f "$top/.git" ]; then
 fi
 blocked sh -c 'printf hook > "$1/new-hook"' probe "$common/hooks"
 blocked mv "$common/hooks" "$common/hooks-replaced"
-# Metadata that does not exist yet cannot be created either: the mount, not a
-# list of protected paths, is what stops a hook or config being planted.
+# Metadata that does not exist yet cannot be created either: the rule, not a
+# list of protected paths, is what stops it being written.
 blocked mkdir "$common/refs/new-directory"
 blocked mkdir "$top/.git/new-directory"
 printf replacement > replacement-config
@@ -103,33 +94,28 @@ git ls-files >/dev/null
 printf project > integration-probe
 blocked git add -- integration-probe
 test ! -e "$gitdir/index"
+# Writable places: the project, the state directory, /tmp, the temporary folder
+# and the caches the host's tools share.
 printf state > "$state/integration-probe"
-printf temp > /tmp/taububble-integration-probe
-test "$(stat -c %u "$HOME")" = "$(id -u)"
-test "$(stat -c %g "$HOME")" = "$(id -g)"
-test "$(stat -c %a "$HOME")" = 755
-printf home > "$HOME/integration-probe"
-blocked sh -c 'printf root > /taububble-root-write'
-# A non-root process cannot write / even without --read-only; check the
-# kernel's actual mount flags rather than trusting that permission failure.
-awk '$5 == "/" { print $6 }' /proc/self/mountinfo | grep -Eq '(^|,)ro(,|$)'
-grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
-grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
-# /dev/null bind masks are character devices, not regular files.
-test -e .env
-test -r .env
-test "$(wc -c < .env)" -eq 0
-test -e .env.local
-test -r .env.local
-test "$(wc -c < .env.local)" -eq 0
-test -s .env.example
-test -s .env.sample
-test -s .env.template
-test ! -e "$secret"
-if [ "$nested" = true ]; then
-    test ! -e "$parent"
-    # Ancestor guidance loads inside, and only that one ancestor file.
-    test -s "$guidance"
-    blocked sh -c 'printf changed >> "$1"' probe "$guidance"
-fi
+printf temp > /tmp/tau-integration-probe
+rm /tmp/tau-integration-probe
+printf temp > "$(mktemp)"
+mkdir -p "$home/.cache/tau-probe" "$home/Library/Caches/tau-probe" "$home/go/pkg/mod/tau-probe"
+# Everything else is not: the home directory, the programs in it and the root.
+blocked sh -c 'printf changed >> "$1"' probe "$home/home-file"
+blocked rm "$home/home-file"
+blocked sh -c 'printf new > "$1/integration-probe"' probe "$home"
+# A cache's parents can be created on a fresh machine but not moved or removed.
+blocked mv "$home/go" /tmp/tau-integration-moved
+blocked rmdir "$home/Library/Caches"
+blocked mkdir -p "$home/go/bin"
+blocked mkdir -p "$home/.ssh"
+blocked sh -c 'printf root > /tau-root-write'
+# Reading is not restricted, including secrets: the sandbox guards writes only.
+test -s "$home/home-file"
+# .env files can be read but not changed or removed; examples are not secrets.
+test -s .env
+blocked sh -c 'printf changed >> .env'
+blocked rm .env.local
+printf changed >> .env.example
 `
