@@ -59,7 +59,7 @@ func (m *model) readOnlyCommand(sub, args string) string {
 		// The space form used to set the mode; saying so beats sending "off"
 		// to the model as a task.
 		if word, _, _ := strings.Cut(args, " "); word == "on" || word == "off" {
-			m.transcript.add(block{kind: blockNotice, text: "usage: /ro:" + word + " [prompt]"})
+			m.transcript.add(block{kind: blockNote, text: "usage: /ro:" + word + " [prompt]"})
 			return ""
 		}
 	case "on":
@@ -67,7 +67,7 @@ func (m *model) readOnlyCommand(sub, args string) string {
 	case "off":
 		on = false
 	default:
-		m.transcript.add(block{kind: blockNotice, text: "usage: /ro [prompt], or /ro:on and /ro:off"})
+		m.transcript.add(block{kind: blockNote, text: "usage: /ro [prompt], or /ro:on and /ro:off"})
 		return ""
 	}
 

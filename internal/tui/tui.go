@@ -798,7 +798,7 @@ func Run(opts Options) error {
 	m.resume = opts.Resume
 	m.spawn = opts.NewAgent
 	if opts.Notice != "" {
-		m.transcript.add(block{kind: blockNotice, text: opts.Notice})
+		m.transcript.add(block{kind: blockNote, text: opts.Notice})
 	}
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
@@ -807,7 +807,7 @@ func Run(opts Options) error {
 	m.restore(opts.History)
 	m.usage = opts.Usage
 	for _, notice := range opts.Notices {
-		m.transcript.add(block{kind: blockNotice, text: notice})
+		m.transcript.add(block{kind: blockNote, text: notice})
 	}
 	m.vp.GotoBottom()
 

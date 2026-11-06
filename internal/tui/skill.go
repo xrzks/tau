@@ -9,7 +9,7 @@ import (
 func (m *model) skillCommand(name, task string) tea.Cmd {
 	if name == "" {
 		if task != "" {
-			m.transcript.add(block{kind: blockNotice, text: "usage: /skill:<name> [task]"})
+			m.transcript.add(block{kind: blockNote, text: "usage: /skill:<name> [task]"})
 			return nil
 		}
 		m.listSkills()
@@ -31,7 +31,7 @@ func (m *model) skillCommand(name, task string) tea.Cmd {
 // not the menu was used.
 func (m *model) listSkills() {
 	if len(m.skills) == 0 {
-		m.transcript.add(block{kind: blockNotice, text: "no skills in " + agent.SkillsDir()})
+		m.transcript.add(block{kind: blockNote, text: "no skills in " + agent.SkillsDir()})
 		return
 	}
 
@@ -40,6 +40,6 @@ func (m *model) listSkills() {
 		if s.Description != "" {
 			text += ": " + s.Description
 		}
-		m.transcript.add(block{kind: blockNotice, text: text})
+		m.transcript.add(block{kind: blockNote, text: text})
 	}
 }

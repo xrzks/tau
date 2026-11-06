@@ -243,7 +243,7 @@ func TestSlashReadOnlyRejectsTheSpaceForm(t *testing.T) {
 			if m.readOnly() || m.busy() {
 				t.Fatal("changed mode or started a run for the space form")
 			}
-			if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNotice || !strings.Contains(m.transcript.blocks[0].text, "usage: /ro:") {
+			if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNote || !strings.Contains(m.transcript.blocks[0].text, "usage: /ro:") {
 				t.Fatalf("blocks = %+v, want a usage notice naming the colon form", m.transcript.blocks)
 			}
 		})
@@ -534,7 +534,7 @@ func TestCompactionLeavesANotice(t *testing.T) {
 		t.Fatalf("blocks = %+v, want a notice after the transcript", m.transcript.blocks)
 	}
 	notice := m.transcript.blocks[1]
-	if notice.kind != blockNotice || !strings.Contains(notice.text, "42") || !strings.Contains(notice.text, "91.0k") {
+	if notice.kind != blockNote || !strings.Contains(notice.text, "42") || !strings.Contains(notice.text, "91.0k") {
 		t.Fatalf("notice = %+v", notice)
 	}
 }

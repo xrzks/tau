@@ -61,6 +61,11 @@ var (
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove)
 	styleNoticeText = lipgloss.NewStyle().Foreground(colRose)
 
+	// A note says what the session is doing, not that something failed, so it
+	// stays quiet next to the notice above.
+	styleNoteMark = lipgloss.NewStyle().Foreground(colIris)
+	styleNoteText = lipgloss.NewStyle().Foreground(colSubtle)
+
 	// The Markdown rule is the one piece glamour cannot draw to the full
 	// transcript width, so renderMarkdown fills it in.
 	styleMdRule = lipgloss.NewStyle().Foreground(colOverlay)

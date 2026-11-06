@@ -95,7 +95,7 @@ func (a *Agent) Reset() {
 	}
 	a.cfg.Instructions.reset()
 	for _, notice := range a.cfg.Instructions.Notices() {
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: notice}})
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: notice}})
 	}
 }
 
@@ -404,7 +404,7 @@ func (a *Agent) noteInstructions(load InstructionLoad) {
 		return
 	}
 	for _, f := range load.Files {
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: "project instructions: " + f.Name}})
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: "project instructions: " + f.Name}})
 	}
 	a.append(openai.Message{Role: openai.RoleSystem, Text: load.note()})
 }

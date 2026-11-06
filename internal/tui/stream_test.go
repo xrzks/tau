@@ -95,6 +95,30 @@ func TestStreamFlushesBeforeNonTextEvents(t *testing.T) {
 	}
 }
 
+// A notice about a failure is the error item, and one about how the session
+// runs is the quiet note beside it.
+func TestNoticeKindsChooseTheTranscriptItem(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind agent.NoticeKind
+		want blockKind
+	}{
+		{name: "retry", kind: agent.NoticeRetry, want: blockNotice},
+		{name: "plain", want: blockNotice},
+		{name: "info", kind: agent.NoticeInfo, want: blockNote},
+		{name: "compacted", kind: agent.NoticeCompacted, want: blockNote},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newModel(context.Background(), "test")
+			m.Update(eventMsg{event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: tc.kind, Text: "note"}}})
+
+			if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != tc.want {
+				t.Fatalf("blocks = %+v, want one block of kind %d", m.transcript.blocks, tc.want)
+			}
+		})
+	}
+}
+
 func TestStreamKeepsTextOnEitherSideOfToolSeparate(t *testing.T) {
 	m := newModel(context.Background(), "test")
 	sendText(m, "before")

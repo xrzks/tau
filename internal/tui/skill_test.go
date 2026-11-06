@@ -48,8 +48,8 @@ func TestSlashSkillListsSkills(t *testing.T) {
 	m.composer.input.SetValue("/skill")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNotice {
-		t.Fatalf("blocks = %+v, want one notice per skill", m.transcript.blocks)
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNote {
+		t.Fatalf("blocks = %+v, want one note per skill", m.transcript.blocks)
 	}
 	if got, want := m.transcript.blocks[0].text, "review: Review a diff."; got != want {
 		t.Fatalf("notice = %q, want %q", got, want)
@@ -149,7 +149,7 @@ func TestSlashSkillWithoutTheColonIsAUsageNotice(t *testing.T) {
 	if m.busy() {
 		t.Fatal("busy after a space-separated skill, want a notice")
 	}
-	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNotice || !strings.Contains(m.transcript.blocks[0].text, "usage: /skill:<name>") {
+	if len(m.transcript.blocks) != 1 || m.transcript.blocks[0].kind != blockNote || !strings.Contains(m.transcript.blocks[0].text, "usage: /skill:<name>") {
 		t.Fatalf("blocks = %+v, want a usage notice", m.transcript.blocks)
 	}
 	if got := m.composer.input.Value(); got != "" {

@@ -19,6 +19,7 @@ func TestStylesKeepWidth(t *testing.T) {
 		{kind: blockToolCall, name: "bash", text: "false", failed: true},
 		{kind: blockToolCall, text: "no name"},
 		{kind: blockNotice, text: "interrupted"},
+		{kind: blockNote, text: "resumed session 20261028T120000.000-1"},
 	}
 
 	for _, b := range blocks {
@@ -46,6 +47,7 @@ func TestStylingNeverMovesABreak(t *testing.T) {
 		{kind: blockUserText, text: "a prompt that is long enough to wrap somewhere"},
 		{kind: blockToolCall, name: "bash", text: "echo a long enough command line", failed: true},
 		{kind: blockNotice, text: "a notice that is long enough to wrap somewhere"},
+		{kind: blockNote, text: "a note that is long enough to wrap somewhere"},
 	}
 
 	for _, b := range blocks {
@@ -174,7 +176,7 @@ func TestDrawableTextExpandsTabsAndDropsControls(t *testing.T) {
 
 func TestRowsCarryNoTabsOrCarriageReturns(t *testing.T) {
 	for _, text := range []string{"a\tb", "one\r\ntwo", "col\tcol\tcol"} {
-		for _, kind := range []blockKind{blockUserText, blockAssistantText, blockToolCall, blockNotice} {
+		for _, kind := range []blockKind{blockUserText, blockAssistantText, blockToolCall, blockNotice, blockNote} {
 			b := block{kind: kind, text: text, name: "bash"}
 			for i, row := range b.lines(20, true) {
 				if plain := ansi.Strip(row); strings.ContainsAny(plain, "\t\r") {

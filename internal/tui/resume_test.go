@@ -96,7 +96,7 @@ func TestResumeSwitchesToTheNamedSession(t *testing.T) {
 	if b := blocks[1]; b.kind != blockAssistantText || b.text != "earlier answer" {
 		t.Fatalf("second block = %+v", b)
 	}
-	if b := blocks[2]; b.kind != blockNotice || b.text != "resumed session 20261028T120000.000-1" {
+	if b := blocks[2]; b.kind != blockNote || b.text != "resumed session 20261028T120000.000-1" {
 		t.Fatalf("last block = %+v, want the resume notice", b)
 	}
 	if m.thinking != "max" {

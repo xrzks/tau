@@ -39,11 +39,14 @@ func (s *sink) Call(c agent.Call) {
 }
 
 func (s *sink) Notice(n agent.Notice) {
-	text := n.Text
-	if n.Kind == agent.NoticeCompacted {
-		text = compactionText(n.Compaction)
+	text, kind := n.Text, blockNotice
+	switch n.Kind {
+	case agent.NoticeCompacted:
+		text, kind = compactionText(n.Compaction), blockNote
+	case agent.NoticeInfo:
+		kind = blockNote
 	}
-	s.m.transcript.add(block{kind: blockNotice, text: text})
+	s.m.transcript.add(block{kind: kind, text: text})
 }
 
 func (s *sink) Usage(usage *openai.Usage) {

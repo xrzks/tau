@@ -14,7 +14,11 @@ const (
 	blockUserText blockKind = iota
 	blockAssistantText
 	blockToolCall
+	// blockNotice reports something that went wrong.
 	blockNotice
+	// blockNote reports what the session is doing, such as the sandbox it runs
+	// under or a compaction.
+	blockNote
 )
 
 type block struct {
@@ -175,6 +179,11 @@ func (b block) rawLines(width int) []line {
 			{text: "! ", style: styleNoticeMark},
 			{text: b.text, style: styleNoticeText},
 		}}
+	case blockNote:
+		return []line{{
+			{text: noteMark, style: styleNoteMark},
+			{text: b.text, style: styleNoteText},
+		}}
 	default:
 		return nil
 	}
@@ -201,6 +210,9 @@ const (
 	callMark   = "· "
 	failedMark = "✗ "
 )
+
+// noteMark opens a note line.
+const noteMark = "› "
 
 // drawableText makes raw text fit to be measured.
 func drawableText(s string) string {

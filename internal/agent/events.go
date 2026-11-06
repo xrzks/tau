@@ -41,6 +41,9 @@ const (
 	NoticeRetry NoticeKind = "retry"
 	// NoticeCompacted marks a rewritten transcript.
 	NoticeCompacted NoticeKind = "compacted"
+	// NoticeInfo marks a note about how the session runs rather than a step
+	// that failed, such as the project guidance a turn brought in.
+	NoticeInfo NoticeKind = "info"
 )
 
 // Notice is one harness-facing note about a step.

@@ -4,7 +4,7 @@ package tui
 // the menu and switches to the one the prompt names.
 func (m *model) resumeCommand(sub, args string) {
 	if sub != "" || args == "" {
-		m.transcript.add(block{kind: blockNotice, text: m.resumeHint()})
+		m.transcript.add(block{kind: blockNote, text: m.resumeHint()})
 		return
 	}
 	m.resumeSession(args)
@@ -52,7 +52,7 @@ func (m *model) resumeSession(id string) {
 	m.transcript.reset()
 	m.restore(replay.History)
 	for _, notice := range notices {
-		m.transcript.add(block{kind: blockNotice, text: notice})
+		m.transcript.add(block{kind: blockNote, text: notice})
 	}
 	m.vp.GotoBottom()
 }
