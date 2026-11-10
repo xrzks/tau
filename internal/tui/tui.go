@@ -97,6 +97,9 @@ type model struct {
 	// run is the state machine of the run in flight.
 	run runner
 
+	// events carries the agent's events to the program, off the event loop.
+	events *eventPump
+
 	quitting bool
 
 	spinner int
@@ -130,6 +133,7 @@ func newModel(ctx context.Context, name string) *model {
 		composer: newComposer(),
 		vp:       newViewport(),
 		out:      newOutputPane(),
+		events:   newEventPump(),
 	}
 }
 
@@ -781,6 +785,11 @@ func envValue(env []string, key string) string {
 	return ""
 }
 
+// forwardEvents starts the pump that carries the agent's events to the program.
+func (m *model) forwardEvents(ctx context.Context) {
+	go m.events.run(ctx.Done(), func(e agent.Event) { m.prog.Send(eventMsg{event: e}) })
+}
+
 // Run starts the TUI and blocks until the program exits.
 func Run(opts Options) error {
 	if opts.NewAgent == nil {
@@ -803,6 +812,7 @@ func Run(opts Options) error {
 	p := tea.NewProgram(m, tea.WithContext(ctx),
 		tea.WithColorProfile(colorProfile(os.Environ())))
 	m.prog = p
+	m.forwardEvents(ctx)
 	m.agent = m.newAgent()
 	m.restore(opts.History)
 	m.usage = opts.Usage

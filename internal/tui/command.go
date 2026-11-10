@@ -38,12 +38,14 @@ func (m *model) runCommand(c cmd.Command) (tea.Cmd, bool) {
 	return run, true
 }
 
-// newContext starts a fresh conversation.
+// newContext starts a fresh conversation. The view is cleared before the agent
+// resets, so the guidance reset announces again lands in the fresh transcript
+// rather than the one it replaces.
 func (m *model) newContext() {
-	m.agent.Reset()
 	m.transcript.reset()
 	m.usage = nil
 	m.vp.GotoBottom()
+	m.agent.Reset()
 }
 
 // readOnly reports whether the session is read-only.

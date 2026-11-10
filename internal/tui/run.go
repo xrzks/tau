@@ -141,5 +141,5 @@ func (m *model) cycleThinking() {
 // newAgent builds the agent bound to whichever transcript the model is on,
 // which is what /resume changes.
 func (m *model) newAgent() *agent.Agent {
-	return m.spawn(func(e agent.Event) { m.prog.Send(eventMsg{event: e}) }, asker(m.prog))
+	return m.spawn(m.events.push, asker(m.prog))
 }

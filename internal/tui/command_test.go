@@ -1,9 +1,13 @@
 package tui
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -536,5 +540,66 @@ func TestCompactionLeavesANotice(t *testing.T) {
 	notice := m.transcript.blocks[1]
 	if notice.kind != blockNote || !strings.Contains(notice.text, "42") || !strings.Contains(notice.text, "91.0k") {
 		t.Fatalf("notice = %+v", notice)
+	}
+}
+
+// /new resets the agent from inside Update, and a reset emits an EventNew. A
+// live program is the only place that matters: the emission has to reach the
+// loop that is busy running the command, so this test types /new into one and
+// waits for the event to arrive.
+func TestSlashNewKeepsTheProgramRunning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	in, write := io.Pipe()
+	m := newModel(ctx, "test")
+	m.mode = tool.NewMode(false)
+	m.spawn = func(events agent.Events, _ tool.Asker) *agent.Agent {
+		a := agent.New(agent.Config{Events: events})
+		// A conversation exists, so Reset emits the boundary event.
+		a.Restore([]openai.Message{{Role: openai.RoleUser, Text: "hi"}}, false, 0)
+		return a
+	}
+	reset := make(chan struct{})
+	p := tea.NewProgram(m,
+		tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(io.Discard),
+		tea.WithoutRenderer(), tea.WithWindowSize(80, 24),
+		tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+			if e, ok := msg.(eventMsg); ok && e.event.Kind == agent.EventNew {
+				select {
+				case <-reset:
+				default:
+					close(reset)
+				}
+			}
+			return msg
+		}))
+	m.prog = p
+	m.forwardEvents(ctx)
+	m.agent = m.newAgent()
+
+	done := make(chan error, 1)
+	go func() { _, err := p.Run(); done <- err }()
+
+	if _, err := fmt.Fprint(write, "/new\r"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case <-reset:
+	case <-time.After(5 * time.Second):
+		t.Fatal("/new never reached the program: the event loop is blocked")
+	}
+
+	// The second ctrl+c quits; the first only arms it.
+	if _, err := fmt.Fprint(write, "\x03\x03"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("program: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("program did not quit")
 	}
 }
