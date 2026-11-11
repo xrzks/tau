@@ -75,12 +75,10 @@ type model struct {
 	// skills are the user-level skills /skill offers, loaded once at startup.
 	skills []agent.Skill
 
-	// sessions lists the transcripts /resume offers, cached only while the
-	// picker stays open so typing does not rescan every transcript.
-	sessions       func() ([]agent.SessionSummary, error)
-	sessionsLoaded bool
-	sessionList    []completion
-	sessionsErr    error
+	// sessions lists the transcripts /resume offers.
+	sessions func() ([]agent.SessionSummary, error)
+	// picker is the full-screen session list /resume opens.
+	picker resumePicker
 	// resume switches to another transcript; spawn builds the agent bound to it.
 	resume func(id string) (*agent.Replay, []string, error)
 	spawn  func(agent.Events, tool.Asker) *agent.Agent
@@ -175,9 +173,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, wasMention := m.composer.mention()
 
 	run, refresh := m.handle(msg, before)
-	if _, open := cmd.ResumePrefix(m.composer.value()); !open || m.busy() {
-		m.resetSessions()
-	}
 	if !refresh {
 		return m, run
 	}
@@ -227,6 +222,12 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		if m.ask.open {
 			return m.updateAsk(msg), false
 		}
+		if m.picker.open {
+			// A paste is meant as a search, wherever the picker was.
+			m.picker.searching = true
+			m.picker.setFilter(m.picker.filter + strings.ReplaceAll(msg.Content, "\n", " "))
+			return nil, false
+		}
 		m.composer.insert(msg.Content)
 		return nil, true
 
@@ -243,6 +244,15 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 
 	case tea.MouseWheelMsg:
 		// The wheel drives whichever view is on screen.
+		if m.picker.open {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.picker.move(-1)
+			case tea.MouseWheelDown:
+				m.picker.move(1)
+			}
+			return nil, false
+		}
 		if m.out.open {
 			m.out.vp, _ = m.out.vp.Update(msg)
 			return nil, false
@@ -281,52 +291,10 @@ func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
 // completions is the menu's contents, or nothing while a run owns the screen.
 func (m *model) completions() []completion {
 	if m.busy() {
-		m.resetSessions()
 		return nil
 	}
 
-	return m.composer.completions(m.skills, m.readOnlySuggestion(), m.sessionMenu())
-}
-
-// sessionMenu loads the /resume list once each time the picker opens.
-func (m *model) sessionMenu() []completion {
-	if _, ok := cmd.ResumePrefix(m.composer.value()); !ok {
-		m.resetSessions()
-		return nil
-	}
-	rows, _ := m.sessionRows()
-
-	return rows
-}
-
-// resetSessions invalidates both rows and errors when the picker closes.
-func (m *model) resetSessions() {
-	m.sessionsLoaded = false
-	m.sessionList = nil
-	m.sessionsErr = nil
-}
-
-// sessionRows reads the session list once per opening and reports any error.
-func (m *model) sessionRows() ([]completion, error) {
-	if m.sessionsLoaded {
-		return m.sessionList, m.sessionsErr
-	}
-	m.sessionsLoaded = true
-	if m.sessions == nil {
-		return nil, nil
-	}
-	list, err := m.sessions()
-	if err != nil {
-		// Keep the error for this opening; reopening retries the discovery.
-		m.sessionsErr = err
-
-		return nil, err
-	}
-	for _, s := range list {
-		m.sessionList = append(m.sessionList, completion{name: s.Sid, desc: s.First, kind: completionSession})
-	}
-
-	return m.sessionList, nil
+	return m.composer.completions(m.skills, m.readOnlySuggestion())
 }
 
 // readOnlySuggestion is the /ro sub-command the menu offers: the mode that is not
@@ -366,6 +334,13 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	// key it never sees leaves it one step short.
 	if m.ask.open {
 		return m.askKey(msg), true
+	}
+	// The session picker covers the screen, so it takes the keys the prompt
+	// would.
+	if m.picker.open {
+		if cmd, handled := m.pickerKey(msg); handled {
+			return cmd, true
+		}
 	}
 	// The result pane owns the keys that scroll and close it, and it sees them
 	// first: esc must close the pane rather than cancel the run behind it.
@@ -414,14 +389,6 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		if m.busy() {
 			m.steer()
 			return nil, true
-		}
-		// A highlighted session is a choice, so enter writes its id into the
-		// prompt rather than resuming whatever happened to be on top. A prompt
-		// that already names a session resumes it below.
-		if item, ok := m.selectedCompletion(); ok && item.kind == completionSession {
-			if query, _ := cmd.ResumePrefix(m.composer.value()); query != item.name {
-				return nil, m.acceptCompletion()
-			}
 		}
 		value := m.composer.value()
 		if strings.TrimSpace(value) == "" {
@@ -505,7 +472,30 @@ func (m *model) View() tea.View {
 		return tea.NewView("")
 	}
 
+	if m.picker.open {
+		rows, cursor := m.pickerRows(time.Now())
+		v := m.newView(rows)
+		v.Cursor = cursor
+
+		return v
+	}
+
 	rows, inputTop := m.layout()
+	v := m.newView(rows)
+
+	if c := m.composer.cursor(); c != nil {
+		c.X = clamp(c.X, 0, max(0, m.width-1))
+		c.Y += inputTop
+		if c.Y >= 0 && c.Y < m.height {
+			v.Cursor = c
+		}
+	}
+
+	return v
+}
+
+// newView wraps the rendered rows in the program's screen settings.
+func (m *model) newView(rows []string) tea.View {
 	v := tea.NewView(strings.Join(rows, "\n"))
 	v.AltScreen = true
 	// No background colour is set, so the terminal keeps its own and the cells
@@ -515,14 +505,6 @@ func (m *model) View() tea.View {
 	// Cell motion enables the wheel; the cost is native click-drag selection,
 	// which most terminals keep on shift+drag.
 	v.MouseMode = tea.MouseModeCellMotion
-
-	if c := m.composer.cursor(); c != nil {
-		c.X = clamp(c.X, 0, max(0, m.width-1))
-		c.Y += inputTop
-		if c.Y >= 0 && c.Y < m.height {
-			v.Cursor = c
-		}
-	}
 
 	return v
 }

@@ -187,8 +187,10 @@ func run(cfg config, stdout, stderr io.Writer) int {
 			History:         history,
 			Notices:         notices,
 			Usage:           usage,
-			Sessions:        func() ([]agent.SessionSummary, error) { return sessionSummaries(cwd) },
-			Resume:          resumeTo,
+			// The running session is locked by this process, so offering it
+			// would only fail.
+			Sessions: func() ([]agent.SessionSummary, error) { return sessionSummaries(cwd, session.ID()) },
+			Resume:   resumeTo,
 		})
 		if err != nil {
 			return fail(stderr, 1, err.Error())

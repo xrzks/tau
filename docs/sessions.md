@@ -76,18 +76,24 @@ session recorded in the current directory; `--resume <id>` names a transcript by
 its file stem (`20261028T120000.123-4821`) or a unique prefix. Both work in the
 TUI and headless (`-p`) mode. The resumed session's last reasoning effort and
 read-only posture are restored; `model`, `base_url` and `context_budget` come
-from the new invocation. In the TUI, `/resume` opens a menu of the sessions
-recorded in the current directory, newest first, each row the id followed by the
-prompt that opened the context; the arrows move and enter writes the chosen id
-into the prompt, where a second enter switches to that session. `/resume <id>`
-does the same in one step, with the same unique-prefix matching as `--resume`.
-The picker refreshes each time it opens, but does not rescan while you type an
-id. Switching closes the transcript this process was appending to and redraws
+from the new invocation. In the TUI, `/resume` opens a full-screen picker of the other
+sessions recorded in the current directory, the most recently active first.
+Each entry shows the prompt that opened its context, how long ago it was last
+active, how many prompts the context holds and its id. `j` and `k` (or the
+arrows) move, `g` and `G` jump to the ends, enter switches to the highlighted
+session and esc goes back to the conversation. `/` starts a search that filters
+the list by prompt or id (every word must match, case aside); enter ends it and
+keeps the filter, so `j` and `k` move through what it matched, and esc drops it.
+Esc on a filtered list clears the filter before it closes the picker. `/resume <id>` switches in one step, with the same
+unique-prefix matching as `--resume`. The picker reads the list each time it
+opens, so it shows sessions written since, but not while you search it. The
+session this process is appending to is locked by it and so is left out.
+Switching closes the transcript this process was appending to and redraws
 the conversation from the chosen one, so the next turn continues it. A failed
 switch leaves the current conversation and its runtime configuration unchanged.
 A transcript whose records predate the
 session header, or whose compactions predate the summary, cannot be replayed and
-is left out of the menu. A transcript written by an earlier tau still reads: the
+is left out of the picker. A transcript written by an earlier tau still reads: the
 reader takes both this layout and the version 1 records that repeated the
 context on every line.
 

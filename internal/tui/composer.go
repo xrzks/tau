@@ -97,7 +97,6 @@ const (
 	completionCommand completionKind = iota
 	completionSkill
 	completionFile
-	completionSession
 )
 
 // completion is one row of the menu.
@@ -108,17 +107,14 @@ type completion struct {
 }
 
 // completions is the menu's contents: files while the cursor sits in an
-// @mention, skills after /skill:, sessions after /resume, the mode /ro would
-// switch, and commands while the prompt is being typed as a command name.
-func (c *composer) completions(skills []agent.Skill, ro completion, sessions []completion) []completion {
+// @mention, skills after /skill:, the mode /ro would switch, and commands while
+// the prompt is being typed as a command name.
+func (c *composer) completions(skills []agent.Skill, ro completion) []completion {
 	if mt, ok := c.mention(); ok {
 		return c.fileCompletions(mt.Query)
 	}
 	if prefix, ok := c.skillPrefix(); ok {
 		return c.skillCompletions(prefix, skills)
-	}
-	if query, ok := cmd.ResumePrefix(c.input.Value()); ok {
-		return matchByName(query, sessions)
 	}
 	if query, ok := cmd.RoPrefix(c.input.Value()); ok {
 		if ro.name == "" || !strings.HasPrefix(ro.name, "ro:"+query) {
@@ -141,18 +137,6 @@ func (c *composer) completions(skills []agent.Skill, ro completion, sessions []c
 	return out
 }
 
-// matchByName keeps the rows whose name starts with query, in order.
-func matchByName(query string, rows []completion) []completion {
-	var out []completion
-	for _, row := range rows {
-		if strings.HasPrefix(row.name, query) {
-			out = append(out, row)
-		}
-	}
-
-	return out
-}
-
 // selectedCompletion is the highlighted match, or false when the menu is closed.
 func (c *composer) selectedCompletion(matches []completion) (completion, bool) {
 	if len(matches) == 0 {
@@ -163,8 +147,8 @@ func (c *composer) selectedCompletion(matches []completion) (completion, bool) {
 }
 
 // acceptCompletion replaces what the menu completed with the selected item: a
-// partial command or skill name becomes the exact name, a session becomes the id
-// /resume takes, and an @mention becomes the file's path.
+// partial command or skill name becomes the exact name, and an @mention becomes
+// the file's path.
 func (c *composer) acceptCompletion(matches []completion) bool {
 	item, ok := c.selectedCompletion(matches)
 	if !ok {
@@ -176,8 +160,6 @@ func (c *composer) acceptCompletion(matches []completion) bool {
 		c.input.SetValue("/" + item.name)
 	case completionSkill:
 		c.input.SetValue("/skill:" + item.name)
-	case completionSession:
-		c.input.SetValue("/resume " + item.name)
 	case completionFile:
 		mt, ok := c.mention()
 		if !ok {

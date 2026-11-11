@@ -366,7 +366,7 @@ func TestSessionSummariesFiltersByDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list, err := sessionSummaries(here)
+	list, err := sessionSummaries(here, "")
 	if err != nil {
 		t.Fatalf("sessionSummaries: %v", err)
 	}
@@ -378,5 +378,35 @@ func TestSessionSummariesFiltersByDirectory(t *testing.T) {
 	}
 	if list[1].Sid != "20261028T120000.000-1" || list[1].First != "older" {
 		t.Fatalf("second = %+v, want the older session", list[1])
+	}
+}
+
+// The list leads with the session last worked in, not the last one started,
+// and leaves out the one this process is appending to.
+func TestSessionSummariesOrderByActivity(t *testing.T) {
+	isolateState(t)
+	here := t.TempDir()
+	write := func(sid, ts string) {
+		t.Helper()
+		content := fmt.Sprintf("{\"v\":2,\"seq\":1,\"ts\":\"2026-10-28T12:00:00.000Z\",\"sid\":%q,\"model\":\"m\",\"cwd\":%q,\"type\":\"meta\",\"read_only\":false}\n", sid, here) +
+			fmt.Sprintf("{\"seq\":2,\"role\":\"user\",\"text\":%q}\n", sid) +
+			fmt.Sprintf("{\"seq\":3,\"ts\":%q,\"role\":\"assistant\",\"text\":\"ok\"}\n", ts)
+		if err := os.WriteFile(filepath.Join(fsutil.SessionDir(), sid+".jsonl"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(fsutil.SessionDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("20261028T120000.000-1", "2026-11-02T09:00:00.000Z")
+	write("20261029T120000.000-2", "2026-10-29T12:05:00.000Z")
+	write("20261030T120000.000-3", "2026-11-05T09:00:00.000Z")
+
+	list, err := sessionSummaries(here, "20261030T120000.000-3")
+	if err != nil {
+		t.Fatalf("sessionSummaries: %v", err)
+	}
+	if len(list) != 2 || list[0].Sid != "20261028T120000.000-1" || list[1].Sid != "20261029T120000.000-2" {
+		t.Fatalf("sessions = %+v, want the older but more recently active session first, and the current one left out", list)
 	}
 }

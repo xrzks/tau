@@ -40,6 +40,9 @@ func NewSession(w io.Writer, info Info) *Session {
 	return &Session{w: w, enc: json.NewEncoder(w), info: info, now: time.Now}
 }
 
+// ID is the transcript's file stem, which /resume and --resume name it by.
+func (s *Session) ID() string { return s.info.Session }
+
 // timestampLayout is RFC 3339 with milliseconds, always UTC, so timestamps sort
 // as strings and parse anywhere.
 const timestampLayout = "2006-01-02T15:04:05.000Z07:00"

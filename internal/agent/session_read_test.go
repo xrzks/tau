@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xrzks/tau/internal/openai"
 )
@@ -245,6 +246,31 @@ func TestReadSummaryReadsTheHeader(t *testing.T) {
 	}
 	if s.Sid != "s" || s.Cwd != "/w" || s.First != "fix the tests" || !s.Resumable {
 		t.Fatalf("summary = %+v, want the header's context and the first prompt", s)
+	}
+}
+
+// The list says how much the current context holds and when the session last
+// did anything, so a /new restarts the count and the newest stamp wins.
+func TestReadSummaryCountsPromptsAndLastActivity(t *testing.T) {
+	input := strings.Join([]string{
+		`{"v":2,"seq":1,"ts":"2026-10-28T12:00:00.000Z","sid":"s","model":"m","cwd":"/w","type":"meta","read_only":false}`,
+		`{"seq":2,"role":"user","text":"before new"}`,
+		`{"seq":3,"ts":"2026-10-28T12:01:00.000Z","type":"new"}`,
+		`{"seq":4,"role":"user","text":"one"}`,
+		`{"seq":5,"ts":"2026-10-28T12:02:00.000Z","role":"assistant","text":"ok"}`,
+		`{"seq":6,"role":"user","text":"two"}`,
+		`{"seq":7,"ts":"2026-10-28T12:03:30.250Z","role":"assistant","text":"done"}`,
+	}, "\n")
+
+	s, err := ReadSummary(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("ReadSummary: %v", err)
+	}
+	if s.First != "one" || s.Prompts != 2 {
+		t.Fatalf("summary = %+v, want two prompts since /new", s)
+	}
+	if want := time.Date(2026, 10, 28, 12, 3, 30, 250e6, time.UTC); !s.Updated.Equal(want) {
+		t.Fatalf("updated = %v, want %v", s.Updated, want)
 	}
 }
 

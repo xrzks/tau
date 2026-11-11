@@ -102,11 +102,11 @@ func sessionCwd(path string) (string, error) {
 	return s.Cwd, nil
 }
 
-// sessionSummaries lists the transcripts recorded in cwd, newest first. A file
-// that cannot be read is skipped, and so is one that cannot be replayed: one bad
-// transcript should neither empty the list nor offer a session /resume cannot
-// open.
-func sessionSummaries(cwd string) ([]agent.SessionSummary, error) {
+// sessionSummaries lists the transcripts recorded in cwd, the most recently
+// active first. A file that cannot be read is skipped, and so is one that cannot
+// be replayed or that is the session named current: one bad transcript should
+// neither empty the list nor offer a session /resume cannot open.
+func sessionSummaries(cwd, current string) ([]agent.SessionSummary, error) {
 	paths, err := sessionFiles()
 	if err != nil {
 		return nil, err
@@ -122,8 +122,14 @@ func sessionSummaries(cwd string) ([]agent.SessionSummary, error) {
 		if s.Sid == "" {
 			s.Sid = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 		}
+		if s.Sid == current {
+			continue
+		}
 		out = append(out, s)
 	}
+	// The files arrive newest created first, which breaks ties between
+	// transcripts that carry no timestamp.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
 
 	return out, nil
 }

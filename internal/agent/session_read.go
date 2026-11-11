@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/xrzks/tau/internal/openai"
 )
@@ -41,6 +42,11 @@ type SessionSummary struct {
 	Sid   string
 	Cwd   string
 	First string // first user message since the last /new
+	// Prompts counts the user messages since the last /new.
+	Prompts int
+	// Updated is the last timestamp the transcript records, which is when the
+	// session was last active.
+	Updated time.Time
 	// Resumable is false for a transcript written before records carried the
 	// current envelope: its text reads, but LoadSession cannot replay it.
 	Resumable bool
@@ -66,12 +72,18 @@ func ReadSummary(r io.Reader) (SessionSummary, error) {
 				if rec.V > 0 {
 					out.Resumable = true
 				}
+				if ts, err := time.Parse(time.RFC3339Nano, rec.Ts); err == nil {
+					out.Updated = ts
+				}
 				switch rec.Type {
 				case "new":
-					out.First = ""
+					out.First, out.Prompts = "", 0
 				case "":
-					if out.First == "" && rec.Role == openai.RoleUser {
-						out.First = firstPromptLine(rec.Text)
+					if rec.Role == openai.RoleUser && rec.Text != "" {
+						out.Prompts++
+						if out.First == "" {
+							out.First = firstPromptLine(rec.Text)
+						}
 					}
 				}
 			}

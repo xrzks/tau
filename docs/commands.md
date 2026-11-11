@@ -19,7 +19,7 @@ and sends "explore the repo".
 | `/ro:off [prompt]`     | switches read-only mode off, then sends the prompt                   |
 | `/skill`               | lists the skills under `~/.agents/skills/`                           |
 | `/skill:<name> [task]` | runs a skill: its `SKILL.md` is sent as the turn                     |
-| `/resume`              | picks a session recorded in this directory and switches to it        |
+| `/resume [id]`         | opens a picker of this directory's sessions, or switches to `id`     |
 
 Arguments follow a colon rather than a space, so the rest of the line is
 unambiguously the prompt: `/skill:plan implement the parser` runs the plan skill

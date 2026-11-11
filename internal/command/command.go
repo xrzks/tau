@@ -39,7 +39,7 @@ var List = []Spec{
 	{Name: "compact", Desc: "summarize older messages to free context"},
 	{Name: "ro", Desc: "toggle read-only mode, or set it with /ro:on or /ro:off"},
 	{Name: "skill", Desc: "list skills, or run one with /skill:<name>"},
-	{Name: "resume", Desc: "list the sessions in this directory"},
+	{Name: "resume", Desc: "pick a session from this directory to resume"},
 }
 
 // Known reports whether name is a command in List.
@@ -92,17 +92,6 @@ func SkillPrefix(input string) (string, bool) {
 	}
 
 	return query, true
-}
-
-// ResumePrefix returns what has been typed after "/resume" while it is a bare
-// session id, so the menu offers the sessions the prompt matches.
-func ResumePrefix(input string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(input), "/resume")
-	if !ok || (rest != "" && !strings.HasPrefix(rest, " ")) {
-		return "", false
-	}
-
-	return strings.TrimSpace(rest), true
 }
 
 // RoPrefix returns what has been typed after "/ro" while it is still a bare
