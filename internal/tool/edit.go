@@ -13,7 +13,8 @@ import (
 
 // Edit applies a set of exact replacements to one file in a single write.
 type Edit struct {
-	mode *Mode
+	mode  *Mode
+	reads *Reads
 }
 
 // Name implements Tool.
@@ -91,6 +92,11 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	if isBinary(data) {
 		return openai.ToolOutput{}, fmt.Errorf("edit: %s is binary", a.Path)
 	}
+	// Exact matching already guards the replaced text, so a file never read may
+	// be edited; one that changed after a read may not.
+	if err := e.reads.check("edit", a.Path, info, false); err != nil {
+		return openai.ToolOutput{}, err
+	}
 
 	content := string(data)
 	// Decided once: every replacement in the batch writes into the same file.
@@ -127,6 +133,7 @@ func (e Edit) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	if err := writeAtomic(a.Path, []byte(updated), info.Mode().Perm()); err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("edit: %w", err)
 	}
+	e.reads.recordPath(a.Path)
 
 	noun := "occurrences"
 	if len(reps) == 1 {
@@ -173,7 +180,7 @@ func locate(content, path string, crlfFile bool, pair editPair) (replacement, st
 	}
 	switch total {
 	case 0:
-		return replacement{}, fmt.Sprintf("old text not found in %s", path)
+		return replacement{}, fmt.Sprintf("old text not found in %s", path) + looseHint(content, pair.Old)
 	case 1:
 	default:
 		return replacement{}, fmt.Sprintf(
@@ -183,6 +190,94 @@ func locate(content, path string, crlfFile bool, pair editPair) (replacement, st
 	}
 
 	return replacement{start: positions[0], end: positions[0] + len(old), text: newText}, ""
+}
+
+// maxHintLines bounds the file text one whitespace hint quotes.
+const maxHintLines = 20
+
+// looseHint explains a missed old that matches once whitespace is ignored, which
+// is how most misses happen: indentation, trailing spaces, tabs for spaces. It
+// quotes the file's real text so the next attempt can copy it, but never applies
+// the loose match itself. It is empty when old does not match even loosely.
+func looseHint(content, old string) string {
+	want := strings.Split(strings.Trim(old, "\r\n"), "\n")
+	for i, l := range want {
+		want[i] = squash(l)
+	}
+	if strings.Join(want, "") == "" {
+		return ""
+	}
+
+	lines := strings.Split(content, "\n")
+	have := make([]string, len(lines))
+	for i, l := range lines {
+		have[i] = squash(l)
+	}
+
+	var starts []int
+	for i := 0; i+len(want) <= len(have); i++ {
+		if looseAt(have[i:i+len(want)], want) {
+			starts = append(starts, i)
+		}
+	}
+
+	switch len(starts) {
+	case 0:
+		return ""
+	case 1:
+	default:
+		shown := starts[:min(len(starts), maxMatchLines)]
+		nums := make([]string, len(shown))
+		for i, s := range shown {
+			nums[i] = strconv.Itoa(s + 1)
+		}
+		list := strings.Join(nums, ", ")
+		if more := len(starts) - len(shown); more > 0 {
+			list += fmt.Sprintf(" and %d more", more)
+		}
+
+		return fmt.Sprintf("; ignoring whitespace it would match %d places, at lines %s, so read those lines and copy the text exactly", len(starts), list)
+	}
+
+	first := starts[0]
+	end := min(first+len(want), first+maxHintLines)
+	var b strings.Builder
+	fmt.Fprintf(&b, "; it matches line %d if whitespace (indentation, trailing spaces, tabs) is ignored, but nothing was changed. The file has:\n", first+1)
+	for i := first; i < end; i++ {
+		fmt.Fprintf(&b, "%d\t%s\n", i+1, strings.TrimSuffix(lines[i], "\r"))
+	}
+	if end < first+len(want) {
+		fmt.Fprintf(&b, "[tau: %d more lines]\n", first+len(want)-end)
+	}
+	b.WriteString("Copy old from these lines exactly, keeping their whitespace.")
+
+	return b.String()
+}
+
+// looseAt reports whether the squashed file lines have match the squashed old
+// lines want. The first line of old may start mid-line and the last may end
+// mid-line, so those are matched as a suffix and a prefix.
+func looseAt(have, want []string) bool {
+	if len(want) == 1 {
+		return strings.Contains(have[0], want[0])
+	}
+	last := len(want) - 1
+	if !strings.HasSuffix(have[0], want[0]) || !strings.HasPrefix(have[last], want[last]) {
+		return false
+	}
+	for i := 1; i < last; i++ {
+		if have[i] != want[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// squash collapses every run of whitespace in a line to one space and trims the
+// ends, so lines that differ only in whitespace compare equal.
+func squash(line string) string {
+	return strings.Join(strings.Fields(line), " ")
 }
 
 // overlapping names the first pair of replacements that claim the same bytes.

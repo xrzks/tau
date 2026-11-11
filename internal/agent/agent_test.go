@@ -998,3 +998,57 @@ func TestAskOutlivesTheToolTimeout(t *testing.T) {
 		t.Error("the answer came back as an error")
 	}
 }
+
+// The same call failing stuckFailures times in a row earns one system note,
+// after the call set it ended, so the model stops repeating it.
+func TestRepeatedFailureIsNoted(t *testing.T) {
+	steps := make([]fakeStep, 0, 4)
+	for i := range 3 {
+		args := `{"x":1}`
+		if i == 1 {
+			args = `{ "x": 1 }` // spacing alone does not make it a new call
+		}
+		steps = append(steps, fakeStep{chunks: []openai.Chunk{{Call: call(fmt.Sprintf("c%d", i), "fail", args)}}})
+	}
+	steps = append(steps, fakeStep{chunks: []openai.Chunk{{Text: "done"}}})
+	p := &fakeProvider{steps: steps}
+	a, _ := newTestAgent(t, p, []tool.Tool{failTool()}, 10)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var notes []string
+	for _, m := range a.messages {
+		if m.Role == openai.RoleSystem {
+			notes = append(notes, m.Text)
+		}
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "fail call has now failed 3 times") {
+		t.Fatalf("system notes = %q, want one stuck note", notes)
+	}
+	if last := p.reqs[len(p.reqs)-1].Messages; last[len(last)-1].Role != openai.RoleSystem {
+		t.Fatal("the stuck note did not reach the model")
+	}
+}
+
+// A different call in between starts the count over.
+func TestVariedFailuresAreNotNoted(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []openai.Chunk{{Call: call("c1", "fail", `{"x":1}`)}}},
+		{chunks: []openai.Chunk{{Call: call("c2", "fail", `{"x":2}`)}}},
+		{chunks: []openai.Chunk{{Call: call("c3", "fail", `{"x":1}`)}}},
+		{chunks: []openai.Chunk{{Call: call("c4", "fail", `{"x":1}`)}}},
+		{chunks: []openai.Chunk{{Text: "done"}}},
+	}}
+	a, _ := newTestAgent(t, p, []tool.Tool{failTool()}, 10)
+
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, m := range a.messages {
+		if m.Role == openai.RoleSystem {
+			t.Fatalf("unexpected system note %q", m.Text)
+		}
+	}
+}

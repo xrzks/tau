@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
+	cmd "github.com/xrzks/tau/internal/command"
 )
 
 // runPhase is the run's activity; its zero value is idle.
@@ -72,8 +74,6 @@ func (m *model) streaming() bool { return m.run.streaming() }
 func (m *model) startRun(input string) tea.Cmd {
 	m.transcript.add(block{kind: blockUserText, text: input})
 	m.hideOutput()
-	m.composer.reset()
-	m.composer.blur()
 	m.spinner = 0
 
 	runCtx := m.run.begin(m.ctx)
@@ -89,18 +89,69 @@ func (m *model) startRun(input string) tea.Cmd {
 }
 
 // finishRun completes the run and starts the prompt /compact held, which only
-// runs when the compaction left a transcript worth running it against.
+// runs when the compaction left a transcript worth running it against. Text sent
+// during the run that the model never read follows it: a run that ended cleanly
+// carries on with it, and any other hands it back to the prompt.
 func (m *model) finishRun(err error) tea.Cmd {
 	next := m.run.end()
+	unread := m.unsteer()
 	m.completeRun(err)
 	if m.quitting {
 		return tea.Quit
 	}
-	if next != "" && (err == nil || errors.Is(err, agent.ErrNothingToCompact)) {
+	if err != nil && !errors.Is(err, agent.ErrNothingToCompact) {
+		m.composer.restore(unread)
+
+		return nil
+	}
+	if len(unread) > 0 {
+		if next != "" {
+			unread = append([]string{next}, unread...)
+		}
+		next = strings.Join(unread, "\n\n")
+	}
+	if next != "" {
 		return m.startRun(next)
 	}
 
 	return nil
+}
+
+// steer sends the prompt to the run in flight, which reads it once the step it
+// is on has every call answered. A command waits for the run to end, since
+// most of them replace what the run is working on.
+func (m *model) steer() {
+	value := m.composer.value()
+	if strings.TrimSpace(value) == "" {
+		return
+	}
+	if c, ok := cmd.Parse(value); ok && cmd.Known(c.Name) {
+		m.transcript.add(block{kind: blockNote, text: "/" + c.Name + " has to wait until the run ends"})
+
+		return
+	}
+	m.queued = append(m.queued, value)
+	m.agent.Steer(value)
+	m.composer.reset()
+}
+
+// steered moves the oldest queued message into the transcript, at the point
+// the model read it.
+func (m *model) steered(text string) {
+	if len(m.queued) > 0 {
+		m.queued = m.queued[1:]
+	}
+	m.transcript.add(block{kind: blockUserText, text: text})
+}
+
+// unsteer takes back every message the run never read.
+func (m *model) unsteer() []string {
+	m.queued = nil
+	if m.agent == nil {
+		return nil
+	}
+
+	return m.agent.Unsteer()
 }
 
 // completeRun applies the end of a run to the view; every event is already

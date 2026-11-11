@@ -125,3 +125,21 @@ func TestReadOffsetPastEOFReportsLength(t *testing.T) {
 		t.Fatalf("read = %q, want %q", out, want)
 	}
 }
+
+// One huge line is cut and marked, so it cannot fill the output on its own.
+func TestReadCutsLongLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "min.js")
+	long := strings.Repeat("x", 10000)
+	if err := os.WriteFile(path, []byte("short\n"+long+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := read(t, fmt.Sprintf(`{"path":%q}`, path))
+	lines := strings.Split(out, "\n")
+	if lines[0] != "1\tshort" {
+		t.Fatalf("first line = %q", lines[0])
+	}
+	if len(lines[1]) > maxReadLineBytes+100 || !strings.HasSuffix(lines[1], "[tau: line cut at 2000 of 10000 bytes]") {
+		t.Fatalf("long line = %d bytes ending %q, want it cut and marked", len(lines[1]), lines[1][max(0, len(lines[1])-60):])
+	}
+}

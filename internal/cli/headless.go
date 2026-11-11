@@ -112,6 +112,9 @@ func (w *headlessWriter) Notice(n agent.Notice) {
 
 func (w *headlessWriter) Usage(*openai.Usage) {}
 
+// Steer never fires: a headless run reads its one prompt and nothing after.
+func (w *headlessWriter) Steer(string) {}
+
 func (w *headlessWriter) Done(err error) {
 	// An interrupt is the user's own doing, so it gets no diagnostic.
 	if err != nil && !errors.Is(err, context.Canceled) {

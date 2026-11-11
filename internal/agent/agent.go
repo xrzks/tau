@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,12 @@ type Agent struct {
 	modeSeen bool
 	// promptTokens is the size of the last prompt the provider reported.
 	promptTokens int
+	// failedCall and failures track the last call that failed and how many
+	// times in a row it failed with the same arguments.
+	failedCall string
+	failures   int
+
+	steer steering
 }
 
 // New returns an agent.
@@ -171,6 +178,8 @@ func (a *Agent) run(ctx context.Context, input string) error {
 	if input != "" {
 		a.append(openai.Message{Role: openai.RoleUser, Text: input})
 	}
+	// A new turn is a new attempt, so failures from the last one do not count.
+	a.failedCall, a.failures = "", 0
 
 	compactions := 0
 	for steps := 0; ; {
@@ -207,6 +216,10 @@ func (a *Agent) run(ctx context.Context, input string) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// The user wrote while the answer streamed, so the turn goes on.
+			if a.takeSteered() {
+				continue
+			}
 
 			return nil
 		}
@@ -214,6 +227,7 @@ func (a *Agent) run(ctx context.Context, input string) error {
 		if err := a.runCalls(ctx, calls); err != nil {
 			return err
 		}
+		a.takeSteered()
 	}
 }
 
@@ -372,7 +386,11 @@ func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 	// Guidance a call brings in is added once the whole call set is answered, so
 	// a call and its results stay together in the transcript.
 	var load InstructionLoad
-	defer func() { a.noteInstructions(load) }()
+	var stuck string
+	defer func() {
+		a.noteInstructions(load)
+		a.noteStuck(stuck)
+	}()
 
 	for i := 0; i < len(calls); {
 		if ctx.Err() != nil {
@@ -391,6 +409,9 @@ func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 			a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
 			a.appendResult(call, out, isErr, interrupted)
 			load.add(a.cfg.Instructions.Access(callPath(call.Args)))
+			if !interrupted && a.countFailure(call, isErr) {
+				stuck = call.Name
+			}
 		}
 
 		if ctx.Err() != nil {
@@ -457,6 +478,46 @@ func callPath(args json.RawMessage) string {
 	_ = json.Unmarshal(args, &a)
 
 	return a.Path
+}
+
+// countFailure tracks consecutive failures of one identical call and reports
+// whether this one reached stuckFailures. Any other call, or a success, starts
+// the count over.
+func (a *Agent) countFailure(call openai.CallPart, isErr bool) bool {
+	if !isErr {
+		a.failedCall, a.failures = "", 0
+
+		return false
+	}
+	key := call.Name + "\x00" + compactJSON(call.Args)
+	if key != a.failedCall {
+		a.failedCall, a.failures = key, 0
+	}
+	a.failures++
+
+	return a.failures >= stuckFailures
+}
+
+// compactJSON drops the insignificant whitespace in args, so a call repeated
+// with different spacing still counts as the same call.
+func compactJSON(args json.RawMessage) string {
+	var b bytes.Buffer
+	if json.Compact(&b, args) != nil {
+		return string(args)
+	}
+
+	return b.String()
+}
+
+// noteStuck tells the model, once the call set is answered, that it keeps
+// repeating a call that fails, so it does not spend the step limit on it.
+func (a *Agent) noteStuck(name string) {
+	if name == "" {
+		return
+	}
+	text := fmt.Sprintf("The same %s call has now failed %d times in a row with identical arguments. Do not repeat it: change approach, read what you are acting on again, or ask the user.", name, a.failures)
+	a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: fmt.Sprintf("%s failed %d times in a row; told the model to change approach", name, a.failures)}})
+	a.append(openai.Message{Role: openai.RoleSystem, Text: text})
 }
 
 // noteInstructions tells the model which guidance a turn brought in, and says so

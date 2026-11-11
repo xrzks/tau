@@ -19,6 +19,9 @@ const (
 	EventNotice EventKind = "notice"
 	// EventUsage is the token accounting a provider reports once per step.
 	EventUsage EventKind = "usage"
+	// EventSteer reports that a message the user sent during the run, carried
+	// in Text, was just added to the transcript.
+	EventSteer EventKind = "steer"
 	// EventDone is the last event a run or a compaction emits, and it carries
 	// the terminal error in Err.
 	EventDone EventKind = "done"

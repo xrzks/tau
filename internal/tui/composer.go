@@ -52,6 +52,19 @@ func (c *composer) reset() {
 // resetHighlight reopens the menu from the top after an edit.
 func (c *composer) resetHighlight() { c.comp = 0 }
 
+// restore puts back messages a run never read, ahead of whatever was typed
+// since, so nothing sent is lost.
+func (c *composer) restore(texts []string) {
+	if len(texts) == 0 {
+		return
+	}
+	if draft := c.value(); draft != "" {
+		texts = append(texts, draft)
+	}
+	c.input.SetValue(strings.Join(texts, "\n\n"))
+	c.comp = 0
+}
+
 func (c *composer) insert(text string) {
 	c.input.InsertString(text)
 	c.comp = 0

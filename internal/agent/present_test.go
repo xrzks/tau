@@ -47,6 +47,7 @@ func (r *recorder) Notice(n Notice) {
 }
 
 func (r *recorder) Usage(*openai.Usage)      { r.log("usage", nil) }
+func (r *recorder) Steer(text string)        { r.log("steer", text) }
 func (r *recorder) Done(error)               { r.calls = append(r.calls, "done") }
 func (r *recorder) Message(m openai.Message) { r.log("message", m.Text) }
 func (r *recorder) New()                     { r.log("new", nil) }
@@ -64,6 +65,7 @@ func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 		{Kind: EventNotice, Notice: Notice{Text: "truncated"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: "slow down"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2}}},
+		{Kind: EventSteer, Text: "also this"},
 		{Kind: EventDone, Err: context.Canceled},
 	}
 
@@ -72,7 +74,7 @@ func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 		e.Present(&r)
 	}
 
-	want := []string{"text", "start", "end", "error", "usage", "notice", "retry", "compact", "done"}
+	want := []string{"text", "start", "end", "error", "usage", "notice", "retry", "compact", "steer", "done"}
 	if strings.Join(r.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls = %v, want %v", r.calls, want)
 	}

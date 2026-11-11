@@ -42,6 +42,17 @@ var List = []Spec{
 	{Name: "resume", Desc: "list the sessions in this directory"},
 }
 
+// Known reports whether name is a command in List.
+func Known(name string) bool {
+	for _, spec := range List {
+		if spec.Name == name {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Prefix returns what has been typed after the slash while the prompt is still a
 // bare command name.
 func Prefix(input string) (string, bool) {
@@ -53,10 +64,8 @@ func Prefix(input string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, spec := range List {
-		if spec.Name == prefix {
-			return "", false
-		}
+	if Known(prefix) {
+		return "", false
 	}
 
 	return prefix, true

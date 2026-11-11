@@ -96,6 +96,9 @@ type model struct {
 
 	// run is the state machine of the run in flight.
 	run runner
+	// queued is what the user sent during the run that the model has not read
+	// yet, oldest first.
+	queued []string
 
 	// events carries the agent's events to the program, off the event loop.
 	events *eventPump
@@ -224,9 +227,6 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 		if m.ask.open {
 			return m.updateAsk(msg), false
 		}
-		if m.busy() {
-			return nil, false
-		}
 		m.composer.insert(msg.Content)
 		return nil, true
 
@@ -236,9 +236,6 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	case tea.KeyPressMsg:
 		if cmd, handled := m.handleKey(msg); handled {
 			return cmd, true
-		}
-		if m.busy() {
-			return nil, false
 		}
 		// Editing the name reopens the menu from the top.
 		m.composer.resetHighlight()
@@ -259,10 +256,6 @@ func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	// sees one stalls.
 	if m.ask.open {
 		return m.updateAsk(msg), false
-	}
-
-	if m.busy() {
-		return nil, false
 	}
 
 	cmd := m.composer.update(msg)
@@ -409,14 +402,17 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 
 	case "ctrl+u", "ctrl+d":
 		// These only scroll when the prompt cannot use them.
-		if !m.busy() && m.composer.value() != "" {
+		if m.composer.value() != "" {
 			return nil, false
 		}
 		m.vp, _ = m.vp.Update(msg)
 		return nil, true
 
 	case "enter":
+		// A prompt sent during a run goes to the run, which reads it once the
+		// calls it is making are answered.
 		if m.busy() {
+			m.steer()
 			return nil, true
 		}
 		// A highlighted session is a choice, so enter writes its id into the
@@ -436,6 +432,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 				return run, true
 			}
 		}
+		m.composer.reset()
 		return m.startRun(value), true
 
 	case "ctrl+r":
@@ -465,9 +462,6 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, m.moveCompletion(delta)
 
 	case "shift+enter", "alt+enter", "ctrl+j":
-		if m.busy() {
-			return nil, true
-		}
 		m.composer.insert("\n")
 		return nil, true
 	}
@@ -541,7 +535,8 @@ func (m *model) renderLines() ([]string, bool) {
 func (m *model) layout() ([]string, int) {
 	inputLines := m.inputLines()
 	menu := m.completionLines(max(1, m.width))
-	contentH := m.contentHFor(len(inputLines) + len(menu))
+	queued := m.queuedLines(max(1, m.width))
+	contentH := m.contentHFor(len(inputLines) + len(menu) + len(queued))
 
 	rows := make([]string, 0, m.height)
 	if m.out.open {
@@ -579,6 +574,7 @@ func (m *model) layout() ([]string, int) {
 		topRule = ruleWithLabel(m.width, m.indicatorLine())
 	}
 	rows = append(rows, padLine("", m.width))
+	rows = append(rows, queued...)
 	rows = append(rows, topRule)
 	rows = append(rows, menu...)
 
@@ -597,6 +593,26 @@ func (m *model) layout() ([]string, int) {
 	}
 
 	return rows, inputTop
+}
+
+// queuedLines lists, one row each, the messages the run has not read yet. They
+// sit above the input rule rather than in the transcript, which only shows a
+// message once the model reads it, at the point it does.
+func (m *model) queuedLines(width int) []string {
+	rows := make([]string, 0, len(m.queued))
+	for _, text := range m.queued {
+		// The label stays whole; the message gives up the width.
+		const mark, label = "› ", " · queued"
+		first, _, more := strings.Cut(strings.TrimSpace(text), "\n")
+		if more {
+			first += " …"
+		}
+		first = ansi.Truncate(first, max(1, width-len(mark)-len(label)), "…")
+		row := styleNoteMark.Render(mark) + styleNoteText.Render(first) + styleIndicator.Render(label)
+		rows = append(rows, padLine(row, width))
+	}
+
+	return rows
 }
 
 // inputLines is what fills the input area: the prompt, or the question form

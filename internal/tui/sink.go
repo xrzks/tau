@@ -55,6 +55,8 @@ func (s *sink) Usage(usage *openai.Usage) {
 	}
 }
 
+func (s *sink) Steer(text string) { s.m.steered(text) }
+
 func (s *sink) Done(err error) { s.cmd = s.m.finishRun(err) }
 
 // handleEvent applies one event. Streamed text is queued rather than released,

@@ -15,6 +15,10 @@ const (
 	// maxParallelCalls bounds how many parallel calls of one batch execute at
 	// once.
 	maxParallelCalls = 8
+
+	// stuckFailures is how many times in a row the same call may fail before
+	// the model is told to change approach.
+	stuckFailures = 3
 )
 
 // agentOpts are the bounds one agent runs within, gathered so a test varies them

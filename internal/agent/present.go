@@ -13,6 +13,9 @@ type Sink interface {
 	Call(c Call)
 	Notice(n Notice)
 	Usage(usage *openai.Usage)
+	// Steer is a message the user sent during the run, at the point the model
+	// reads it.
+	Steer(text string)
 	Done(err error)
 }
 
@@ -42,6 +45,8 @@ func (e Event) Present(s Sink) {
 		s.Notice(e.Notice)
 	case EventUsage:
 		s.Usage(e.Usage)
+	case EventSteer:
+		s.Steer(e.Text)
 	case EventDone:
 		s.Done(e.Err)
 	}

@@ -8,15 +8,22 @@ import (
 	"strings"
 
 	"github.com/xrzks/tau/internal/openai"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // maxReadLines bounds the lines one read call returns.
 const maxReadLines = 2000
 
+// maxReadLineBytes bounds one returned line, so a line of minified code or a
+// lockfile cannot fill the output budget on its own.
+const maxReadLineBytes = 2000
+
 // Read returns a text file's numbered lines, or a PNG/JPEG image's pixels.
 type Read struct {
 	// wireLimit bounds one encoded image payload; zero means openai.MaxImageBytes.
 	wireLimit int
+	// reads records what the model was shown, for write and edit to check.
+	reads *Reads
 }
 
 // Name implements Tool.
@@ -84,7 +91,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
 	}
 
-	data, _, err := readFileBounded(a.Path)
+	data, info, err := readFileBounded(a.Path)
 	if err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 	}
@@ -99,6 +106,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		if err != nil {
 			return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 		}
+		r.reads.record(a.Path, info)
 
 		return out, nil
 	} else if unsupported != "" {
@@ -110,6 +118,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	}
 
 	lines := splitLines(string(data))
+	r.reads.record(a.Path, info)
 
 	offset := a.Offset.Value
 	if offset == 0 {
@@ -132,13 +141,23 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 
 	var b strings.Builder
 	for i := offset - 1; i < end; i++ {
-		_, _ = fmt.Fprintf(&b, "%d\t%s\n", i+1, lines[i])
+		_, _ = fmt.Fprintf(&b, "%d\t%s\n", i+1, clipLine(lines[i]))
 	}
 	if end < len(lines) {
 		_, _ = fmt.Fprintf(&b, "[tau: showing lines %d-%d; use offset=%d for more]\n", offset, end, end+1)
 	}
 
 	return openai.ToolOutput{Text: b.String()}, nil
+}
+
+// clipLine cuts a line longer than maxReadLineBytes and says how long it was,
+// so the model knows the line goes on and can grep or page it another way.
+func clipLine(line string) string {
+	if len(line) <= maxReadLineBytes {
+		return line
+	}
+
+	return fmt.Sprintf("%s [tau: line cut at %d of %d bytes]", text.Clip(line, maxReadLineBytes), maxReadLineBytes, len(line))
 }
 
 // splitLines splits text into lines, dropping one trailing newline so a file that

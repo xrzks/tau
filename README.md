@@ -62,7 +62,7 @@ interrupted.
 
 | Key                                          | Effect                                                       |
 | -------------------------------------------- | ------------------------------------------------------------ |
-| `enter`                                      | submit the prompt                                            |
+| `enter`                                      | submit the prompt; during a run, queue it for the run        |
 | `shift+enter`, `alt+enter`, `ctrl+j`         | insert a newline in the prompt                               |
 | `tab`                                        | accept the highlighted completion                            |
 | `up`, `down`                                 | move the completion highlight                                |
@@ -74,6 +74,14 @@ interrupted.
 | `pgup`, `pgdown`                             | scroll the transcript                                        |
 | `ctrl+u`, `ctrl+d`                           | scroll half a page when the prompt is empty                  |
 | `home`, `end`                                | jump to the top or bottom of the result pane                 |
+
+The prompt stays editable while a run is going. `enter` queues the message,
+shown above the input until the model reads it, which happens once every call of
+the current step has its result, before the next step. That lets you redirect
+the run without throwing away the step it is on. A message queued after the
+model's last step starts the next run instead. An interrupted or failed run puts
+the messages it never read back in the prompt, ahead of anything typed since.
+Slash commands wait until the run ends.
 
 While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
 and `ctrl+c` keeps its usual meaning.

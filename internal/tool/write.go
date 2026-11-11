@@ -12,7 +12,8 @@ import (
 
 // Write overwrites a file atomically.
 type Write struct {
-	mode *Mode
+	mode  *Mode
+	reads *Reads
 }
 
 // Name implements Tool.
@@ -27,7 +28,7 @@ func (w Write) Meta(args json.RawMessage) Meta {
 func (r Write) Schema() openai.Schema {
 	return openai.Schema{
 		Name:        r.Name(),
-		Description: "Write a complete file, creating parent directories. Overwrites existing content. An existing CRLF file keeps its CRLF line endings; new files are written with LF.",
+		Description: "Write a complete file, creating parent directories. Overwrites existing content, so an existing file must have been read first and must not have changed since. An existing CRLF file keeps its CRLF line endings; new files are written with LF.",
 		Params: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -66,6 +67,9 @@ func (w Write) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput
 		if info.IsDir() {
 			return openai.ToolOutput{}, fmt.Errorf("write: %s is a directory", a.Path)
 		}
+		if err := w.reads.check("write", a.Path, info, true); err != nil {
+			return openai.ToolOutput{}, err
+		}
 		mode = info.Mode().Perm()
 		content = keepCRLF(a.Path, content)
 	}
@@ -73,6 +77,7 @@ func (w Write) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput
 	if err := writeAtomic(a.Path, []byte(content), mode); err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("write: %w", err)
 	}
+	w.reads.recordPath(a.Path)
 
 	return openai.ToolOutput{Text: fmt.Sprintf("wrote %d bytes to %s", len(content), a.Path)}, nil
 }

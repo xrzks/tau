@@ -193,3 +193,44 @@ func TestEditAmbiguousMatchIsBounded(t *testing.T) {
 		t.Fatalf("error = %v, want it to contain %q", err, want)
 	}
 }
+
+// A miss that only differs in whitespace names the line and quotes the file's
+// real text, without applying the loose match.
+func TestEditMissHintsAtWhitespace(t *testing.T) {
+	content := "package x\n\nfunc f() {\n\tif ok {\n\t\treturn  \n\t}\n}\n"
+	path := editFile(t, content)
+
+	_, err := runEdit(t, path, `[{"old":"    if ok {\n        return\n    }","new":"x"}]`)
+	if err == nil {
+		t.Fatal("edit applied a loose match")
+	}
+	msg := err.Error()
+	for _, want := range []string{"old text not found", "matches line 4 if whitespace", "4\t\tif ok {\n5\t\t\treturn  \n6\t\t}\n"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want it to contain %q", msg, want)
+		}
+	}
+	if fileString(t, path) != content {
+		t.Fatal("file changed")
+	}
+}
+
+// A loose match in several places lists them instead of quoting one.
+func TestEditMissHintListsLooseMatches(t *testing.T) {
+	path := editFile(t, "\ta = 1\n\ta = 1\n")
+
+	_, err := runEdit(t, path, `[{"old":"a  = 1","new":"x"}]`)
+	if err == nil || !strings.Contains(err.Error(), "match 2 places, at lines 1, 2") {
+		t.Fatalf("error = %v, want both loose matches listed", err)
+	}
+}
+
+// Text that is not in the file even loosely gets the plain message.
+func TestEditMissWithoutLooseMatch(t *testing.T) {
+	path := editFile(t, "one\ntwo\n")
+
+	_, err := runEdit(t, path, `[{"old":"three","new":"x"}]`)
+	if err == nil || err.Error() != fmt.Sprintf("edit: old text not found in %s", path) {
+		t.Fatalf("error = %v, want the plain miss", err)
+	}
+}

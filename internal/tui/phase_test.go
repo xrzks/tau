@@ -36,9 +36,10 @@ func TestRunPhaseLifecycle(t *testing.T) {
 			if m.run.phase != step.phase || !m.busy() {
 				t.Fatalf("phase = %v, busy = %v, want phase %v and busy", m.run.phase, m.busy(), step.phase)
 			}
-			m.Update(tea.PasteMsg{Content: "ignored"})
-			if m.composer.input.Value() != "" {
-				t.Fatal("active phase allowed prompt editing")
+			m.composer.reset()
+			m.Update(tea.PasteMsg{Content: "draft"})
+			if m.composer.input.Value() != "draft" {
+				t.Fatal("active phase did not allow prompt editing")
 			}
 			if _, cmd := m.Update(spinnerTickMsg{}); cmd == nil {
 				t.Fatal("active phase did not rearm the spinner")
@@ -53,6 +54,7 @@ func TestRunPhaseLifecycle(t *testing.T) {
 	if _, cmd := m.Update(spinnerTickMsg{}); cmd != nil {
 		t.Fatal("idle phase rearmed the spinner")
 	}
+	m.composer.reset()
 	m.Update(tea.PasteMsg{Content: "next question"})
 	if m.composer.input.Value() != "next question" {
 		t.Fatal("idle phase did not allow prompt editing")
