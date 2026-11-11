@@ -70,11 +70,19 @@ it writable.
 
 ## Environment
 
-tau and its commands inherit the host's environment unchanged. The launcher adds
-`TAU_SANDBOXED=1` and `GIT_OPTIONAL_LOCKS=0`. Nothing is hidden or rewritten, so
-`GOPATH`, `GOCACHE`, `SSH_AUTH_SOCK`, `DEEPSEEK_API_KEY` and the rest behave as
-they do outside. The sandbox does not protect a credential from a command: a
-`bash` call can read and print the key.
+tau inherits the host's environment unchanged. The launcher adds
+`TAU_SANDBOXED=1` and `GIT_OPTIONAL_LOCKS=0`, so `GOPATH`, `GOCACHE`,
+`SSH_AUTH_SOCK` and the rest behave as they do outside.
+
+The commands the model runs get that environment minus its credentials: a
+variable whose name ends in `_API_KEY`, `_APIKEY`, `_TOKEN`, `_SECRET`,
+`_SECRET_KEY`, `_ACCESS_KEY`, `_PRIVATE_KEY`, `_PASSWORD`, `_PASSWD` or
+`_CREDENTIALS` (in any case) is left out of every `bash` call. That covers
+`DEEPSEEK_API_KEY`, which is otherwise the one secret a prompt-injected command
+finds without looking. `TAU_BASH_ENV` names the variables to pass through anyway,
+space-separated, e.g. `TAU_BASH_ENV="GH_TOKEN NPM_TOKEN"` for a session that
+needs `gh` or a private registry. This narrows one path, not all of them: a
+command can still read a credential from a file.
 
 ## Settings
 
@@ -95,8 +103,9 @@ is hidden from reading.
 
 ## What it does not do
 
-- It does not stop a command reading secrets, using the network, signalling other
-  processes or reaching the keychain. If you want that, this is not the tool.
+- It does not stop a command reading secrets from files, using the network,
+  signalling other processes or reaching the keychain. If you want that, this is
+  not the tool.
 - Read-only mode (`/ro`) is unavailable. It layers `bwrap` over `bash`, and a
   process under one Seatbelt profile cannot apply a second, so `/ro` is refused
   with a message naming `bwrap`.

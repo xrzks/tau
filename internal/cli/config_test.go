@@ -71,6 +71,7 @@ func TestConfigResolution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TAU_MODEL", tc.model)
+			t.Setenv("TAU_COMPACT_MODEL", "")
 			t.Setenv("TAU_BASE_URL", tc.baseURL)
 			t.Setenv("TAU_REASONING_EFFORT", tc.effort)
 			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
@@ -175,5 +176,26 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 				t.Fatalf("state entries = %v, err = %v; want no files", entries, err)
 			}
 		})
+	}
+}
+
+func TestCompactModelFlagOverridesEnvironment(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
+	t.Setenv("TAU_COMPACT_MODEL", "env-cheap")
+
+	for args, want := range map[string]string{"": "env-cheap", "--compact-model=flag-cheap": "flag-cheap"} {
+		var stderr bytes.Buffer
+		var argv []string
+		if args != "" {
+			argv = []string{args}
+		}
+		cfg, err := parseFlags(argv, &stderr)
+		if err != nil {
+			t.Fatalf("parseFlags(%q): %v", args, err)
+		}
+		if cfg.compactModel != want {
+			t.Fatalf("parseFlags(%q) compact model = %q, want %q", args, cfg.compactModel, want)
+		}
 	}
 }

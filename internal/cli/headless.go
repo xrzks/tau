@@ -100,7 +100,11 @@ func (w *headlessWriter) Notice(n agent.Notice) {
 	case agent.NoticeRetry:
 		_, _ = fmt.Fprintf(w.stderr, "[retry] %s\n", n.Text)
 	case agent.NoticeCompacted:
-		_, _ = fmt.Fprintf(w.stderr, "[compact] %d messages summarized, %d kept\n", n.Compaction.Removed, n.Compaction.Kept)
+		if c := n.Compaction; len(c.Stubs) > 0 {
+			_, _ = fmt.Fprintf(w.stderr, "[compact] %d old tool results dropped\n", len(c.Stubs))
+		} else {
+			_, _ = fmt.Fprintf(w.stderr, "[compact] %d messages summarized, %d kept\n", c.Removed, c.Kept)
+		}
 	default:
 		_, _ = fmt.Fprintf(w.stderr, "[notice] %s\n", n.Text)
 	}

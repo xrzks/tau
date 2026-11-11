@@ -200,6 +200,19 @@ func (s *Session) RecordCompaction(c SessionCompaction) error {
 	}{event: s.event("compact"), SessionCompaction: c})
 }
 
+// RecordPrune writes the marker a pruning leaves behind: each stubbed result's
+// call id and the note that replaced it, so a resume rebuilds the same context.
+func (s *Session) RecordPrune(stubs []Stub) error {
+	if err := s.flushMeta(); err != nil {
+		return err
+	}
+
+	return s.enc.Encode(struct {
+		event
+		Stubs []Stub `json:"stubs"`
+	}{event: s.event("prune"), Stubs: stubs})
+}
+
 // SessionConfig is a configuration change's payload. Only the fields that
 // changed need to be set; a resume record carries the whole effective config.
 type SessionConfig struct {
@@ -296,6 +309,11 @@ func (s *sessionSink) New() { s.record(s.s.RecordNew()) }
 func (s *sessionSink) Config(c SessionConfig) { s.record(s.s.RecordConfig(c)) }
 
 func (s *sessionSink) Compacted(c Compaction) {
+	if len(c.Stubs) > 0 {
+		s.record(s.s.RecordPrune(c.Stubs))
+
+		return
+	}
 	s.record(s.s.RecordCompaction(SessionCompaction{
 		Removed: c.Removed,
 		Kept:    c.Kept,

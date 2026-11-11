@@ -133,6 +133,7 @@ type sessionLine struct {
 	Kept    int    `json:"kept"`
 	Summary string `json:"summary"`
 	Task    bool   `json:"task"`
+	Stubs   []Stub `json:"stubs"`
 
 	Resumed bool `json:"resumed"`
 }
@@ -228,6 +229,17 @@ func (r *Replay) apply(rec sessionLine) error {
 		if err := r.compact(rec); err != nil {
 			return err
 		}
+		r.Compactions++
+		r.PromptTokens = 0
+		return nil
+
+	case "prune":
+		next, missing := applyStubs(r.Messages, rec.Stubs)
+		if len(missing) > 0 {
+			return fmt.Errorf("pruning at seq %d stubs call %s, which has no result in the active context", rec.Seq, missing[0])
+		}
+		// History keeps what the user watched; only the model's context shrinks.
+		r.Messages = next
 		r.Compactions++
 		r.PromptTokens = 0
 		return nil

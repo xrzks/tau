@@ -149,44 +149,47 @@ func admittedHistory(image openai.ImagePart) []openai.Message {
 	}
 }
 
-func TestAdmissionCompactsOlderHistoryOnce(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "they looked at an old picture"}}}}}
-	a, _ := newTestAgent(t, p, nil, 5)
+func TestAdmissionPrunesOldImagesFirst(t *testing.T) {
+	p := &fakeProvider{}
+	a, events := newTestAgent(t, p, nil, 5)
 	tune(a, agentOpts{keepMessages: 2})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
+	before := len(a.messages)
 
 	out, isErr := a.admit(context.Background(), openai.ToolOutput{Text: "PNG image: 4x4", Images: []openai.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
 	if isErr || len(out.Images) != 1 {
 		t.Fatalf("admit = %+v, %v; want the candidate accepted", len(out.Images), isErr)
 	}
-	if len(p.reqs) != 1 {
-		t.Fatalf("provider requests = %d, want one summary", len(p.reqs))
+	if len(p.reqs) != 0 {
+		t.Fatalf("provider requests = %d, want none: dropping an answered image is free", len(p.reqs))
 	}
-	summary := p.reqs[0]
-	if len(summary.Messages) != 1 || len(summary.Messages[0].Results) != 0 {
-		t.Fatalf("summary request = %+v, want text only", summary.Messages)
+	if len(a.messages) != before {
+		t.Fatalf("history length = %d, want every message kept", len(a.messages))
 	}
-	for _, want := range []string{`"c1"`, `"/tmp/old.png"`, "PNG image: 4x4"} {
-		if !strings.Contains(summary.Messages[0].Text, want) {
-			t.Fatalf("summary text = %q, want %q", summary.Messages[0].Text, want)
-		}
-	}
-	if summary.ReasoningEffort != "low" {
-		t.Fatalf("summary effort = %q", summary.ReasoningEffort)
-	}
-	if len(a.messages) != 3 || a.messages[0].Role != openai.RoleSystem || !strings.Contains(a.messages[0].Text, "Summary of the 6 messages") {
-		t.Fatalf("history = %+v, want the summary plus the current turn", a.messages)
+	if r := a.messages[2].Results[0]; len(r.Images) != 0 || !strings.HasPrefix(r.Content, prunedPrefix) || !strings.Contains(r.Content, "1 image") {
+		t.Fatalf("old result = %+v, want a stub", r)
 	}
 	if n, _ := a.activeImages(); n != 0 {
-		t.Fatalf("active images = %d after compaction, want none before the candidate", n)
+		t.Fatalf("active images = %d after pruning, want none before the candidate", n)
+	}
+	var stubs int
+	for _, e := range *events {
+		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
+			stubs += len(e.Notice.Compaction.Stubs)
+		}
+	}
+	if stubs != 1 {
+		t.Fatalf("pruning notices name %d stubs, want 1", stubs)
 	}
 }
 
 func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("summarizer down")}}}
 	a, events := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 2})
+	// The whole transcript is the kept tail, so neither tier can drop the old
+	// image.
+	tune(a, agentOpts{keepMessages: 8})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
 	before := len(a.messages)

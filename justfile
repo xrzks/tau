@@ -16,3 +16,9 @@ check: lint
     test -z "$(gofmt -l .)"
     go vet ./...
     go test -race ./...
+
+# Fuzz the parsers that read untrusted bytes: the provider's SSE stream and
+# image detection.
+fuzz time="30s":
+    go test ./internal/openai -run '^$' -fuzz '^FuzzSSEParser$' -fuzztime {{time}}
+    go test ./internal/tool -run '^$' -fuzz '^FuzzImageDetection$' -fuzztime {{time}}

@@ -7,13 +7,31 @@ model reads it as the harness's account of what happened, not as the user's
 words.
 
 This happens on its own. The provider reports the size of every prompt, and once
-that crosses three quarters of `TAU_CONTEXT_BUDGET` the next request carries a
-summary instead of the whole history. If a request is still rejected as too
-long, tau compacts and retries the same step once; a second rejection is
-reported, because a summary that bought nothing will not buy anything. `/compact`
-does the same thing on demand and can be followed by a prompt, exactly like
-`/ro`. Each compaction leaves a notice in the transcript, and the scrollback
-keeps what the user watched: only the model's context shrinks.
+that crosses three quarters of `TAU_CONTEXT_BUDGET` tau makes room before the
+next request, in one of two tiers.
+
+The first tier is free. Most of a coding context is tool output the model has
+already acted on, so tau replaces old tool results with a one-line note — `[tau:
+result dropped to save context (N bytes); repeat the call if you need it
+again]` — and keeps every message, assistant text and call. A result is old when
+the model has answered it with a later step and it lies outside the last eight
+messages; results under 1 KiB are left alone, since the note would cost about as
+much. tau estimates the saving at four bytes a token, and the tier stands alone
+only when it brings the last reported prompt under half the budget. Anything
+less would cross the threshold again within a few steps, so tau goes straight to
+the second tier instead, without dropping anything first.
+
+The second tier summarizes: the next request carries a summary instead of the
+older history. If a request is still rejected as too long, tau summarizes and
+retries the same step once; a second rejection is reported, because a summary
+that bought nothing will not buy anything. `/compact` always summarizes, on
+demand, and can be followed by a prompt, exactly like `/ro`. Each compaction of
+either tier leaves a notice in the transcript, and the scrollback keeps what the
+user watched: only the model's context shrinks.
+
+An image that would push the session past its image limits is admitted the same
+way: dropping the pictures of results the model already answered comes first, and
+a summary only when that does not free enough.
 
 Two things are never cut apart. An assistant message that issued tool calls
 stays with the results of those calls, so the pair is either summarized together
@@ -36,7 +54,8 @@ round merges the last summary instead of wearing its tail away. A long user or
 assistant message keeps both ends and drops its middle, because a request states
 its goal first and its constraints last.
 
-The summarizer is the same provider at `low` effort and with no tools, and its
-own text never appears in the transcript. A head too large for one request is
+The summarizer is the same provider at `low` effort and with no tools, on the
+session's model unless `-compact-model` / `TAU_COMPACT_MODEL` names a cheaper
+one, and its own text never appears in the transcript. A head too large for one request is
 folded in windows, so summarizing cannot itself hit the limit it was called to
 relieve.

@@ -44,9 +44,11 @@ instead of silently replaying a path whose contents may have changed. A
 compaction shows the summarizer that same line, never the pixels, so visual facts
 survive as the summary's words.
 
-A read that would push the session over its image limits first tries one
-compaction of older history. If the image still does not fit — no legal
-compaction, a failed summary, or a cap that remains crossed — the call fails with
+A read that would push the session over its image limits first drops the images
+of older results the model has already answered, replacing each such result with
+a one-line note, and only when that is not enough tries one compaction of older
+history. If the image still does not fit — no legal compaction, a failed summary,
+or a cap that remains crossed — the call fails with
 an explanatory result and the model continues without it. Start a new session,
 or read fewer or smaller images.
 

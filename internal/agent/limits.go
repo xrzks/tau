@@ -11,6 +11,10 @@ const (
 	defaultMaxRetries   = 3
 	defaultRetryWait    = 500 * time.Millisecond
 	defaultKeepMessages = 8
+
+	// maxParallelCalls bounds how many parallel calls of one batch execute at
+	// once.
+	maxParallelCalls = 8
 )
 
 // agentOpts are the bounds one agent runs within, gathered so a test varies them

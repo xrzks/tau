@@ -24,7 +24,7 @@ func (Read) Name() string { return "read" }
 
 // Meta implements Tool.
 func (Read) Meta(args json.RawMessage) Meta {
-	return Meta{Offered: true, Summary: pathSummary(args)}
+	return Meta{Offered: true, Parallel: true, Summary: pathSummary(args)}
 }
 
 // Schema implements Tool.

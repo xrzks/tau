@@ -35,6 +35,7 @@ func cliEnv(t *testing.T) string {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEEPSEEK_API_KEY", "test")
 	t.Setenv("TAU_MODEL", "")
+	t.Setenv("TAU_COMPACT_MODEL", "")
 	t.Setenv("TAU_BASE_URL", "")
 	t.Setenv("TAU_REASONING_EFFORT", "")
 	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")

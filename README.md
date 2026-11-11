@@ -2,7 +2,10 @@
 
 A minimal terminal coding agent in Go, built for DeepSeek. It streams a model
 response and runs `read`, `write`, `edit` and `bash` in your working directory,
-plus `search` and `fetch` against the DeepSeek web APIs. `ask` puts a question
+`grep` and `glob` over the project (through ripgrep, when it is installed), plus
+`search` and `fetch` against the DeepSeek web APIs. `task` hands a research
+question to a subagent with read-only tools and returns only its report, and
+read-only calls in one step run at the same time. `ask` puts a question
 form to you in place of the prompt — one choice, a multiple choice, free text or
 a yes/no, or several of those in a row — and the run waits for the answer. The
 chat transport uses the OpenAI `chat/completions` wire format; this is not a
@@ -36,8 +39,8 @@ tau --continue           # resume the newest session in this directory
 tau --resume <id>        # resume a session by its transcript id
 ```
 
-Flags are `-p`, `-model`, `-base-url`, `-reasoning-effort`, `-context-budget`,
-`--continue` and `--resume`. Launcher flags precede them and are described under
+Flags are `-p`, `-model`, `-compact-model`, `-base-url`, `-reasoning-effort`,
+`-context-budget`, `--continue` and `--resume`. Launcher flags precede them and are described under
 [Sandbox](#sandbox).
 
 A failed tool call keeps its call line, marked as failed, plus one hint row;
@@ -101,8 +104,11 @@ refused under this sandbox: macOS cannot nest a second profile, and `bwrap` is
 Linux-only.
 
 This is a guard against accidents, not a boundary against a hostile command: a
-`bash` call can still read `DEEPSEEK_API_KEY`, `~/.ssh` or anything else you can,
-and use the network.
+`bash` call can still read `~/.ssh` or anything else you can, and use the
+network. What it does not get is the credentials in tau's environment:
+`DEEPSEEK_API_KEY` and every other `*_API_KEY`, `*_TOKEN`, `*_SECRET` or
+`*_PASSWORD` variable is left out of a command's environment, unless
+`TAU_BASH_ENV` names it.
 
 `--tmp [DIR]` runs tau from a scratch directory instead of the launch directory.
 `--dry-run` prints the planned `sandbox-exec` command without running it.

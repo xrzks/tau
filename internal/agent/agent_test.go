@@ -76,6 +76,8 @@ func (s *fakeStream) Close() error {
 type fakeTool struct {
 	name string
 	run  func(context.Context, json.RawMessage) (openai.ToolOutput, error)
+	// parallel marks the tool's calls as safe to run alongside each other.
+	parallel bool
 }
 
 func (f *fakeTool) Name() string { return f.name }
@@ -88,7 +90,9 @@ func (f *fakeTool) Run(ctx context.Context, args json.RawMessage) (openai.ToolOu
 	return f.run(ctx, args)
 }
 
-func (f *fakeTool) Meta(json.RawMessage) tool.Meta { return tool.Meta{Offered: true} }
+func (f *fakeTool) Meta(json.RawMessage) tool.Meta {
+	return tool.Meta{Offered: true, Parallel: f.parallel}
+}
 
 func call(id, name, args string) *openai.CallPart {
 	return &openai.CallPart{ID: id, Name: name, Args: json.RawMessage(args)}

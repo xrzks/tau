@@ -30,6 +30,9 @@ func (m *model) compactCommand(next string) tea.Cmd {
 // compactionText is the notice a compaction leaves behind.
 func compactionText(c agent.Compaction) string {
 	text := fmt.Sprintf("compacted %d messages into a summary, %d kept", c.Removed, c.Kept)
+	if len(c.Stubs) > 0 {
+		text = fmt.Sprintf("dropped %d old tool results, about %s tokens", len(c.Stubs), formatTokens(c.Saved))
+	}
 	if c.Before > 0 {
 		text += fmt.Sprintf(" (context was %s tokens)", formatTokens(c.Before))
 	}

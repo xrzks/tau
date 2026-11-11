@@ -22,14 +22,16 @@ const (
 )
 
 type config struct {
-	prompt   string
-	model    string
-	baseURL  string
-	effort   string
-	headless bool
-	apiKey   string
-	system   string
-	budget   int
+	prompt string
+	model  string
+	// compactModel writes compaction summaries; empty means model.
+	compactModel string
+	baseURL      string
+	effort       string
+	headless     bool
+	apiKey       string
+	system       string
+	budget       int
 	// continueSession and resume select a transcript to adopt before the run.
 	continueSession bool
 	resume          string
@@ -46,6 +48,7 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "p", Destination: &cfg.prompt, Usage: "run headless with this prompt"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
+			&cli.StringFlag{Name: "compact-model", Destination: &cfg.compactModel, Usage: "DeepSeek model that writes compaction summaries (default the -model; overrides TAU_COMPACT_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 			&cli.StringFlag{Name: "reasoning-effort", Destination: &cfg.effort, Usage: "thinking level: low, high or max (default high; overrides TAU_REASONING_EFFORT)"},
 			&cli.IntFlag{Name: "context-budget", Destination: &cfg.budget, Usage: "context window in tokens; compaction triggers at three quarters of it (default 512000; overrides TAU_CONTEXT_BUDGET)"},
@@ -98,6 +101,9 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 func (cfg *config) resolve() error {
 	if cfg.model == "" {
 		cfg.model = envOr("TAU_MODEL", defaultModel)
+	}
+	if cfg.compactModel == "" {
+		cfg.compactModel = os.Getenv("TAU_COMPACT_MODEL")
 	}
 	if cfg.baseURL == "" {
 		cfg.baseURL = os.Getenv("TAU_BASE_URL")

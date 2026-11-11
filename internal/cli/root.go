@@ -50,16 +50,26 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 	})
-	opts.Tools = tool.Default(tool.Config{
+	tools := tool.Config{
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 		Mode:    opts.Mode,
 		Ask:     ask,
-	})
+	}
 	opts.Model = cfg.model
+	opts.CompactModel = cfg.compactModel
 	opts.System = cfg.system
 	opts.ReasoningEffort = cfg.effort
 	opts.ContextBudget = cfg.budget
+
+	// A subagent shares the provider and model settings but explores with the
+	// read-only tools, which leave task out.
+	sub := opts
+	sub.Tools = tool.Explore(tools)
+	cwd, _ := os.Getwd()
+	tools.Delegate = agent.NewDelegate(sub, cwd)
+	opts.Tools = tool.Default(tools)
+
 	return agent.New(opts)
 }
 

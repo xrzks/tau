@@ -74,12 +74,12 @@ func TestSchemasWithholdWritingToolsInReadOnlyMode(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 
-	if got, want := names(), "read write edit bash search fetch"; got != want {
+	if got, want := names(), "read write edit bash "+searchTools(" ")+"search fetch"; got != want {
 		t.Fatalf("schemas = %q, want %q", got, want)
 	}
 
 	mode.SetReadOnly(true)
-	if got, want := names(), "read bash search fetch"; got != want {
+	if got, want := names(), "read bash "+searchTools(" ")+"search fetch"; got != want {
 		t.Fatalf("read-only schemas = %q, want %q", got, want)
 	}
 }

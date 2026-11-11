@@ -38,6 +38,8 @@ type Config struct {
 	Mode *Mode
 	// Ask reaches the user; nil withholds the ask tool.
 	Ask Asker
+	// Delegate runs a subagent; nil withholds the task tool.
+	Delegate Delegate
 }
 
 // webClient is the shared client for both web tools.
@@ -53,7 +55,7 @@ func (Search) Name() string { return "search" }
 func (Search) Meta(args json.RawMessage) Meta {
 	a, _ := decode[searchArgs]("search", args)
 
-	return Meta{Offered: true, Summary: text.OneLine(a.Query)}
+	return Meta{Offered: true, Parallel: true, Summary: text.OneLine(a.Query)}
 }
 
 // Schema implements Tool.
@@ -160,7 +162,7 @@ func (Fetch) Name() string { return "fetch" }
 func (Fetch) Meta(args json.RawMessage) Meta {
 	a, _ := decode[fetchArgs]("fetch", args)
 
-	return Meta{Offered: true, Summary: text.OneLine(a.URL)}
+	return Meta{Offered: true, Parallel: true, Summary: text.OneLine(a.URL)}
 }
 
 // Schema implements Tool.

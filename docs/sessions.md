@@ -43,8 +43,8 @@ jq -r 'select(.role=="assistant") | .calls[]? | select(.name=="bash") | .args.co
 jq -r 'select(.role=="tool" and .err) | .call + ": " + .out' *.jsonl
 ```
 
-`type` marks the records that are not messages: `meta`, `new`, `config` and
-`compact`. `role` marks the rest, so `jq 'select(.role)'` yields just the
+`type` marks the records that are not messages: `meta`, `new`, `config`,
+`compact` and `prune`. `role` marks the rest, so `jq 'select(.role)'` yields just the
 conversation. A `type: "new"` record is the `/new` boundary: the file keeps the
 earlier context, but a replay starts again there. A `type: "config"` record
 carries a runtime change to `effort` or `read_only` (the TUI's ctrl+t and
@@ -58,6 +58,12 @@ started the turn stayed verbatim after the summary. The file keeps every
 message, and the marker is enough to rebuild the model's exact active context,
 not merely its size. A transcript whose compaction predates the summary cannot
 be resumed exactly, and tau says so rather than guessing.
+
+A pruning, compaction's first tier, writes a `type: "prune"` record whose
+`stubs` list each dropped result's `call` id and the `out` note that replaced
+it. A resume swaps those results for the notes in the active context and keeps
+the originals in the redrawn scrollback; a stub whose call has no result in the
+active context fails the load.
 
 An interrupted call is recorded with `err: true` and `intr: true`, so it stays
 distinguishable from a tool that failed. If the process died before

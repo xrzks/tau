@@ -13,10 +13,12 @@ no run is live; the status line shows the current level.
 | ------------------------ | ------------------------------------ |
 | `DEEPSEEK_API_KEY`       | required                             |
 | `TAU_MODEL`              | `deepseek-flash`                     |
+| `TAU_COMPACT_MODEL`      | the `TAU_MODEL` value                |
 | `TAU_REASONING_EFFORT`   | `high` (one of `low`, `high`, `max`) |
 | `TAU_BASE_URL`           | `https://api.deepseek.com`           |
 | `TAU_CONTEXT_BUDGET`     | `512000` tokens, the model's window  |
 | `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
+| `TAU_BASH_ENV`           | none (see [Sandbox](sandbox.md#environment)) |
 
 ## Advanced: custom endpoints
 
@@ -40,8 +42,21 @@ reported as a notice, and a run only fails when the retries do.
 - Assistant replies are rendered as Markdown with glamour: headings, emphasis,
   inline and fenced code, lists, quotes, rules, tables, links and images, with
   HTML reduced to its text. User prompts and tool output stay literal.
-- `internal/agent` runs one step at a time: stream a generation, then run each
-  tool call. It stops at 200 steps.
+- `internal/agent` runs one step at a time: stream a generation, then run the
+  tool calls. A run of consecutive calls that change nothing — `read`, `grep`,
+  `glob`, `search`, `fetch` and `task` — executes at once, eight at a time, and
+  their results still enter the transcript in call order; `write`, `edit`,
+  `bash` and `ask` run one by one. It stops at 200 steps.
+- `grep` and `glob` run ripgrep (`rg --json`, `rg --files`) with
+  `--no-config`, so they honour `.gitignore` and skip hidden files. They are only
+  offered when `rg` is on `PATH`. `grep` returns `path:line:col: text` rows,
+  100 by default and at most 1000, each line clipped to 300 characters; `glob`
+  returns up to 500 paths by default and at most 5000.
+- `task` runs a subagent: a fresh agent with the same model and effort, its own
+  messages, the project guidance, and only `read`, `grep`, `glob`, `search` and
+  `fetch`. It sees only the prompt it was given, stops at 50 steps or 15
+  minutes, and its final reply is the call's result. Its own calls are neither
+  drawn nor recorded in the transcript, and its tokens are not in the footer.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
   out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
   to one second up to ten minutes. A stream that goes silent for 90 s fails the

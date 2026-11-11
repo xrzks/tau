@@ -145,7 +145,7 @@ func TestDefaultIncludesWebTools(t *testing.T) {
 
 		return out
 	}(), ",")
-	if want := "read,write,edit,bash,search,fetch"; names != want {
+	if want := "read,write,edit,bash," + searchTools(",") + "search,fetch"; names != want {
 		t.Fatalf("tools = %s, want %s", names, want)
 	}
 }

@@ -32,6 +32,9 @@ type Meta struct {
 	// Unbounded marks a call that waits on a person rather than on the clock, so
 	// the per-call timeout does not apply to it.
 	Unbounded bool
+	// Parallel marks a call that changes nothing, so the agent may run it at the
+	// same time as the parallel calls next to it.
+	Parallel bool
 }
 
 // Tools is the tool set tau offers, in schema order.
@@ -44,8 +47,11 @@ func Default(cfg Config) Tools {
 		Write{mode: cfg.Mode},
 		Edit{mode: cfg.Mode},
 		Bash{mode: cfg.Mode},
+		Grep{},
+		Glob{},
 		Search{cfg},
 		Fetch{cfg},
+		Task{run: cfg.Delegate},
 		Ask{ask: cfg.Ask},
 	}
 }

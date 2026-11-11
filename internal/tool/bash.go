@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -124,6 +125,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 
 	argv := b.argv(a.Command)
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = childEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// A background child that inherits stdout must not delay the call.
 	cmd.WaitDelay = backgroundGrace

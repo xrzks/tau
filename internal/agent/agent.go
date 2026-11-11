@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xrzks/tau/internal/openai"
@@ -41,7 +42,9 @@ type Config struct {
 	ReasoningEffort string
 	// ContextBudget is the model's context window in tokens.
 	ContextBudget int
-	Events        Events
+	// CompactModel writes compaction summaries; empty means Model.
+	CompactModel string
+	Events       Events
 }
 
 // Agent is the loop.
@@ -257,9 +260,15 @@ func (a *Agent) step(ctx context.Context, system string, compactions *int) (stri
 }
 
 // compactIfFull compacts before a request once the last prompt the provider
-// reported crossed the threshold.
+// reported crossed the threshold. Stubbing old tool results comes first, and a
+// summary only when that would not leave enough room.
 func (a *Agent) compactIfFull(ctx context.Context) {
 	if a.promptTokens < a.compactAt() {
+		return
+	}
+	if p := a.planPrune(); a.pruneEnough(p) {
+		a.prune(p)
+
 		return
 	}
 	_, _ = a.compact(ctx)
@@ -356,34 +365,87 @@ func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (
 	}
 }
 
-// runCalls executes calls in order.
+// runCalls executes calls in order. A run of calls that change nothing executes
+// at once, and its results are still committed in call order, so the transcript
+// reads the same as if they had run one by one.
 func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 	// Guidance a call brings in is added once the whole call set is answered, so
 	// a call and its results stay together in the transcript.
 	var load InstructionLoad
 	defer func() { a.noteInstructions(load) }()
 
-	for i, call := range calls {
+	for i := 0; i < len(calls); {
 		if ctx.Err() != nil {
 			a.closeCalls(calls[i:], "interrupted", true)
 			return ctx.Err()
 		}
 
-		meta := a.startCall(call)
-		out, isErr := a.execCall(ctx, call, meta)
-		out, isErr = a.admit(ctx, out, isErr)
-		interrupted := ctx.Err() != nil
-		a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
-		a.appendResult(call, out, isErr, interrupted)
-		load.add(a.cfg.Instructions.Access(callPath(call.Args)))
+		batch := a.nextBatch(calls[i:])
+		outs := a.execBatch(ctx, batch)
+		i += len(batch)
+		// Committing is serial: admit may compact, and the transcript is the
+		// loop's alone.
+		for j, call := range batch {
+			out, isErr := a.admit(ctx, outs[j].out, outs[j].isErr)
+			interrupted := ctx.Err() != nil
+			a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
+			a.appendResult(call, out, isErr, interrupted)
+			load.add(a.cfg.Instructions.Access(callPath(call.Args)))
+		}
 
-		if interrupted {
-			a.closeCalls(calls[i+1:], "interrupted", true)
+		if ctx.Err() != nil {
+			a.closeCalls(calls[i:], "interrupted", true)
 			return ctx.Err()
 		}
 	}
 
 	return nil
+}
+
+// nextBatch is the calls that execute together next: the leading run of
+// parallel calls, or the one call that is not parallel.
+func (a *Agent) nextBatch(calls []openai.CallPart) []openai.CallPart {
+	n := 0
+	for n < len(calls) && a.cfg.Tools.Meta(calls[n].Name, calls[n].Args).Parallel {
+		n++
+	}
+
+	return calls[:max(n, 1)]
+}
+
+// callOutcome is one executed call's result before it is committed.
+type callOutcome struct {
+	out   openai.ToolOutput
+	isErr bool
+}
+
+// execBatch announces every call in batch, executes them, at most
+// maxParallelCalls at a time, and returns their outcomes in call order.
+func (a *Agent) execBatch(ctx context.Context, batch []openai.CallPart) []callOutcome {
+	metas := make([]tool.Meta, len(batch))
+	for j, call := range batch {
+		metas[j] = a.startCall(call)
+	}
+
+	outs := make([]callOutcome, len(batch))
+	if len(batch) == 1 {
+		outs[0].out, outs[0].isErr = a.execCall(ctx, batch[0], metas[0])
+
+		return outs
+	}
+
+	sem := make(chan struct{}, maxParallelCalls)
+	var wg sync.WaitGroup
+	for j := range batch {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			outs[j].out, outs[j].isErr = a.execCall(ctx, batch[j], metas[j])
+		})
+	}
+	wg.Wait()
+
+	return outs
 }
 
 // callPath is the file a call names, when its arguments carry one. The paths the
@@ -421,11 +483,16 @@ func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (o
 	}
 	// The session-wide account is imageBudget's; payload validity is checked
 	// once, at the wire.
-	if reason := a.imageBudget(out.Images); reason != "" {
-		// One compaction of the older part of the transcript, with the current
-		// turn and this pending batch outside the summary input.
-		_, _ = a.compact(ctx)
-		if reason = a.imageBudget(out.Images); reason != "" {
+	if reason := a.imageBudget(out.Images, pruning{}); reason != "" {
+		// Dropping the images of results the model already answered is free;
+		// otherwise one compaction of the older part of the transcript, with the
+		// current turn and this pending batch outside the summary input.
+		if p := a.planPrune(); p.images > 0 && a.imageBudget(out.Images, p) == "" {
+			a.prune(p)
+		} else {
+			_, _ = a.compact(ctx)
+		}
+		if reason = a.imageBudget(out.Images, pruning{}); reason != "" {
 			out.Images = nil
 
 			return openai.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
@@ -439,11 +506,12 @@ func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (o
 	return out, false
 }
 
-// imageBudget names the cap an extra set of images would cross, or the empty
-// string when they fit.
-func (a *Agent) imageBudget(extra []openai.ImagePart) string {
+// imageBudget names the cap an extra set of images would cross once freed is
+// pruned, or the empty string when they fit.
+func (a *Agent) imageBudget(extra []openai.ImagePart, freed pruning) string {
 	count, bytes := a.activeImages()
-	count += len(extra)
+	count += len(extra) - freed.images
+	bytes -= freed.imageBytes
 	for _, p := range extra {
 		bytes += len(p.Data)
 	}
@@ -500,6 +568,10 @@ func (a *Agent) execCall(ctx context.Context, call openai.CallPart, meta tool.Me
 	}
 	defer cancel()
 
+	// A call queued behind a full batch may find the run already cancelled.
+	if ctx.Err() != nil {
+		return openai.ToolOutput{Text: "interrupted"}, true
+	}
 	content, err := a.cfg.Tools.Run(callCtx, call.Name, call.Args)
 
 	if ctx.Err() != nil {
