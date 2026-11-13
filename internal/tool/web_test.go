@@ -139,13 +139,13 @@ func TestWebNeedsAPIKey(t *testing.T) {
 func TestDefaultIncludesWebTools(t *testing.T) {
 	names := strings.Join(func() []string {
 		var out []string
-		for _, s := range Default(Config{}).Schemas() {
+		for _, s := range Default(Config{Scratch: t.TempDir()}).Schemas() {
 			out = append(out, s.Name)
 		}
 
 		return out
 	}(), ",")
-	if want := "read,write,edit,bash," + searchTools(",") + "search,fetch"; names != want {
+	if want := "read,write,bash," + searchTools(",") + "search,fetch"; names != want {
 		t.Fatalf("tools = %s, want %s", names, want)
 	}
 }

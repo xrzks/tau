@@ -1,4 +1,0 @@
-[tool] read file.go
-[tool] read -> 1 line
-[tool] error: boom
-[tool] error

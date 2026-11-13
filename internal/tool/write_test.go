@@ -16,7 +16,7 @@ func TestWriteKeepsCRLF(t *testing.T) {
 	}
 
 	args := fmt.Sprintf(`{"path":%q,"content":"x\ny\n"}`, path)
-	if _, err := (Write{}).Run(context.Background(), []byte(args)); err != nil {
+	if _, err := (Write{scratch: filepath.Dir(path)}).Run(context.Background(), []byte(args)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -33,7 +33,7 @@ func TestWriteNewFileIsLF(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new.txt")
 
 	args := fmt.Sprintf(`{"path":%q,"content":"x\ny\n"}`, path)
-	if _, err := (Write{}).Run(context.Background(), []byte(args)); err != nil {
+	if _, err := (Write{scratch: filepath.Dir(path)}).Run(context.Background(), []byte(args)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

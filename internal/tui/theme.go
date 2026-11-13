@@ -11,13 +11,11 @@ import (
 // Rose Pine Moon.
 const (
 	hexBase          = "#232136"
-	hexSurface       = "#2a273f"
 	hexOverlay       = "#393552"
 	hexMuted         = "#6e6a86"
 	hexSubtle        = "#908caa"
 	hexText          = "#e0def4"
 	hexLove          = "#eb6f92"
-	hexGold          = "#f6c177"
 	hexRose          = "#ea9a97"
 	hexPine          = "#3e8fb0"
 	hexFoam          = "#9ccfd8"
@@ -27,36 +25,24 @@ const (
 
 var (
 	colBase          = lipgloss.Color(hexBase)
-	colSurface       = lipgloss.Color(hexSurface)
 	colOverlay       = lipgloss.Color(hexOverlay)
 	colMuted         = lipgloss.Color(hexMuted)
 	colSubtle        = lipgloss.Color(hexSubtle)
 	colText          = lipgloss.Color(hexText)
 	colLove          = lipgloss.Color(hexLove)
-	colGold          = lipgloss.Color(hexGold)
 	colRose          = lipgloss.Color(hexRose)
-	colPine          = lipgloss.Color(hexPine)
 	colFoam          = lipgloss.Color(hexFoam)
 	colIris          = lipgloss.Color(hexIris)
 	colHighlightHigh = lipgloss.Color(hexHighlightHigh)
 )
 
 // Styles set a foreground but no background, so the terminal's own background
-// shows through instead of the theme's base. The user band, buttons, cursor and
-// selection keep a tint: they mark a region, not the screen.
+// shows through instead of the theme's base.
 var (
-	styleBody = lipgloss.NewStyle().Foreground(colText)
-
-	styleUserText = lipgloss.NewStyle().Foreground(colText).Background(colSurface)
-
-	styleCallMark     = lipgloss.NewStyle().Foreground(colMuted)
-	styleCallFailMark = lipgloss.NewStyle().Foreground(colRose)
-	styleCallName     = lipgloss.NewStyle().Foreground(colPine)
-	styleCallArgs     = lipgloss.NewStyle().Foreground(colSubtle)
-
-	// The hint under a failed call is muted: it points at the result rather than
-	// restating it.
-	styleCallHint = lipgloss.NewStyle().Foreground(colMuted)
+	// A question is echoed into the scrollback brighter than the answer's
+	// chrome, so the eye finds where each exchange starts.
+	styleQuestionMark = lipgloss.NewStyle().Foreground(colIris).Bold(true)
+	styleQuestion     = lipgloss.NewStyle().Foreground(colText).Bold(true)
 
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove)
 	styleNoticeText = lipgloss.NewStyle().Foreground(colRose)
@@ -67,29 +53,15 @@ var (
 	styleNoteText = lipgloss.NewStyle().Foreground(colSubtle)
 
 	// The Markdown rule is the one piece glamour cannot draw to the full
-	// transcript width, so renderMarkdown fills it in.
+	// width, so renderMarkdown fills it in.
 	styleMdRule = lipgloss.NewStyle().Foreground(colOverlay)
-
-	styleCompletionMark = lipgloss.NewStyle().Foreground(colIris)
-	styleCompletionName = lipgloss.NewStyle().Foreground(colPine)
-	styleCompletionDesc = lipgloss.NewStyle().Foreground(colMuted)
 )
 
-// Chrome styles: rules, status line and the busy indicator.
+// Chrome styles: the status line and the form.
 var (
-	styleRule           = lipgloss.NewStyle().Foreground(colIris)
-	styleStatusName     = lipgloss.NewStyle().Foreground(colIris)
-	styleStatusModel    = lipgloss.NewStyle().Foreground(colFoam)
-	styleStatusThinking = lipgloss.NewStyle().Foreground(colRose)
-	styleStatusStat     = lipgloss.NewStyle().Foreground(colGold)
-	styleStatusPeak     = lipgloss.NewStyle().Foreground(colLove)
-	styleSpinner        = lipgloss.NewStyle().Foreground(colIris)
-	styleIndicator      = lipgloss.NewStyle().Foreground(colSubtle)
-	styleIndicatorTool  = lipgloss.NewStyle().Foreground(colPine)
-
-	// The question form takes over the prompt's rows and sits on the same
-	// background as everything else.
-	styleAskLabel = lipgloss.NewStyle().Foreground(colIris).Bold(true)
+	styleSpinner   = lipgloss.NewStyle().Foreground(colIris)
+	styleIndicator = lipgloss.NewStyle().Foreground(colSubtle)
+	styleAskLabel  = lipgloss.NewStyle().Foreground(colIris).Bold(true)
 )
 
 // askTheme paints a huh form in tau's colours.

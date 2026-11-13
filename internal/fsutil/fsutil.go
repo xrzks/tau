@@ -46,3 +46,14 @@ func StateDir() string {
 func SessionDir() string {
 	return filepath.Join(StateDir(), "sessions")
 }
+
+// ScratchRoot holds the per-session scratch directories.
+func ScratchRoot() string {
+	return filepath.Join(StateDir(), "scratch")
+}
+
+// ScratchDir is the one directory a session's tools write to, named after its
+// transcript.
+func ScratchDir(session string) string {
+	return filepath.Join(ScratchRoot(), session)
+}

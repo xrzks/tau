@@ -1,136 +1,95 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/openai"
 )
 
-func TestHeadlessSinkToolOutput(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, finish := headlessSink(&stdout, &stderr)
-	call := openai.CallPart{Name: "read", Args: []byte(`{"path":"file.go"}`)}
-
-	sink(agent.Event{Kind: agent.EventText, Text: "answer"})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "file.go", Started: true}})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: "é"}})
-	sink(agent.Event{Kind: agent.EventCall})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Text: "boom", IsError: true}})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{IsError: true}})
-	if err := finish(); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := stdout.String(); got != "answer\n" {
-		t.Fatalf("stdout = %q, want only the answer", got)
-	}
-	golden(t, "sink-tool-output", stderr.String())
-}
-
-// Each result goes to stderr with the tail of a failure: a pipeline cannot
-// open the rest afterwards, so the tail is the only copy there is.
-func TestHeadlessSinkResults(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr)
-
-	bash := openai.CallPart{Name: "bash"}
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "ok\n"}})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: bash, Text: "boom\nexit code 1\n", IsError: true}})
-
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want the answer stream only", stdout.String())
-	}
-	// The exit note is lifted into the status line, so it is not repeated
-	// below it.
-	golden(t, "sink-results", stderr.String())
-}
-
-// The failure tail is bounded, so a runaway command cannot bury the answer it
-// belongs to.
-func TestHeadlessFailureTailIsBounded(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	sink, _ := headlessSink(&stdout, &stderr)
-
-	text := strings.Repeat("line\n", failureTail+5)
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Text: text, IsError: true}})
-
-	got := strings.Count(stderr.String(), "  line\n")
-	if got != failureTail {
-		t.Fatalf("tail rows = %d, want %d", got, failureTail)
-	}
-	if !strings.Contains(stderr.String(), "exit code") && !strings.Contains(stderr.String(), "  line") {
-		t.Fatalf("stderr = %q, want the output's tail", stderr.String())
-	}
-}
-
-// A compaction, a retry, a notice and the terminal error are all harness
-// remarks: headless reports them on stderr and leaves stdout to the answer. An
-// interrupt is the user's own doing and stays silent.
-func TestHeadlessSinkRemarks(t *testing.T) {
+// Without a terminal on stderr a one-shot answer is quiet: the answer goes to
+// stdout and only what the user has to know reaches stderr. An interrupt is the
+// user's own doing and stays silent.
+func TestOnceSinkIsQuietOffATerminal(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		event agent.Event
+		name   string
+		events []agent.Event
+		stdout string
+		stderr string
 	}{
 		{
-			name:  "compaction",
-			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeCompacted, Compaction: agent.Compaction{Removed: 41, Kept: 8}}},
+			name: "answer and calls",
+			events: []agent.Event{
+				{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "uname", Started: true}},
+				{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Text: "boom", IsError: true}},
+				{Kind: agent.EventText, Text: "answer"},
+			},
+			stdout: "answer\n",
 		},
 		{
-			name:  "retry",
-			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeRetry, Text: "provider: 429: slow down: retrying in 2s (attempt 1 of 3)"}},
+			name:   "retry",
+			events: []agent.Event{{Kind: agent.EventNotice, Notice: agent.Notice{Kind: agent.NoticeRetry, Text: "429: retrying in 2s"}}},
 		},
 		{
-			name:  "notice",
-			event: agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: "provider: response truncated (finish_reason: length)"}},
+			name:   "notice",
+			events: []agent.Event{{Kind: agent.EventNotice, Notice: agent.Notice{Text: "response truncated"}}},
+			stderr: "tau: response truncated\n",
 		},
 		{
-			name:  "done",
-			event: agent.Event{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")},
+			name:   "error",
+			events: []agent.Event{{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")}},
+			stderr: "tau: provider: 401: bad key\n",
 		},
 		{
-			name:  "interrupt is silent",
-			event: agent.Event{Kind: agent.EventDone, Err: context.Canceled},
+			name:   "interrupt",
+			events: []agent.Event{{Kind: agent.EventDone, Err: context.Canceled}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			sink, finish := headlessSink(&stdout, &stderr)
-
-			sink(tc.event)
+			sink, finish := onceSink(&stdout, &stderr)
+			for _, e := range tc.events {
+				sink(e)
+			}
 			if err := finish(); err != nil {
 				t.Fatal(err)
 			}
-
-			golden(t, "remarks-"+strings.ReplaceAll(tc.name, " ", "-"), stderr.String())
-			if stdout.Len() != 0 {
-				t.Fatalf("stdout = %q, want only the answer", stdout.String())
+			if stdout.String() != tc.stdout || stderr.String() != tc.stderr {
+				t.Fatalf("stdout = %q, stderr = %q; want %q and %q", stdout.String(), stderr.String(), tc.stdout, tc.stderr)
 			}
 		})
 	}
 }
 
-// An image read shows nothing on stdout, but its notice reaches stderr: the
-// successful read preview is intentionally hidden.
-func TestHeadlessImageNotice(t *testing.T) {
+// On a terminal, stderr carries one status line that names the step and is
+// erased before the answer is written.
+func TestOnceSinkStatusLineGivesWayToTheAnswer(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, finish := headlessSink(&stdout, &stderr)
-	call := openai.CallPart{Name: "read", Args: []byte(`{"path":"/tmp/shot.png"}`)}
-	text := "PNG image: 4x3 -> 2x1; source: /tmp/shot.png"
+	w := &onceWriter{out: bufio.NewWriter(&stdout), stderr: &stderr, newline: true, width: 40}
 
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Summary: "/tmp/shot.png", Started: true}})
-	sink(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: text}})
-	sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call, Text: text}})
-	if err := finish(); err != nil {
-		t.Fatal(err)
-	}
+	w.status("thinking")
+	w.Call(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "go version", Started: true})
+	w.Text("go1.27")
+	w.Call(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "later", Started: true})
 
-	if got := stdout.String(); got != "" {
-		t.Fatalf("stdout = %q, want nothing", got)
+	got := stderr.String()
+	want := "\r" + ansi.EraseEntireLine + "· thinking" +
+		"\r" + ansi.EraseEntireLine + "· bash: go version" +
+		"\r" + ansi.EraseEntireLine
+	if got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
-	golden(t, "image-notice", stderr.String())
+	if strings.Contains(got, "later") {
+		t.Fatal("a status line came back after the answer started")
+	}
+	if stdout.String() != "go1.27" {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
 }

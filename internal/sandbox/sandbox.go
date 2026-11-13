@@ -1,25 +1,29 @@
 // Package sandbox launches tau under a macOS Seatbelt profile. The process
 // stays resident and runs a second copy of itself, confined by sandbox-exec, as
-// its child. Both TUI and headless mode use the executable that was started;
-// startup never compiles code, builds an image or looks for a companion binary.
+// its child. The prompt and a one-shot answer both use the executable that was
+// started; startup never compiles code, builds an image or looks for a
+// companion binary.
 package sandbox
 
 import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // Launcher flags. They are read before the profile is applied, so they are
 // stripped here and never reach tau inside it.
 const (
-	FlagTmp       = "tmp"
+	FlagNoCwd     = "no-cwd"
 	FlagNoSandbox = "no-sandbox"
 	FlagDryRun    = "dry-run"
 )
+
+// NoCwdEnv tells the tau inside the profile that the launch directory, which
+// it names, is hidden from it: tau starts elsewhere, so it needs the name to
+// find the sessions recorded there, and must neither offer nor mention it.
+const NoCwdEnv = "TAU_NO_CWD"
 
 // NoSandboxEnv marks the session of a tau that was started outside tau's own
 // boundary, so it can record and announce that. Its value names the reason,
@@ -60,7 +64,8 @@ const SandboxedEnv = "TAU_SANDBOXED"
 
 // Options is one launch request.
 type Options struct {
-	Scratch string // non-empty: run here instead of the launch directory
+	// NoCwd hides the launch directory's contents from tau.
+	NoCwd   bool
 	Disable bool
 	DryRun  bool
 	Args    []string // arguments for tau
@@ -101,7 +106,7 @@ func (h host) inside() bool {
 // describesLaunch reports whether these flags ask for something that only
 // happens while entering the sandbox.
 func (o Options) describesLaunch() bool {
-	return o.Scratch != "" || o.DryRun
+	return o.NoCwd || o.DryRun
 }
 
 // Main runs tau, or launches it inside the sandbox. run executes tau in this
@@ -128,9 +133,9 @@ func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int
 	// Nothing is launched from inside a boundary, and --no-sandbox asks for no
 	// launch at all, so a flag that describes one has nowhere to apply. Dropping
 	// it silently would make a --dry-run print nothing, which looks like a dry
-	// run that allowed everything.
+	// run that allowed everything, and a --no-cwd hide nothing.
 	if (inside || opts.Disable) && opts.describesLaunch() {
-		_, _ = fmt.Fprintln(stderr, "tau: --tmp and --dry-run need a launch, and this invocation launches nothing")
+		_, _ = fmt.Fprintln(stderr, "tau: --no-cwd and --dry-run need tau's own sandbox, and this invocation launches none")
 
 		return 2
 	}
@@ -191,25 +196,13 @@ func parse(args []string) (Options, error) {
 	opts := Options{host: thisHost()}
 	for len(args) > 0 {
 		arg := args[0]
-		switch {
-		case arg == "--"+FlagNoSandbox:
+		switch arg {
+		case "--" + FlagNoSandbox:
 			opts.Disable = true
-		case arg == "--"+FlagDryRun:
+		case "--" + FlagDryRun:
 			opts.DryRun = true
-		case arg == "--"+FlagTmp || strings.HasPrefix(arg, "--"+FlagTmp+"="):
-			// A bare --tmp takes the default; a following word is the directory.
-			opts.Scratch = filepath.Join(os.TempDir(), "tau-scratch")
-			if value, ok := strings.CutPrefix(arg, "--"+FlagTmp+"="); ok {
-				opts.Scratch = value
-			} else if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
-				opts.Scratch = args[1]
-				args = args[1:]
-			}
-			// An empty directory would fall back to the launch directory, which
-			// --tmp exists to keep out of the sandbox.
-			if opts.Scratch == "" {
-				return opts, fmt.Errorf("--%s: empty directory", FlagTmp)
-			}
+		case "--" + FlagNoCwd:
+			opts.NoCwd = true
 		default:
 			opts.Args = args
 

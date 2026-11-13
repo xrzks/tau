@@ -1,5 +1,5 @@
 {
-  "linked nested": {
+  "default": {
     "argv": [
       "/usr/bin/sandbox-exec",
       "-p",
@@ -10,16 +10,16 @@
       "(version 1)",
       "(allow default)",
       "(deny file-write*)",
-      "(allow file-write* (subpath \"$BASE/project with spaces/nested directory\") (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
-      "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))",
-      "(deny file-write* (subpath \"$BASE/project with spaces/.git\") (subpath \"$BASE/main checkout/.git\") (subpath \"$BASE/project with spaces/nested directory/.env\") (subpath \"$BASE/project with spaces/nested directory/.env.local\"))"
+      "(allow file-write* (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
+      "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))"
     ],
     "env": [
       "GIT_OPTIONAL_LOCKS=0",
       "TAU_SANDBOXED=1"
-    ]
+    ],
+    "dir": "$BASE/project with spaces"
   },
-  "linked root": {
+  "no cwd": {
     "argv": [
       "/usr/bin/sandbox-exec",
       "-p",
@@ -30,73 +30,15 @@
       "(version 1)",
       "(allow default)",
       "(deny file-write*)",
-      "(allow file-write* (subpath \"$BASE/project with spaces\") (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
+      "(allow file-write* (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
       "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))",
-      "(deny file-write* (subpath \"$BASE/project with spaces/.git\") (subpath \"$BASE/main checkout/.git\") (subpath \"$BASE/project with spaces/.env\") (subpath \"$BASE/project with spaces/.env.local\"))"
+      "(deny file-read-data (subpath \"$BASE/project with spaces\"))"
     ],
     "env": [
       "GIT_OPTIONAL_LOCKS=0",
-      "TAU_SANDBOXED=1"
-    ]
-  },
-  "non git": {
-    "argv": [
-      "/usr/bin/sandbox-exec",
-      "-p",
-      "$BASE/bin/tau",
-      "argument with spaces"
+      "TAU_SANDBOXED=1",
+      "TAU_NO_CWD=$BASE/project with spaces"
     ],
-    "profile": [
-      "(version 1)",
-      "(allow default)",
-      "(deny file-write*)",
-      "(allow file-write* (subpath \"$BASE/project with spaces\") (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
-      "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))",
-      "(deny file-write* (subpath \"$BASE/project with spaces/.env\") (subpath \"$BASE/project with spaces/.env.local\"))"
-    ],
-    "env": [
-      "GIT_OPTIONAL_LOCKS=0",
-      "TAU_SANDBOXED=1"
-    ]
-  },
-  "ordinary nested": {
-    "argv": [
-      "/usr/bin/sandbox-exec",
-      "-p",
-      "$BASE/bin/tau",
-      "argument with spaces"
-    ],
-    "profile": [
-      "(version 1)",
-      "(allow default)",
-      "(deny file-write*)",
-      "(allow file-write* (subpath \"$BASE/project with spaces/nested directory\") (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
-      "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))",
-      "(deny file-write* (subpath \"$BASE/project with spaces/.git\") (subpath \"$BASE/project with spaces/nested directory/.env\") (subpath \"$BASE/project with spaces/nested directory/.env.local\"))"
-    ],
-    "env": [
-      "GIT_OPTIONAL_LOCKS=0",
-      "TAU_SANDBOXED=1"
-    ]
-  },
-  "ordinary root": {
-    "argv": [
-      "/usr/bin/sandbox-exec",
-      "-p",
-      "$BASE/bin/tau",
-      "argument with spaces"
-    ],
-    "profile": [
-      "(version 1)",
-      "(allow default)",
-      "(deny file-write*)",
-      "(allow file-write* (subpath \"$BASE/project with spaces\") (subpath \"$BASE/isolated state/tau\") (subpath \"/private/tmp\") (subpath \"/private/var/tmp\") (subpath \"/private/var/folders\") (subpath \"$BASE/isolated home/Library/Caches\") (subpath \"$BASE/isolated home/.cache\") (subpath \"$BASE/isolated home/.npm\") (subpath \"$BASE/isolated home/.cargo/registry\") (subpath \"$BASE/isolated home/.cargo/git\") (subpath \"$BASE/isolated home/Library/pnpm\") (subpath \"$BASE/isolated home/.local/share/pnpm\") (subpath \"$BASE/isolated home/.local/share/vite-plus\") (subpath \"$BASE/isolated home/.local/state/vite-plus\") (subpath \"$BASE/isolated home/go/pkg/mod\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/ttys[0-9]+$\"))",
-      "(allow file-write-create (literal \"$BASE/isolated home/Library\") (literal \"$BASE/isolated home/.cargo\") (literal \"$BASE/isolated home/.local/share\") (literal \"$BASE/isolated home/.local\") (literal \"$BASE/isolated home/.local/state\") (literal \"$BASE/isolated home/go/pkg\") (literal \"$BASE/isolated home/go\"))",
-      "(deny file-write* (subpath \"$BASE/project with spaces/.git\") (subpath \"$BASE/project with spaces/.env\") (subpath \"$BASE/project with spaces/.env.local\"))"
-    ],
-    "env": [
-      "GIT_OPTIONAL_LOCKS=0",
-      "TAU_SANDBOXED=1"
-    ]
+    "dir": "$BASE/isolated state/tau"
   }
 }

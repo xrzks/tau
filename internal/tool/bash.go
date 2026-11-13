@@ -32,19 +32,9 @@ const backgroundGrace = time.Second
 
 // Bash runs one non-interactive shell command.
 type Bash struct {
-	// mode, when it reports read-only, spawns each command inside a sandbox.
-	mode *Mode
-}
-
-// argv is how the shell is spawned: bare when the session is writable, and
-// behind the sandbox when it is not.
-func (b Bash) argv(command string) []string {
-	argv := make([]string, 0, len(sandboxArgv)+3)
-	if b.mode.ReadOnly() {
-		argv = append(argv, sandboxArgv...)
-	}
-
-	return append(argv, Shell(), "-c", command)
+	// dir is the working directory every command starts in, created on first
+	// use; empty means the process's own.
+	dir string
 }
 
 // outputText joins the buffered ends, noting the bytes the cap left out.
@@ -68,7 +58,7 @@ func (Bash) Name() string { return "bash" }
 func (r Bash) Schema() openai.Schema {
 	return openai.Schema{
 		Name:        r.Name(),
-		Description: "Run one shell command. Non-interactive, no rc files, stdin is /dev/null. Returns stdout and stderr.",
+		Description: "Run one shell command in the scratch directory. Non-interactive, no rc files, stdin is /dev/null. Returns stdout and stderr.",
 		Params: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -123,8 +113,13 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, required("bash", "command")
 	}
 
-	argv := b.argv(a.Command)
-	cmd := exec.Command(argv[0], argv[1:]...)
+	if b.dir != "" {
+		if err := os.MkdirAll(b.dir, 0o700); err != nil {
+			return openai.ToolOutput{}, fmt.Errorf("bash: scratch directory: %w", err)
+		}
+	}
+	cmd := exec.Command(Shell(), "-c", a.Command)
+	cmd.Dir = b.dir
 	cmd.Env = childEnv(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// A background child that inherits stdout must not delay the call.

@@ -42,20 +42,18 @@ type Tools []Tool
 
 // Default returns the built-in tools.
 func Default(cfg Config) Tools {
-	// One record shared by the file tools, so write and edit know what read
-	// showed the model.
+	// One record shared by the file tools, so write knows what read showed the
+	// model.
 	reads := NewReads()
 
 	return Tools{
 		Read{reads: reads},
-		Write{mode: cfg.Mode, reads: reads},
-		Edit{mode: cfg.Mode, reads: reads},
-		Bash{mode: cfg.Mode},
+		Write{scratch: cfg.Scratch, reads: reads},
+		Bash{dir: cfg.Scratch},
 		Grep{},
 		Glob{},
 		Search{cfg},
 		Fetch{cfg},
-		Task{run: cfg.Delegate},
 		Ask{ask: cfg.Ask},
 	}
 }

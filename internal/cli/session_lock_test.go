@@ -15,7 +15,6 @@ import (
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/openai"
-	"github.com/xrzks/tau/internal/tool"
 )
 
 func TestResumedSessionHasExclusiveOwnership(t *testing.T) {
@@ -28,8 +27,7 @@ func TestResumedSessionHasExclusiveOwnership(t *testing.T) {
 	}
 	path := writeSession(t, "20261102T120000.000-1", t.TempDir(), "high", false, messages)
 	cfg := config{effort: "high"}
-	mode := tool.NewMode(true)
-	s, _, closeSession, err := openResumedSession(path, agent.Info{}, &cfg, mode)
+	s, _, closeSession, err := openResumedSession(path, agent.Info{}, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,42 +36,38 @@ func TestResumedSessionHasExclusiveOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failed switch must not adopt the target's writable/high settings.
+	// A failed resume must not adopt the target's settings.
 	cfg.effort = "max"
-	mode.SetReadOnly(true)
-	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg, mode); !errors.Is(err, errSessionInUse) {
+	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg); !errors.Is(err, errSessionInUse) {
 		if closeOther != nil {
 			closeOther()
 		}
 		t.Fatalf("second resume = %v, want session in use", err)
 	}
-	if cfg.effort != "max" || !mode.ReadOnly() {
-		t.Fatalf("failed switch changed runtime state: effort=%s, readOnly=%v", cfg.effort, mode.ReadOnly())
+	if cfg.effort != "max" {
+		t.Fatalf("failed resume changed runtime state: effort=%s", cfg.effort)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("failed resume changed the transcript: %v", err)
 	}
 
-	// The owner can continue and compact without another writer invalidating
-	// its message counts or sequence numbers.
+	// The owner can continue without another writer invalidating its sequence
+	// numbers.
 	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "next"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Record(openai.Message{Role: openai.RoleAssistant, Text: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordCompaction(agent.SessionCompaction{Removed: 4, Kept: 8, Summary: "first two turns"}); err != nil {
-		t.Fatal(err)
-	}
 	closeSession()
-	_, replay, closeNext, err := openResumedSession(path, agent.Info{}, &cfg, mode)
+	_, replay, closeNext, err := openResumedSession(path, agent.Info{}, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeNext()
-	if len(replay.Messages) != 9 || replay.Compactions != 1 {
-		t.Fatalf("replay = %+v, want summary and eight kept messages", replay)
+	if len(replay.Messages) != 12 {
+		t.Fatalf("replay = %d messages, want all twelve", len(replay.Messages))
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -112,15 +106,14 @@ func TestFreshSessionIsLockedUntilClosed(t *testing.T) {
 		t.Fatal("failed fresh writer leaked its descriptor")
 	}
 	cfg := config{effort: "high"}
-	mode := tool.NewMode(true)
-	if _, _, closeOther, err := openResumedSession(paths[0], agent.Info{}, &cfg, mode); !errors.Is(err, errSessionInUse) {
+	if _, _, closeOther, err := openResumedSession(paths[0], agent.Info{}, &cfg); !errors.Is(err, errSessionInUse) {
 		if closeOther != nil {
 			closeOther()
 		}
 		t.Fatalf("resume fresh session = %v, want session in use", err)
 	}
 	closeSession()
-	_, _, closeNext, err := openResumedSession(paths[0], agent.Info{}, &cfg, mode)
+	_, _, closeNext, err := openResumedSession(paths[0], agent.Info{}, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,9 +143,7 @@ func TestResumeLocksBeforeReadingOrRepairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config{effort: "max"}
-	mode := tool.NewMode(true)
-	mode.SetReadOnly(true)
-	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg, mode); !errors.Is(err, errSessionInUse) {
+	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg); !errors.Is(err, errSessionInUse) {
 		if closeOther != nil {
 			closeOther()
 		}
@@ -162,8 +153,8 @@ func TestResumeLocksBeforeReadingOrRepairing(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("locked transcript changed: %v", err)
 	}
-	if cfg.effort != "max" || !mode.ReadOnly() {
-		t.Fatalf("failed resume changed runtime state: effort=%s, readOnly=%v", cfg.effort, mode.ReadOnly())
+	if cfg.effort != "max" {
+		t.Fatalf("failed resume changed runtime state: effort=%s", cfg.effort)
 	}
 }
 
@@ -218,8 +209,7 @@ func TestSessionLockReleasedOnProcessExit(t *testing.T) {
 		t.Fatalf("child readiness = %q, %v", line, err)
 	}
 	cfg := config{effort: "high"}
-	mode := tool.NewMode(true)
-	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg, mode); !errors.Is(err, errSessionInUse) {
+	if _, _, closeOther, err := openResumedSession(path, agent.Info{}, &cfg); !errors.Is(err, errSessionInUse) {
 		if closeOther != nil {
 			closeOther()
 		}
@@ -229,7 +219,7 @@ func TestSessionLockReleasedOnProcessExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = child.Wait()
-	_, _, closeNext, err := openResumedSession(path, agent.Info{}, &cfg, mode)
+	_, _, closeNext, err := openResumedSession(path, agent.Info{}, &cfg)
 	if err != nil {
 		t.Fatalf("resume after child exit: %v", err)
 	}

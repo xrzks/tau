@@ -10,40 +10,16 @@ import (
 //go:embed system.md
 var systemMD string // the embedded system prompt
 
-// buildSystem prepends the run preamble to base and appends the session's posture,
-// the project guidance and the available skills.
-func buildSystem(base, cwd, shell string, now time.Time, skills []Skill, readOnly bool, instructions *Instructions) string {
+// buildSystem prepends the run preamble to base: where the model may read and
+// write, and what it runs on.
+func buildSystem(base, cwd, scratch, shell string, now time.Time) string {
+	where := "cwd: (hidden; the user started tau with --no-cwd, so do not look for project files)\n"
+	if cwd != "" {
+		where = fmt.Sprintf("cwd: %s (read-only)\n", cwd)
+	}
+
 	return fmt.Sprintf(
-		"cwd: %s\nos/arch: %s/%s\ndate: %s\nshell: %s\n\n%s%s%s%s",
-		cwd, runtime.GOOS, runtime.GOARCH, now.Format("2006-01-02"), shell, base, readOnlySection(readOnly), instructions.section(), skillSection(skills),
+		"%sscratch: %s (writable; bash runs here)\nos/arch: %s/%s\ndate: %s\nshell: %s\n\n%s",
+		where, scratch, runtime.GOOS, runtime.GOARCH, now.Format("2006-01-02"), shell, base,
 	)
-}
-
-// readOnlyBody is what the model is told whenever the session is read-only,
-// whether it learns it from the system prompt or from a /ro flip.
-const readOnlyBody = "This session is read-only. `write` and `edit` are not available, and every\n" +
-	"`bash` command runs in a sandbox whose filesystem is read-only, so commands\n" +
-	"that write fail. Do not try to change files: inspect and plan instead, and\n" +
-	"tell the user the mode is on when a task needs changes. If the user asks you\n" +
-	"to implement, fix or otherwise change something, refuse and say the session\n" +
-	"is read-only; you may still explain what you would change. If you decide you\n" +
-	"cannot achieve the task at all in this mode, stop and report why instead of\n" +
-	"continuing to try.\n"
-
-// readOnlySection tells the model the session is read-only.
-func readOnlySection(readOnly bool) string {
-	if !readOnly {
-		return ""
-	}
-
-	return "\n\n# Read-only mode\n\n" + readOnlyBody
-}
-
-// modeNote is the system message a /ro flip appends to the transcript.
-func modeNote(readOnly bool) string {
-	if readOnly {
-		return "Read-only mode is now on.\n\n" + readOnlyBody
-	}
-
-	return "Read-only mode is now off. `write`, `edit` and unsandboxed `bash` are\navailable again.\n"
 }

@@ -6,36 +6,45 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/openai"
 )
 
-// failureTail is how much of a failed call's output headless prints.
-const failureTail = 20
-
-// headlessWriter is the sink for headless runs: the answer on stdout and the
-// harness's remarks on stderr.
-type headlessWriter struct {
+// onceWriter is the sink for a one-shot answer: the answer on stdout, and on
+// stderr the harness's remarks plus, when stderr is a terminal, one status line
+// that is erased once the answer starts.
+type onceWriter struct {
 	out    *bufio.Writer
 	stderr io.Writer
+	// width is the terminal stderr draws on, or zero when stderr is not one and
+	// gets no status line.
+	width int
+	// shown reports a status line on screen.
+	shown bool
 	// wrote and newline track the answer, so finish can terminate a line that
 	// did not end in one.
 	wrote, newline bool
 	outputErr      error
 }
 
-var _ agent.Sink = (*headlessWriter)(nil)
+var _ agent.Sink = (*onceWriter)(nil)
 
-// headlessSink returns the event sink for headless runs plus a finish function
+// onceSink returns the event sink for a one-shot answer plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
 // prompt.
-func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
-	w := &headlessWriter{out: bufio.NewWriter(stdout), stderr: stderr, newline: true}
+func onceSink(stdout, stderr io.Writer) (agent.Events, func() error) {
+	w := &onceWriter{out: bufio.NewWriter(stdout), stderr: stderr, newline: true, width: terminalWidth(stderr)}
+	w.status("thinking")
 	sink := func(e agent.Event) { e.Present(w) }
 
 	finish := func() error {
+		w.clearStatus()
 		if w.wrote && !w.newline {
 			w.write("\n")
 		}
@@ -46,9 +55,42 @@ func headlessSink(stdout, stderr io.Writer) (agent.Events, func() error) {
 	return sink, finish
 }
 
+// terminalWidth is the width of the terminal a stream draws on, or zero when it
+// is not a terminal.
+func terminalWidth(stream io.Writer) int {
+	f, ok := stream.(*os.File)
+	if !ok || !term.IsTerminal(f.Fd()) {
+		return 0
+	}
+	width, _, err := term.GetSize(f.Fd())
+	if err != nil || width <= 0 {
+		return 80
+	}
+
+	return width
+}
+
+// status replaces the status line. Once the answer has started, the answer is
+// what the user watches, so the status line stays away.
+func (w *onceWriter) status(text string) {
+	if w.width == 0 || w.wrote {
+		return
+	}
+	_, _ = fmt.Fprint(w.stderr, "\r"+ansi.EraseEntireLine+ansi.Truncate("· "+text, w.width-1, "…"))
+	w.shown = true
+}
+
+func (w *onceWriter) clearStatus() {
+	if !w.shown {
+		return
+	}
+	_, _ = fmt.Fprint(w.stderr, "\r"+ansi.EraseEntireLine)
+	w.shown = false
+}
+
 // write sends answer text to the buffered stdout, keeping the first write error
 // for finish to report.
-func (w *headlessWriter) write(text string) {
+func (w *onceWriter) write(text string) {
 	if w.outputErr != nil {
 		return
 	}
@@ -58,64 +100,42 @@ func (w *headlessWriter) write(text string) {
 	}
 }
 
-func (w *headlessWriter) Text(text string) {
+func (w *onceWriter) Text(text string) {
+	if text == "" {
+		return
+	}
+	w.clearStatus()
 	w.write(text)
-	if text != "" {
-		w.wrote, w.newline = true, strings.HasSuffix(text, "\n")
-	}
+	w.wrote, w.newline = true, strings.HasSuffix(text, "\n")
 }
 
-func (w *headlessWriter) Call(c agent.Call) {
-	if c.Started {
-		_, _ = fmt.Fprintf(w.stderr, "[tool] %s %s\n", c.Part.Name, c.Summary)
+func (w *onceWriter) Call(c agent.Call) {
+	if !c.Started {
+		w.status("thinking")
 
 		return
 	}
-	// A result with no call carries only the reason the call never started.
-	if c.Part.Name == "" {
-		if c.IsError {
-			msg := strings.TrimSpace(strings.Join(c.Result.Lines, "\n"))
-			if msg == "" {
-				_, _ = fmt.Fprintln(w.stderr, "[tool] error")
-			} else {
-				_, _ = fmt.Fprintf(w.stderr, "[tool] error: %s\n", msg)
-			}
-		}
+	text := c.Part.Name
+	if c.Summary != "" {
+		text += ": " + c.Summary
+	}
+	w.status(text)
+}
+
+func (w *onceWriter) Notice(n agent.Notice) {
+	if n.Kind == agent.NoticeRetry {
+		w.status("retrying: " + n.Text)
 
 		return
 	}
-
-	_, _ = fmt.Fprintf(w.stderr, "[tool] %s -> %s\n", c.Part.Name, c.Result.Meta)
-	rows := c.Result.Preview
-	if c.IsError {
-		rows = c.Result.Tail(failureTail)
-	}
-	for _, line := range rows {
-		_, _ = fmt.Fprintf(w.stderr, "  %s\n", line)
-	}
+	w.clearStatus()
+	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", n.Text)
 }
 
-func (w *headlessWriter) Notice(n agent.Notice) {
-	switch n.Kind {
-	case agent.NoticeRetry:
-		_, _ = fmt.Fprintf(w.stderr, "[retry] %s\n", n.Text)
-	case agent.NoticeCompacted:
-		if c := n.Compaction; len(c.Stubs) > 0 {
-			_, _ = fmt.Fprintf(w.stderr, "[compact] %d old tool results dropped\n", len(c.Stubs))
-		} else {
-			_, _ = fmt.Fprintf(w.stderr, "[compact] %d messages summarized, %d kept\n", c.Removed, c.Kept)
-		}
-	default:
-		_, _ = fmt.Fprintf(w.stderr, "[notice] %s\n", n.Text)
-	}
-}
+func (w *onceWriter) Usage(*openai.Usage) {}
 
-func (w *headlessWriter) Usage(*openai.Usage) {}
-
-// Steer never fires: a headless run reads its one prompt and nothing after.
-func (w *headlessWriter) Steer(string) {}
-
-func (w *headlessWriter) Done(err error) {
+func (w *onceWriter) Done(err error) {
+	w.clearStatus()
 	// An interrupt is the user's own doing, so it gets no diagnostic.
 	if err != nil && !errors.Is(err, context.Canceled) {
 		_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", agent.ErrorText(err))

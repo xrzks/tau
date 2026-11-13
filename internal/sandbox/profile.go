@@ -11,10 +11,11 @@ var devices = []string{
 	"/dev/null", "/dev/zero", "/dev/tty", "/dev/dtracehelper",
 }
 
-// profile renders the Seatbelt profile. It guards against accidental writes and
-// nothing else: reads, the network, processes and the environment are the
-// host's. Seatbelt lets the last matching rule win, which is how a protected
-// file inside a writable directory stays protected.
+// profile renders the Seatbelt profile. It guards against accidental writes and,
+// under --no-cwd, against reading the launch directory: the rest of the
+// filesystem, the network, processes and the environment are the host's.
+// Seatbelt lets the last matching rule win, which is how a cache inside a hidden
+// directory stays readable.
 func (p *launch) profile() string {
 	var b strings.Builder
 	rule := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
@@ -27,8 +28,11 @@ func (p *launch) profile() string {
 	if len(p.Creatable) > 0 {
 		rule("(allow file-write-create %s)", literals(p.Creatable))
 	}
-	if len(p.ReadOnly) > 0 {
-		rule("(deny file-write* %s)", subpaths(p.ReadOnly))
+	if len(p.Hidden) > 0 {
+		rule("(deny file-read-data %s)", subpaths(p.Hidden))
+	}
+	if len(p.Readable) > 0 {
+		rule("(allow file-read-data %s)", subpaths(p.Readable))
 	}
 	if p.Extra != "" {
 		rule("%s", p.Extra)

@@ -40,7 +40,7 @@ func NewSession(w io.Writer, info Info) *Session {
 	return &Session{w: w, enc: json.NewEncoder(w), info: info, now: time.Now}
 }
 
-// ID is the transcript's file stem, which /resume and --resume name it by.
+// ID is the transcript's file stem, which also names its scratch directory.
 func (s *Session) ID() string { return s.info.Session }
 
 // timestampLayout is RFC 3339 with milliseconds, always UTC, so timestamps sort
@@ -85,12 +85,12 @@ func (s *Session) header() envelope {
 
 // Meta is the first record: the run's inputs that do not repeat per message.
 type Meta struct {
-	Effort        string   `json:"effort,omitempty"`
-	BaseURL       string   `json:"base_url,omitempty"`
-	Argv          []string `json:"argv,omitempty"`
-	ReadOnly      bool     `json:"read_only"`
-	ContextBudget int      `json:"context_budget,omitempty"`
-	// NoSandbox records a run that was started outside the container boundary.
+	Effort  string   `json:"effort,omitempty"`
+	BaseURL string   `json:"base_url,omitempty"`
+	Argv    []string `json:"argv,omitempty"`
+	// NoCwd records a run that could not read its working directory.
+	NoCwd bool `json:"no_cwd,omitempty"`
+	// NoSandbox records a run that was started outside the sandbox.
 	NoSandbox bool `json:"no_sandbox,omitempty"`
 }
 
@@ -110,8 +110,8 @@ func (s *Session) RecordMeta(m Meta) error {
 	return nil
 }
 
-// event opens a record that is not a message: a configuration change, a
-// compaction or a /new boundary. They are rare, so they keep the timestamp.
+// event opens a record that is not a message: a configuration change or a
+// /new boundary. They are rare, so they keep the timestamp.
 type event struct {
 	Seq  int    `json:"seq"`
 	Ts   string `json:"ts"`
@@ -135,8 +135,7 @@ type messageRecord struct {
 	Usage *openai.Usage     `json:"usage,omitempty"`
 	// A tool message carries one result, so it is flattened onto the record and
 	// its call id is written once. A message that carries several keeps the
-	// array: splitting them across lines would change the message count a
-	// compaction counts.
+	// array: splitting them across lines would change the message count.
 	Call        string              `json:"call,omitempty"`
 	Out         string              `json:"out,omitempty"`
 	IsError     bool                `json:"err,omitempty"`
@@ -179,50 +178,11 @@ func clipResult(r openai.ResultPart) openai.ResultPart {
 	return r
 }
 
-// SessionCompaction is the compaction marker's payload. Summary is the actual
-// replacement text, so a resumed session can rebuild the same active context
-// rather than inferring it from the counts.
-type SessionCompaction struct {
-	Removed int    `json:"removed"`
-	Kept    int    `json:"kept"`
-	Summary string `json:"summary,omitempty"`
-	// Task records whether the user message that started the cut's turn was
-	// kept verbatim after the summary.
-	Task bool `json:"task,omitempty"`
-}
-
-// RecordCompaction writes the marker a compaction leaves behind.
-func (s *Session) RecordCompaction(c SessionCompaction) error {
-	if err := s.flushMeta(); err != nil {
-		return err
-	}
-
-	return s.enc.Encode(struct {
-		event
-		SessionCompaction
-	}{event: s.event("compact"), SessionCompaction: c})
-}
-
-// RecordPrune writes the marker a pruning leaves behind: each stubbed result's
-// call id and the note that replaced it, so a resume rebuilds the same context.
-func (s *Session) RecordPrune(stubs []Stub) error {
-	if err := s.flushMeta(); err != nil {
-		return err
-	}
-
-	return s.enc.Encode(struct {
-		event
-		Stubs []Stub `json:"stubs"`
-	}{event: s.event("prune"), Stubs: stubs})
-}
-
 // SessionConfig is a configuration change's payload. Only the fields that
 // changed need to be set; a resume record carries the whole effective config.
 type SessionConfig struct {
-	Effort        string `json:"effort,omitempty"`
-	ReadOnly      *bool  `json:"read_only,omitempty"`
-	BaseURL       string `json:"base_url,omitempty"`
-	ContextBudget int    `json:"context_budget,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	BaseURL string `json:"base_url,omitempty"`
 	// Resumed marks the record a new process writes when it adopts a session.
 	Resumed bool `json:"resumed,omitempty"`
 }
@@ -310,20 +270,6 @@ func (s *sessionSink) Message(m openai.Message) { s.record(s.s.Record(m)) }
 func (s *sessionSink) New() { s.record(s.s.RecordNew()) }
 
 func (s *sessionSink) Config(c SessionConfig) { s.record(s.s.RecordConfig(c)) }
-
-func (s *sessionSink) Compacted(c Compaction) {
-	if len(c.Stubs) > 0 {
-		s.record(s.s.RecordPrune(c.Stubs))
-
-		return
-	}
-	s.record(s.s.RecordCompaction(SessionCompaction{
-		Removed: c.Removed,
-		Kept:    c.Kept,
-		Summary: c.Summary,
-		Task:    c.Task,
-	}))
-}
 
 // record announces a transcript write failure once. The run carries on without
 // a transcript, so this notice is the only sign that nothing from here on is

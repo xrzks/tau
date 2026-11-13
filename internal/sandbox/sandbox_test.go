@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,25 +12,8 @@ import (
 	"github.com/xrzks/tau/internal/testutil"
 )
 
-type bubbleCase struct {
-	name   string
-	linked bool
-	nested bool
-	git    bool
-}
-
-var bubbleCases = []bubbleCase{
-	{name: "ordinary root", git: true},
-	{name: "ordinary nested", nested: true, git: true},
-	{name: "linked root", linked: true, git: true},
-	{name: "linked nested", linked: true, nested: true, git: true},
-	{name: "non git"},
-}
-
 type fixture struct {
-	base, root, cwd, common, gitdir, home, state, binary string
-	secret, parent                                       string
-	protected                                            map[string][]byte
+	base, cwd, home, state, binary string
 }
 
 func putFile(t *testing.T, path, text string) {
@@ -44,21 +26,21 @@ func putFile(t *testing.T, path, text string) {
 	}
 }
 
-func newFixture(t *testing.T, c bubbleCase) *fixture {
+// newFixture lays out an isolated home, state directory and launch directory,
+// and moves into the launch directory.
+func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{base: base, protected: make(map[string][]byte)}
-	f.root = filepath.Join(base, "project with spaces")
-	f.cwd = f.root
-	if c.nested {
-		f.cwd = filepath.Join(f.root, "nested directory")
+	f := &fixture{
+		base:   base,
+		cwd:    filepath.Join(base, "project with spaces"),
+		home:   filepath.Join(base, "isolated home"),
+		state:  filepath.Join(base, "isolated state", "tau"),
+		binary: filepath.Join(base, "bin", "tau"),
 	}
-	f.home = filepath.Join(base, "isolated home")
-	f.state = filepath.Join(base, "isolated state", "tau")
-	f.binary = filepath.Join(base, "bin", "tau")
 	for _, dir := range []string{f.cwd, f.home, f.state} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -66,6 +48,7 @@ func newFixture(t *testing.T, c bubbleCase) *fixture {
 	}
 	t.Setenv("HOME", f.home)
 	t.Setenv("XDG_STATE_HOME", filepath.Dir(f.state))
+	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("LANG", "C")
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("TERM", "dumb")
@@ -75,96 +58,26 @@ func newFixture(t *testing.T, c bubbleCase) *fixture {
 	if err := os.Chmod(f.binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Host files the launch must not reveal: a sibling of the launch directory
-	// and, for a nested launch, the ancestor working tree.
-	f.secret = filepath.Join(base, "unrelated sibling", "secret")
-	f.parent = filepath.Join(f.root, "parent-working-secret")
-	putFile(t, f.secret, "not available in the sandbox\n")
-	putFile(t, f.parent, "parent working file\n")
-	// Guidance sits at the project root: inside the workdir for a root launch,
-	// above it for a nested one.
-	putFile(t, filepath.Join(f.root, "AGENTS.md"), "fixture project guidance\n")
-	for _, name := range []string{".env", ".env.local", ".env.example", ".env.sample", ".env.template"} {
-		putFile(t, filepath.Join(f.cwd, name), "fixture secret\n")
-	}
-	if !c.git {
-		return f
-	}
-	f.common = filepath.Join(f.root, ".git")
-	f.gitdir = f.common
-	if c.linked {
-		f.common = filepath.Join(base, "main checkout", ".git")
-		f.gitdir = filepath.Join(f.common, "worktrees", "linked checkout")
-	}
-	for _, dir := range []string{filepath.Join(f.common, "objects"), filepath.Join(f.common, "refs", "heads"), f.gitdir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	protect := func(path, content string) {
-		putFile(t, path, content)
-		f.protected[path] = []byte(content)
-	}
-	putFile(t, filepath.Join(f.common, "HEAD"), "ref: refs/heads/main\n")
-	protect(filepath.Join(f.common, "config"), "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n")
-	protect(filepath.Join(f.common, "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n")
-	protect(filepath.Join(f.common, "config.worktree"), "[core]\n\tlogallrefupdates = true\n")
-	protect(filepath.Join(f.common, "worktrees", "sibling", "config.worktree"), "[core]\n\tlogallrefupdates = true\n")
-	if c.linked {
-		pointer := f.gitdir
-		if c.nested {
-			// Git permits relative gitdir pointers as well as absolute ones.
-			pointer, err = filepath.Rel(f.root, f.gitdir)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		protect(filepath.Join(f.root, ".git"), "gitdir: "+pointer+"\n")
-		putFile(t, filepath.Join(f.gitdir, "HEAD"), "ref: refs/heads/main\n")
-		putFile(t, filepath.Join(f.gitdir, "commondir"), "../..\n")
-		putFile(t, filepath.Join(f.gitdir, "gitdir"), filepath.Join(f.root, ".git")+"\n")
-		protect(filepath.Join(f.gitdir, "config.worktree"), "[core]\n\tlogallrefupdates = true\n")
-	}
-	// Validate the hand-built layout using read-only Git commands only.
-	for _, check := range []struct{ flag, want string }{
-		{"--absolute-git-dir", f.gitdir}, {"--show-toplevel", f.root},
-	} {
-		out := runGit(t, f.cwd, "rev-parse", check.flag)
-		if strings.TrimSpace(out) != check.want {
-			t.Fatalf("git %s = %q, want %q", check.flag, out, check.want)
-		}
-	}
-	t.Cleanup(func() {
-		for path, want := range f.protected {
-			if got, err := os.ReadFile(path); err != nil || string(got) != string(want) {
-				t.Errorf("protected host file changed: %s: %v; got %q", path, err, got)
-			}
-		}
-	})
+	putFile(t, filepath.Join(f.cwd, "notes.txt"), "project file\n")
+	clearSandboxEnv(t)
+	t.Chdir(f.cwd)
 
 	return f
 }
 
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %q: %v\n%s", args, err, out)
-	}
-
-	return string(out)
-}
-
 func TestPlan(t *testing.T) {
 	got := make(map[string]planSnapshot)
-	for _, c := range bubbleCases {
+	for _, c := range []struct {
+		name string
+		opts Options
+	}{
+		{name: "default"},
+		{name: "no cwd", opts: Options{NoCwd: true}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t, c)
-			clearSandboxEnv(t)
-			t.Chdir(f.cwd)
-			p, err := newLaunch(Options{Args: []string{"argument with spaces"}}, f.binary)
+			f := newFixture(t)
+			c.opts.Args = []string{"argument with spaces"}
+			p, err := newLaunch(c.opts, f.binary)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,6 +97,7 @@ type planSnapshot struct {
 	Argv    []string `json:"argv"`
 	Profile []string `json:"profile"`
 	Env     []string `json:"env"`
+	Dir     string   `json:"dir"`
 }
 
 func snapshot(f *fixture, p *launch) planSnapshot {
@@ -197,7 +111,10 @@ func snapshot(f *fixture, p *launch) planSnapshot {
 		s.Argv = append(s.Argv, normal(arg))
 	}
 	s.Profile = strings.Split(strings.TrimRight(normal(p.profile()), "\n"), "\n")
-	s.Env = p.Env
+	for _, entry := range p.Env {
+		s.Env = append(s.Env, normal(entry))
+	}
+	s.Dir = normal(p.Dir)
 
 	return s
 }
@@ -228,23 +145,22 @@ func has(list []string, path string) bool {
 	return false
 }
 
-func TestPlanRefusesHomeWorkdir(t *testing.T) {
-	home, err := filepath.EvalSymlinks(t.TempDir())
+// tau asks quick questions from anywhere, $HOME included, because the launch
+// directory is never writable.
+func TestPlanAcceptsAnyWorkdir(t *testing.T) {
+	f := newFixture(t)
+	t.Chdir(f.home)
+	p, err := newLaunch(Options{}, f.binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	// The root workdir must be refused too: it contains every $HOME.
-	for _, cwd := range []string{"/", "//"} {
-		t.Chdir(cwd)
-		if _, err := newLaunch(Options{}, "/bin/tau"); err == nil || !strings.Contains(err.Error(), "workdir contains $HOME") {
-			t.Errorf("%s: plan error = %v, want a refusal", cwd, err)
-		}
+	if has(p.Writable, f.home) {
+		t.Fatalf("writable = %v, want $HOME left read-only", p.Writable)
 	}
 }
 
 func TestArgumentsAfterBinary(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
+	f := newFixture(t)
 
 	for _, tc := range []struct {
 		name string
@@ -252,18 +168,14 @@ func TestArgumentsAfterBinary(t *testing.T) {
 		want []string
 	}{
 		{name: "interactive"},
-		{name: "headless", args: []string{"-p", "hi", "-model", "x"}, want: []string{"-p", "hi", "-model", "x"}},
-		{name: "removed build flag", args: []string{"--build"}, want: []string{"--build"}},
-		{name: "scratch flag", args: []string{"--tmp=elsewhere", "-p", "hi"}, want: []string{"-p", "hi"}},
+		{name: "question", args: []string{"what", "is", "-model", "x"}, want: []string{"what", "is", "-model", "x"}},
+		{name: "no cwd flag", args: []string{"--no-cwd", "hi"}, want: []string{"hi"}},
 		// Removed launcher flags are passed to tau like any unknown flag; tau
-		// rejects them rather than the launcher turning them into a web server.
-		{name: "removed serve flag", args: []string{"--serve"}, want: []string{"--serve"}},
-		{name: "removed port argument", args: []string{"--serve", "9100"}, want: []string{"--serve", "9100"}},
-		{name: "removed equals flag", args: []string{"--serve=9101"}, want: []string{"--serve=9101"}},
-		{name: "removed subcommand", args: []string{"serve"}, want: []string{"serve"}},
+		// rejects them rather than the launcher guessing at them.
+		{name: "removed scratch flag", args: []string{"--tmp=elsewhere"}, want: []string{"--tmp=elsewhere"}},
+		{name: "removed build flag", args: []string{"--build"}, want: []string{"--build"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Chdir(f.cwd)
 			p, err := newLaunch(parsed(t, tc.args), f.binary)
 			if err != nil {
 				t.Fatal(err)
@@ -288,12 +200,11 @@ func TestParseLauncherFlags(t *testing.T) {
 	}{
 		{name: "none"},
 		{name: "removed build", args: []string{"--build"}, want: Options{Args: []string{"--build"}}},
-		{name: "scratch", args: []string{"--tmp", "/scratch", "-p"}, want: Options{Scratch: "/scratch", Args: []string{"-p"}}},
-		{name: "scratch equals", args: []string{"--tmp=/scratch", "-p"}, want: Options{Scratch: "/scratch", Args: []string{"-p"}}},
+		{name: "no cwd", args: []string{"--no-cwd", "hi"}, want: Options{NoCwd: true, Args: []string{"hi"}}},
 		{name: "disabled", args: []string{"--no-sandbox"}, want: Options{Disable: true}},
 		{name: "dry run", args: []string{"--dry-run"}, want: Options{DryRun: true}},
 		// Only leading flags are launcher flags; the rest belong to tau.
-		{name: "later flag", args: []string{"-p", "--build"}, want: Options{Args: []string{"-p", "--build"}}},
+		{name: "later flag", args: []string{"hi", "--no-cwd"}, want: Options{Args: []string{"hi", "--no-cwd"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := parse(tc.args)
@@ -302,27 +213,10 @@ func TestParseLauncherFlags(t *testing.T) {
 			}
 			if strings.Join(got.Args, " ") != strings.Join(tc.want.Args, " ") ||
 				got.Disable != tc.want.Disable ||
-				got.DryRun != tc.want.DryRun || got.Scratch != tc.want.Scratch {
+				got.DryRun != tc.want.DryRun || got.NoCwd != tc.want.NoCwd {
 				t.Fatalf("parse(%q) = %+v, want %+v", tc.args, got, tc.want)
 			}
 		})
-	}
-}
-
-// An empty --tmp must not fall back to the launch directory, which is exactly
-// what keeping a workdir out of the sandbox is meant to prevent.
-func TestEmptyScratchRejected(t *testing.T) {
-	for _, args := range [][]string{{"--tmp="}, {"--tmp", ""}, {"--tmp", "", "-p"}} {
-		if _, err := parse(args); err == nil || !strings.Contains(err.Error(), "empty directory") {
-			t.Errorf("parse(%q) = %v, want an error", args, err)
-		}
-	}
-}
-
-func TestBareScratchUsesDefaultDir(t *testing.T) {
-	opts, err := parse([]string{"--tmp"})
-	if want := filepath.Join(os.TempDir(), "tau-scratch"); err != nil || opts.Scratch != want {
-		t.Fatalf("scratch = %q, %v; want %q", opts.Scratch, err, want)
 	}
 }
 
@@ -388,7 +282,7 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 
 	// A flag that describes a launch cannot be honoured when nothing is
 	// launched, and dropping it silently would make --dry-run print nothing.
-	for _, arg := range []string{"--dry-run", "--tmp=/scratch"} {
+	for _, arg := range []string{"--dry-run", "--no-cwd"} {
 		if code := mainOn(t, host{}, []string{"--no-sandbox", arg}, io.Discard, io.Discard, func([]string) int {
 			t.Errorf("%s reached the inner tau", arg)
 
@@ -438,7 +332,7 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 		t.Error("--dry-run reached the inner tau")
 
 		return 0
-	}); code != 2 || !strings.Contains(stderr.String(), "launches nothing") {
+	}); code != 2 || !strings.Contains(stderr.String(), "launches none") {
 		t.Fatalf("Main = %d, stderr = %q", code, stderr.String())
 	}
 
@@ -517,8 +411,7 @@ func TestMainHelpDoesNotNeedSandboxExec(t *testing.T) {
 }
 
 func TestMainDryRun(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
-	t.Chdir(f.cwd)
+	newFixture(t)
 	var stdout bytes.Buffer
 	code := mainOn(t, host{}, []string{"--dry-run", "-p", "hi"}, &stdout, io.Discard, func([]string) int {
 		t.Error("dry run reached the inner tau")
@@ -570,10 +463,9 @@ func TestMainInsideSeatbelt(t *testing.T) {
 	}
 
 	// A stale variable with no profile behind it launches, rather than trusting it.
+	newFixture(t)
 	t.Setenv(NoSandboxEnv, "")
 	t.Setenv(SandboxedEnv, "1")
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
-	t.Chdir(f.cwd)
 	var stdout bytes.Buffer
 	if code := mainOn(t, free, []string{"--dry-run"}, &stdout, io.Discard, func([]string) int {
 		t.Error("a stale variable skipped the launch")
@@ -584,47 +476,11 @@ func TestMainInsideSeatbelt(t *testing.T) {
 	}
 }
 
-// The sandbox guards against accidental writes and nothing else, so the plan is
-// a list of what may be written and what stays unwritable, and no read is
-// restricted.
-func TestPlanIsAWriteFence(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root", git: true})
-	clearSandboxEnv(t)
-	t.Chdir(f.cwd)
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{f.cwd, f.state} {
-		if !has(p.Writable, path) {
-			t.Errorf("writable = %v, want %s", p.Writable, path)
-		}
-	}
-	for _, path := range []string{f.common, filepath.Join(f.cwd, ".env"), filepath.Join(f.cwd, ".env.local")} {
-		if !has(p.ReadOnly, path) {
-			t.Errorf("read-only = %v, want %s", p.ReadOnly, path)
-		}
-	}
-	for _, path := range []string{filepath.Join(f.cwd, ".env.example"), f.home} {
-		if has(p.ReadOnly, path) || has(p.Writable, path) {
-			t.Errorf("%s has a rule, want it left to the default", path)
-		}
-	}
-	profile := p.profile()
-	for _, rule := range []string{"file-read", "network", "signal", "process-info"} {
-		if strings.Contains(profile, rule) {
-			t.Errorf("profile restricts %q, but the sandbox only guards writes:\n%s", rule, profile)
-		}
-	}
-}
-
 // /tmp is always writable, and so is every directory the host's tools keep
 // their caches in: what one downloads or builds the other finds. Programs, which
 // live next to some of them, are not.
 func TestPlanSharesTempAndCachesWithTheHost(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "non git"})
-	clearSandboxEnv(t)
-	t.Chdir(f.cwd)
+	f := newFixture(t)
 	p, err := newLaunch(Options{}, f.binary)
 	if err != nil {
 		t.Fatal(err)
@@ -658,9 +514,7 @@ func TestPlanSharesTempAndCachesWithTheHost(t *testing.T) {
 }
 
 func TestPlanFollowsGoCacheSettings(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "non git"})
-	clearSandboxEnv(t)
-	t.Chdir(f.cwd)
+	f := newFixture(t)
 	mod := filepath.Join(f.base, "mod cache")
 	build := filepath.Join(f.base, "build cache")
 	t.Setenv("GOMODCACHE", mod)
@@ -685,50 +539,96 @@ func TestPlanFollowsGoCacheSettings(t *testing.T) {
 	}
 }
 
+// The launch directory is read but never written; the scratch directories
+// live in the state directory, which is.
+func TestPlanIsAWriteFence(t *testing.T) {
+	f := newFixture(t)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(p.Writable, f.state) {
+		t.Errorf("writable = %v, want %s", p.Writable, f.state)
+	}
+	if has(p.Writable, f.cwd) {
+		t.Errorf("writable = %v, want the launch directory left out", p.Writable)
+	}
+	if p.Dir != f.cwd {
+		t.Errorf("dir = %s, want tau to start in %s", p.Dir, f.cwd)
+	}
+	profile := p.profile()
+	for _, rule := range []string{"file-read", "network", "signal", "process-info"} {
+		if strings.Contains(profile, rule) {
+			t.Errorf("profile restricts %q without --no-cwd:\n%s", rule, profile)
+		}
+	}
+}
+
+// --no-cwd hides the launch directory's contents, starts tau in its state
+// directory and tells it so.
+func TestPlanNoCwdHidesTheLaunchDirectory(t *testing.T) {
+	f := newFixture(t)
+	p, err := newLaunch(Options{NoCwd: true}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(p.Hidden, f.cwd) {
+		t.Errorf("hidden = %v, want %s", p.Hidden, f.cwd)
+	}
+	if p.Dir != f.state {
+		t.Errorf("dir = %s, want %s", p.Dir, f.state)
+	}
+	if !has(p.Env, NoCwdEnv+"="+f.cwd) {
+		t.Errorf("env = %v, want %s naming %s", p.Env, NoCwdEnv, f.cwd)
+	}
+	if len(p.Readable) > 0 {
+		t.Errorf("readable = %v, want nothing re-allowed outside the hidden directory", p.Readable)
+	}
+}
+
+// A launch from $HOME with --no-cwd hides the home directory, but tau's state,
+// the caches and the programs on PATH under it stay readable, or nothing would
+// run.
+func TestPlanNoCwdFromHomeKeepsWhatTauNeeds(t *testing.T) {
+	f := newFixture(t)
+	bin := filepath.Join(f.home, ".cargo", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(f.home, ".local", "state"))
+	t.Chdir(f.home)
+	p, err := newLaunch(Options{NoCwd: true}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bin, filepath.Join(f.home, ".local", "state", "tau"), filepath.Join(f.home, ".cache")} {
+		if !has(p.Readable, path) {
+			t.Errorf("readable = %v, want %s", p.Readable, path)
+		}
+	}
+	if has(p.Readable, "/usr/bin") {
+		t.Errorf("readable = %v, want only paths inside the hidden directory", p.Readable)
+	}
+}
+
+func TestPlanNoCwdRefusesRoot(t *testing.T) {
+	f := newFixture(t)
+	t.Chdir("/")
+	if _, err := newLaunch(Options{NoCwd: true}, f.binary); err == nil || !strings.Contains(err.Error(), "whole filesystem") {
+		t.Fatalf("newLaunch = %v, want a refusal", err)
+	}
+}
+
 // The environment is the host's: the sandbox adds two entries and takes nothing
 // away, so tools find the same caches, credentials and settings they do outside.
 func TestPlanAddsToTheEnvironmentOnly(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "non git"})
-	clearSandboxEnv(t)
-	t.Chdir(f.cwd)
+	f := newFixture(t)
 	p, err := newLaunch(Options{}, f.binary)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(p.Env, " "); got != "GIT_OPTIONAL_LOCKS=0 "+SandboxedEnv+"=1" {
 		t.Fatalf("added environment = %q", got)
-	}
-}
-
-// A nested launch writes in its own directory only; the project above it, where
-// the rest of the working tree and its guidance live, is read but not changed.
-func TestPlanNestedLaunchLeavesTheProjectUnwritable(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary nested", nested: true, git: true})
-	clearSandboxEnv(t)
-	t.Chdir(f.cwd)
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !has(p.Writable, f.cwd) || has(p.Writable, f.root) {
-		t.Fatalf("writable = %v, want %s and not %s", p.Writable, f.cwd, f.root)
-	}
-}
-
-// A bare repository has no working tree, so the launch directory is its Git
-// directory: making it writable would expose hooks, refs and config.
-func TestPlanKeepsABareRepositoryReadOnly(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "ordinary root"})
-	clearSandboxEnv(t)
-	bare := filepath.Join(f.root, "bare.git")
-	runGit(t, f.root, "init", "--bare", "-q", bare)
-	t.Chdir(bare)
-
-	p, err := newLaunch(Options{}, f.binary)
-	if err != nil {
-		t.Fatalf("newLaunch: %v", err)
-	}
-	if has(p.Writable, bare) || !has(p.ReadOnly, bare) {
-		t.Fatalf("writable %v, read-only %v; want the Git directory read-only", p.Writable, p.ReadOnly)
 	}
 }

@@ -83,7 +83,7 @@ func Summarise(name, text string, isErr bool) Result {
 	// names.
 	switch {
 	case name == "read" && !isErr:
-	case name == "write" || name == "edit":
+	case name == "write":
 		// The confirmation is one line and says all there is to say.
 		if n := len(lines); n > 0 {
 			res.Meta = lines[n-1]

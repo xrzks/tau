@@ -39,22 +39,17 @@ func (r *recorder) Notice(n Notice) {
 	switch n.Kind {
 	case NoticeRetry:
 		r.log("retry", n.Text)
-	case NoticeCompacted:
-		r.log("compact", n.Compaction.Removed)
 	default:
 		r.log("notice", n.Text)
 	}
 }
 
 func (r *recorder) Usage(*openai.Usage)      { r.log("usage", nil) }
-func (r *recorder) Steer(text string)        { r.log("steer", text) }
 func (r *recorder) Done(error)               { r.calls = append(r.calls, "done") }
 func (r *recorder) Message(m openai.Message) { r.log("message", m.Text) }
 func (r *recorder) New()                     { r.log("new", nil) }
 
 func (r *recorder) Config(c SessionConfig) { r.log("config", c.Effort) }
-
-func (r *recorder) Compacted(c Compaction) { r.log("compacted", c.Removed) }
 
 func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 	events := []Event{
@@ -64,8 +59,6 @@ func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 		{Kind: EventUsage, Usage: &openai.Usage{Out: 3}},
 		{Kind: EventNotice, Notice: Notice{Text: "truncated"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: "slow down"}},
-		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2}}},
-		{Kind: EventSteer, Text: "also this"},
 		{Kind: EventDone, Err: context.Canceled},
 	}
 
@@ -74,7 +67,7 @@ func TestPresentRoutesEveryFrontEndKind(t *testing.T) {
 		e.Present(&r)
 	}
 
-	want := []string{"text", "start", "end", "error", "usage", "notice", "retry", "compact", "steer", "done"}
+	want := []string{"text", "start", "end", "error", "usage", "notice", "retry", "done"}
 	if strings.Join(r.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls = %v, want %v", r.calls, want)
 	}
@@ -85,7 +78,7 @@ func TestRecordRoutesEveryTranscriptFact(t *testing.T) {
 	events := []Event{
 		{Kind: EventMessage, Message: &openai.Message{Role: openai.RoleUser, Text: "hi"}},
 		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
-		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2}}},
+		{Kind: EventNotice, Notice: Notice{Text: "a front end's notice"}},
 		{Kind: EventNew},
 	}
 
@@ -94,7 +87,7 @@ func TestRecordRoutesEveryTranscriptFact(t *testing.T) {
 		e.Record(&r)
 	}
 
-	want := []string{"message", "config", "compacted", "new"}
+	want := []string{"message", "config", "new"}
 	if strings.Join(r.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls = %v, want %v", r.calls, want)
 	}

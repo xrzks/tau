@@ -13,7 +13,7 @@ import (
 var ErrContext = errors.New("context length exceeded")
 
 // ErrRequestTooLarge means the request itself would exceed the provider's body
-// limit. Compacting the history can shrink it; resending it unchanged cannot.
+// limit. A new conversation fits; resending it unchanged cannot.
 var ErrRequestTooLarge = errors.New("request too large")
 
 // Bounds on the image payloads one request carries. They cap encoded bytes, not
@@ -46,7 +46,8 @@ const (
 	RoleAssistant Role = "assistant"
 	RoleTool      Role = "tool"
 	// RoleSystem is a mid-transcript message from the harness, not the user:
-	// today only a /ro flip, which the model must see where it happened.
+	// today only the note that a call keeps failing, which the model must see
+	// where it happened.
 	RoleSystem Role = "system"
 )
 

@@ -13,17 +13,7 @@ import (
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/fsutil"
-	"github.com/xrzks/tau/internal/tool"
 )
-
-// resumePath resolves the transcript --continue or --resume selects.
-func resumePath(cfg config, cwd string) (string, error) {
-	if strings.TrimSpace(cfg.resume) != "" {
-		return resolveSessionID(cfg.resume)
-	}
-
-	return latestSession(cwd)
-}
 
 // sessionFiles lists the transcripts, newest first. The timestamp filename
 // prefix sorts lexicographically, so a reverse sort is chronological.
@@ -57,42 +47,9 @@ func latestSession(cwd string) (string, error) {
 	return "", fmt.Errorf("no session to continue in %s", cwd)
 }
 
-// resolveSessionID finds the transcript an id names. The id is the file stem,
-// and a unique prefix is enough.
-func resolveSessionID(id string) (string, error) {
-	id = filepath.Base(strings.TrimSpace(id))
-	id = strings.TrimSuffix(id, ".jsonl")
-	if id == "" || id == "." || id == ".." {
-		return "", fmt.Errorf("invalid session id %q", id)
-	}
-
-	paths, err := sessionFiles()
-	if err != nil {
-		return "", err
-	}
-	var matches []string
-	for _, path := range paths {
-		name := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if name == id {
-			return path, nil
-		}
-		if strings.HasPrefix(name, id) {
-			matches = append(matches, path)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return "", fmt.Errorf("no session matches %q", id)
-	case 1:
-		return matches[0], nil
-	default:
-		return "", fmt.Errorf("session id %q is ambiguous; it matches %d sessions", id, len(matches))
-	}
-}
-
 // sessionCwd reads a transcript's last recorded working directory without
-// replaying its compactions, so --continue can find the file and let the real
-// load report anything wrong with it.
+// replaying it, so --continue can find the file and let the real load report
+// anything wrong with it.
 func sessionCwd(path string) (string, error) {
 	s, err := readSummary(path)
 	if err != nil {
@@ -100,38 +57,6 @@ func sessionCwd(path string) (string, error) {
 	}
 
 	return s.Cwd, nil
-}
-
-// sessionSummaries lists the transcripts recorded in cwd, the most recently
-// active first. A file that cannot be read is skipped, and so is one that cannot
-// be replayed or that is the session named current: one bad transcript should
-// neither empty the list nor offer a session /resume cannot open.
-func sessionSummaries(cwd, current string) ([]agent.SessionSummary, error) {
-	paths, err := sessionFiles()
-	if err != nil {
-		return nil, err
-	}
-
-	want := filepath.Clean(cwd)
-	var out []agent.SessionSummary
-	for _, path := range paths {
-		s, err := readSummary(path)
-		if err != nil || !s.Resumable || s.Cwd == "" || filepath.Clean(s.Cwd) != want {
-			continue
-		}
-		if s.Sid == "" {
-			s.Sid = strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		}
-		if s.Sid == current {
-			continue
-		}
-		out = append(out, s)
-	}
-	// The files arrive newest created first, which breaks ties between
-	// transcripts that carry no timestamp.
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
-
-	return out, nil
 }
 
 // readSummary scans one transcript for the session list.
@@ -225,8 +150,8 @@ func lockSession(f *os.File) error {
 
 // openResumedSession locks, replays and prepares an existing transcript while
 // retaining exclusive ownership. Runtime configuration changes only after all
-// startup writes succeed, so a failed switch leaves the current agent intact.
-func openResumedSession(path string, info agent.Info, cfg *config, mode *tool.Mode) (*agent.Session, *agent.Replay, func(), error) {
+// startup writes succeed, so a failed resume leaves the configuration intact.
+func openResumedSession(path string, info agent.Info, cfg *config) (*agent.Session, *agent.Replay, func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, nil, nil, err
@@ -252,12 +177,9 @@ func openResumedSession(path string, info agent.Info, cfg *config, mode *tool.Mo
 		return nil, nil, nil, err
 	}
 
-	effort, readOnly := cfg.effort, mode.ReadOnly()
+	effort := cfg.effort
 	if replay.Effort != "" {
 		effort = replay.Effort
-	}
-	if replay.ReadOnlySet {
-		readOnly = replay.ReadOnly
 	}
 	info.Session = replay.Sid
 	if info.Session == "" {
@@ -271,38 +193,28 @@ func openResumedSession(path string, info agent.Info, cfg *config, mode *tool.Mo
 		}
 	}
 	if err := s.RecordConfig(agent.SessionConfig{
-		Effort:        effort,
-		ReadOnly:      &readOnly,
-		BaseURL:       cfg.baseURL,
-		ContextBudget: cfg.budget,
-		Resumed:       true,
+		Effort:  effort,
+		BaseURL: cfg.baseURL,
+		Resumed: true,
 	}); err != nil {
 		return nil, nil, nil, err
 	}
 
 	cfg.effort = effort
-	mode.SetReadOnly(readOnly)
 	adopted = true
 
 	return s, replay, func() { _ = f.Close() }, nil
 }
 
-// resumeNotices summarizes what a resumed session could not carry forward.
-func resumeNotices(replay *agent.Replay) []string {
-	text := "resumed session " + replay.Sid
-	if replay.Compactions > 0 {
-		text += fmt.Sprintf(" (%d compaction", replay.Compactions)
-		if replay.Compactions != 1 {
-			text += "s"
-		}
-		text += ")"
-	}
+// resumeNotice says which session continues and what it could not carry
+// forward.
+func resumeNotice(replay *agent.Replay) string {
+	text := "continuing session " + replay.Sid
 	if replay.Truncated {
 		text += "; the final record was incomplete and was dropped"
 	}
-	notices := []string{text}
 
-	return notices
+	return text
 }
 
 // withSession chains the transcript after the front end: every event reaches

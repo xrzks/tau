@@ -19,10 +19,7 @@ const (
 	EventNotice EventKind = "notice"
 	// EventUsage is the token accounting a provider reports once per step.
 	EventUsage EventKind = "usage"
-	// EventSteer reports that a message the user sent during the run, carried
-	// in Text, was just added to the transcript.
-	EventSteer EventKind = "steer"
-	// EventDone is the last event a run or a compaction emits, and it carries
+	// EventDone is the last event a run emits, and it carries
 	// the terminal error in Err.
 	EventDone EventKind = "done"
 	// EventMessage, EventNew and EventConfig carry the transcript's own facts:
@@ -42,10 +39,8 @@ const (
 	// NoticeRetry marks a transient provider failure the loop is waiting out
 	// before it sends the same request again.
 	NoticeRetry NoticeKind = "retry"
-	// NoticeCompacted marks a rewritten transcript.
-	NoticeCompacted NoticeKind = "compacted"
 	// NoticeInfo marks a note about how the session runs rather than a step
-	// that failed, such as the project guidance a turn brought in.
+	// that failed, such as a call the model keeps repeating.
 	NoticeInfo NoticeKind = "info"
 )
 
@@ -53,8 +48,6 @@ const (
 type Notice struct {
 	Kind NoticeKind
 	Text string
-	// Compaction is the rewrite a NoticeCompacted announces.
-	Compaction Compaction
 }
 
 // Call is one tool call: the announcement of it, or its result.

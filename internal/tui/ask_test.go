@@ -15,7 +15,7 @@ import (
 func askModel(t *testing.T, width int, questions ...tool.Question) (*model, chan askReply) {
 	t.Helper()
 
-	m := newModel(t.Context(), "test-model")
+	m := newModel(t.Context(), Options{Model: "test-model"})
 	m.width, m.height = width, 40
 	reply := make(chan askReply, 1)
 	m.startAsk(askMsg{questions: questions, reply: reply})
@@ -117,7 +117,8 @@ func TestAskFormFitsTheInputArea(t *testing.T) {
 	}
 
 	m, _ := askModel(t, 60, questions...)
-	for _, line := range m.inputLines() {
+	rows := strings.Split(m.View().Content, "\n")
+	for _, line := range rows {
 		if got := len([]rune(line)); got > 60 && !strings.Contains(line, "\x1b") {
 			t.Errorf("row wider than the terminal: %q", line)
 		}
@@ -126,10 +127,8 @@ func TestAskFormFitsTheInputArea(t *testing.T) {
 	if m.ask.progress() != "Question 1 of 4" {
 		t.Errorf("progress = %q, want %q", m.ask.progress(), "Question 1 of 4")
 	}
-
-	rows, _ := m.layout()
 	if len(rows) > m.height {
-		t.Errorf("layout drew %d rows into %d", len(rows), m.height)
+		t.Errorf("form drew %d rows into %d", len(rows), m.height)
 	}
 }
 
@@ -140,7 +139,7 @@ func TestAskTextCursorShows(t *testing.T) {
 	settle(t, m, nil)
 
 	want := lipgloss.NewStyle().Reverse(true).Foreground(colIris).Render(" ")
-	if rows := strings.Join(m.inputLines(), "\n"); !strings.Contains(rows, want) {
+	if rows := m.View().Content; !strings.Contains(rows, want) {
 		t.Error("the text field draws no cursor")
 	}
 }

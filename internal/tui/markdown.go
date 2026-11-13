@@ -198,3 +198,31 @@ func markdownStyles() md.StyleConfig {
 func mdPtr[T any](v T) *T {
 	return &v
 }
+
+func wrapLines(lines []string, width int) []string {
+	if width < 1 {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, wrapStyled(line, width)...)
+	}
+
+	return out
+}
+
+// wrapStyled wraps one styled line to width, and cuts what the wrap could not fit.
+func wrapStyled(text string, width int) []string {
+	out := strings.Split(ansi.Wrap(text, width, ""), "\n")
+	for i, line := range out {
+		if ansi.StringWidth(line) > width {
+			out[i] = ansi.Truncate(line, width, "")
+		}
+	}
+
+	return out
+}

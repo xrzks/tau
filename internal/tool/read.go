@@ -22,7 +22,7 @@ const maxReadLineBytes = 2000
 type Read struct {
 	// wireLimit bounds one encoded image payload; zero means openai.MaxImageBytes.
 	wireLimit int
-	// reads records what the model was shown, for write and edit to check.
+	// reads records what the model was shown, for write to check.
 	reads *Reads
 }
 

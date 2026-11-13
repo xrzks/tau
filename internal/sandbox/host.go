@@ -73,13 +73,3 @@ func shellQuote(s string) string {
 
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
-
-// output runs a command and returns its stdout, or the empty string on failure.
-func output(name string, args ...string) string {
-	out, err := exec.Command(name, args...).Output()
-	if err != nil {
-		return ""
-	}
-
-	return string(out)
-}

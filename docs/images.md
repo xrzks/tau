@@ -13,10 +13,9 @@ Explain the error in this screenshot:
 "$HOME/Library/Application Support/com.raycast.macos/clipboard/example.png"
 ```
 
-The line goes to the model only: neither the TUI nor headless mode prints it, so
-a successful image read stays as quiet as any other read and `ctrl+o` is where
-the full line goes. Paths are quoted like any other file mention, and spaces or
-non-ASCII characters are fine.
+The line goes to the model only: tau does not print it, so a successful image
+read stays as quiet as any other read. Spaces or non-ASCII characters in the
+path are fine.
 
 Limits, enforced locally before anything is sent:
 
@@ -40,17 +39,11 @@ supplying `offset` or `limit` to an image read is an error.
 Payloads live only in the conversation and in the requests in flight. A session
 records the read's own result text — the format, dimensions and source path — and
 nothing else about the image, so a resume carries that text without the pixels
-instead of silently replaying a path whose contents may have changed. A
-compaction shows the summarizer that same line, never the pixels, so visual facts
-survive as the summary's words.
+instead of silently replaying a path whose contents may have changed.
 
-A read that would push the session over its image limits first drops the images
-of older results the model has already answered, replacing each such result with
-a one-line note, and only when that is not enough tries one compaction of older
-history. If the image still does not fit — no legal compaction, a failed summary,
-or a cap that remains crossed — the call fails with
-an explanatory result and the model continues without it. Start a new session,
-or read fewer or smaller images.
+A read that would push the session over its image limits fails with an
+explanatory result, and the model continues without it. Start a new
+conversation with `/new`, or read fewer or smaller images.
 
 Supported configuration: the default `deepseek-flash` model and the default
 `https://api.deepseek.com` endpoint, verified against tool-role image parts and
@@ -59,9 +52,6 @@ to accept images; a rejection is reported as a failure with the provider's
 category rather than shown as a text-only success. Because the request body can
 echo image data, provider error text is withheld for image-bearing requests.
 
-The Raycast clipboard path above works without changes on macOS: the sandbox
-opens that one directory read-only at its real path (see
-[Sandbox](sandbox.md)). Everywhere else, a path must already
-be reachable inside the boundary — the launch directory, the state directory, or
-a path the sandbox opens. A read that cannot open a path says so; copying the file
-into the project is the portable workaround.
+The [sandbox](sandbox.md) does not restrict reads, so a path anywhere you can
+read works, the Raycast clipboard path above included. The one exception is the
+launch directory under `--no-cwd`, whose contents are hidden.

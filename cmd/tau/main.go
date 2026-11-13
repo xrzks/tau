@@ -19,5 +19,5 @@ func start(args []string, stdout, stderr io.Writer) int {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return cli.Main(args, stdout, stderr)
+	return cli.Main(args, os.Stdin, stdout, stderr)
 }

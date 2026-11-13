@@ -9,7 +9,7 @@ import (
 )
 
 // Reads records the state each file was in when read last returned it, so write
-// and edit can refuse to clobber a file the model never saw or one that changed
+// can refuse to clobber a file the model never saw or one that changed
 // after it looked, such as one the user saved in an editor meanwhile. A nil
 // Reads records nothing and refuses nothing.
 type Reads struct {
@@ -29,7 +29,7 @@ func NewReads() *Reads {
 }
 
 // record notes the version of path the model has now seen, either because read
-// returned it or because write or edit produced it.
+// returned it or because write produced it.
 func (r *Reads) record(path string, info os.FileInfo) {
 	if r == nil || info == nil {
 		return
@@ -62,7 +62,7 @@ func (r *Reads) check(name, path string, info os.FileInfo, mustRead bool) error 
 
 	switch {
 	case !ok && mustRead:
-		return fmt.Errorf("%s: %s already exists and has not been read; read it first, or use edit to change part of it", name, path)
+		return fmt.Errorf("%s: %s already exists and has not been read; read it first", name, path)
 	case ok && (!s.mod.Equal(info.ModTime()) || s.size != info.Size()):
 		return fmt.Errorf("%s: %s changed since it was last read (now modified %s); read it again so its new content is not lost",
 			name, path, info.ModTime().Format("15:04:05"))

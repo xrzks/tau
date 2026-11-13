@@ -136,8 +136,8 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			return nil, &TransientError{Err: perr, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 		}
-		// A body too large for the provider is the one HTTP rejection tau can
-		// answer by compacting the history. Arbitrary 400s are not.
+		// A body too large for the provider is the one HTTP rejection that means
+		// the conversation is full. Arbitrary 400s are not.
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			return nil, fmt.Errorf("provider: %w (%v)", ErrRequestTooLarge, perr)
 		}

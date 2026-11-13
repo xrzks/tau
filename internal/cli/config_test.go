@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/xrzks/tau/internal/agent"
 )
 
 // parseFlags runs the command with a runner that records the resolved
@@ -33,7 +31,6 @@ func TestConfigResolution(t *testing.T) {
 		model   string
 		baseURL string
 		effort  string
-		budget  string
 		want    config
 	}{
 		{
@@ -46,21 +43,15 @@ func TestConfigResolution(t *testing.T) {
 			want: config{model: "env-model", baseURL: "https://env.example.com", effort: "low"},
 		},
 		{
-			name:   "context budget from environment",
-			budget: "64000",
-			want:   config{model: defaultModel, effort: defaultReasoningEffort, budget: 64000},
-		},
-		{
-			name:   "context budget flag overrides environment",
-			args:   []string{"--context-budget", "32000"},
-			budget: "64000",
-			want:   config{model: defaultModel, effort: defaultReasoningEffort, budget: 32000},
-		},
-		{
 			name:  "flags override environment",
-			args:  []string{"-p", "hello", "--model", "flag-model", "--base-url", "https://flag.example.com", "--reasoning-effort", "max"},
+			args:  []string{"--model", "flag-model", "--base-url", "https://flag.example.com", "--reasoning-effort", "max"},
 			model: "env-model", baseURL: "https://env.example.com", effort: "invalid",
-			want: config{prompt: "hello", headless: true, model: "flag-model", baseURL: "https://flag.example.com", effort: "max"},
+			want: config{model: "flag-model", baseURL: "https://flag.example.com", effort: "max"},
+		},
+		{
+			name: "short flags and a question",
+			args: []string{"-c", "-e", "high", "what", "is", "a", "monad?"},
+			want: config{question: "what is a monad?", continueSession: true, model: defaultModel, effort: "high"},
 		},
 		{
 			name:  "empty flags fall back to environment",
@@ -71,11 +62,9 @@ func TestConfigResolution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TAU_MODEL", tc.model)
-			t.Setenv("TAU_COMPACT_MODEL", "")
 			t.Setenv("TAU_BASE_URL", tc.baseURL)
 			t.Setenv("TAU_REASONING_EFFORT", tc.effort)
 			t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-			t.Setenv("TAU_CONTEXT_BUDGET", tc.budget)
 			t.Setenv("DEEPSEEK_API_KEY", "test-key")
 
 			var stderr bytes.Buffer
@@ -85,9 +74,6 @@ func TestConfigResolution(t *testing.T) {
 			}
 			want := tc.want
 			want.apiKey = "test-key"
-			if want.budget == 0 {
-				want.budget = agent.DefaultContextBudget
-			}
 			if cfg != want {
 				t.Fatalf("config = %+v, want %+v", cfg, want)
 			}
@@ -95,31 +81,6 @@ func TestConfigResolution(t *testing.T) {
 				t.Fatalf("unexpected stderr: %q", stderr.String())
 			}
 		})
-	}
-}
-
-// A prompt flag with no text would put a system-only request on the wire.
-func TestEmptyPromptRejected(t *testing.T) {
-	for _, prompt := range []string{"", "  \n"} {
-		var stderr bytes.Buffer
-		_, err := parseFlags([]string{"-p", prompt}, &stderr)
-		if err == nil || !strings.Contains(err.Error(), "needs a prompt") {
-			t.Fatalf("parseFlags(-p %q) = %v, want a rejection", prompt, err)
-		}
-	}
-}
-
-// A budget that is not a positive number is a typo, not a request for the
-// default.
-func TestContextBudgetRejectsNonNumbers(t *testing.T) {
-	t.Setenv("TAU_CONTEXT_BUDGET", "lots")
-	t.Setenv("TAU_REASONING_EFFORT", "high")
-	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-	t.Setenv("DEEPSEEK_API_KEY", "test-key")
-
-	var cfg config
-	if err := cfg.resolve(); err == nil || !strings.Contains(err.Error(), "TAU_CONTEXT_BUDGET") {
-		t.Fatalf("resolve = %v, want a TAU_CONTEXT_BUDGET error", err)
 	}
 }
 
@@ -161,8 +122,8 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 			t.Setenv("DEEPSEEK_API_KEY", tc.apiKey)
 
 			var stdout, stderr bytes.Buffer
-			args := append([]string{"-p", "hi"}, tc.args...)
-			if code := Main(args, &stdout, &stderr); code != 2 {
+			args := append(tc.args, "hi")
+			if code := Main(args, strings.NewReader(""), &stdout, &stderr); code != 2 {
 				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 			}
 			if !strings.HasPrefix(stderr.String(), "tau: "+tc.want) {
@@ -176,26 +137,5 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 				t.Fatalf("state entries = %v, err = %v; want no files", entries, err)
 			}
 		})
-	}
-}
-
-func TestCompactModelFlagOverridesEnvironment(t *testing.T) {
-	t.Setenv("DEEPSEEK_API_KEY", "test-key")
-	t.Setenv("TAU_SYSTEM_PROMPT_FILE", "")
-	t.Setenv("TAU_COMPACT_MODEL", "env-cheap")
-
-	for args, want := range map[string]string{"": "env-cheap", "--compact-model=flag-cheap": "flag-cheap"} {
-		var stderr bytes.Buffer
-		var argv []string
-		if args != "" {
-			argv = []string{args}
-		}
-		cfg, err := parseFlags(argv, &stderr)
-		if err != nil {
-			t.Fatalf("parseFlags(%q): %v", args, err)
-		}
-		if cfg.compactModel != want {
-			t.Fatalf("parseFlags(%q) compact model = %q, want %q", args, cfg.compactModel, want)
-		}
 	}
 }

@@ -20,6 +20,7 @@ func (p *launch) run(stdout, stderr io.Writer) int {
 	argv := p.argv()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), p.Env...)
+	cmd.Dir = p.Dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 
 	// Keep the shell's prompt from overtaking the child's cleanup: an interrupt

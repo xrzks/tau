@@ -14,7 +14,7 @@ func TestStartPairsTheSandboxWithRun(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "DeepSeek coding agent") {
+	if !strings.Contains(stderr.String(), "ask DeepSeek a quick question") {
 		t.Fatalf("stderr = %q, want the usage text", stderr.String())
 	}
 	if stdout.Len() != 0 {
@@ -28,7 +28,7 @@ func TestRunForwardsHelpToTheCommandLine(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "DeepSeek coding agent") {
+	if !strings.Contains(stderr.String(), "ask DeepSeek a quick question") {
 		t.Fatalf("stderr = %q, want the usage text", stderr.String())
 	}
 	if stdout.Len() != 0 {

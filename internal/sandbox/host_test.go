@@ -66,19 +66,3 @@ func TestPrepareChecksOnlyPrerequisites(t *testing.T) {
 		})
 	}
 }
-
-func TestScratchIsWritableInPlaceOfTheLaunchDirectory(t *testing.T) {
-	f := newFixture(t, bubbleCase{name: "non git"})
-	t.Chdir(f.cwd)
-	scratch := filepath.Join(f.base, "scratch")
-	p, err := newLaunch(Options{Scratch: scratch}, f.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if has(p.Writable, f.cwd) {
-		t.Fatal("scratch launch left the original working directory writable")
-	}
-	if !has(p.Writable, scratch) {
-		t.Fatalf("writable = %v, want %s", p.Writable, scratch)
-	}
-}

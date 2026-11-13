@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -180,17 +178,5 @@ func TestMarkdownLeavesLiteralTextAlone(t *testing.T) {
 
 	if got[0] != want {
 		t.Fatalf("line = %q, want %q", got[0], want)
-	}
-}
-
-func TestUserPromptStaysLiteral(t *testing.T) {
-	m := newModel(context.Background(), "test")
-	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
-	m.transcript.add(block{kind: blockUserText, text: "**not bold**"})
-
-	lines, _ := m.renderLines()
-	got := ansi.Strip(lines[1])
-	if !strings.Contains(got, "**not bold**") {
-		t.Fatalf("user line = %q, want the prompt rendered literally", got)
 	}
 }

@@ -158,7 +158,7 @@ func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestSession(&buf)
 
-	if err := s.RecordMeta(Meta{Effort: "high", ReadOnly: true}); err != nil {
+	if err := s.RecordMeta(Meta{Effort: "high", NoCwd: true}); err != nil {
 		t.Fatalf("RecordMeta: %v", err)
 	}
 	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
@@ -177,7 +177,7 @@ func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
 	if meta["type"] != "meta" || meta["v"] != float64(SessionVersion) {
 		t.Fatalf("meta record = %v", meta)
 	}
-	if meta["effort"] != "high" || meta["read_only"] != true {
+	if meta["effort"] != "high" || meta["no_cwd"] != true {
 		t.Fatalf("meta fields = %v", meta)
 	}
 	// The envelope is on the meta line too.
@@ -229,40 +229,6 @@ func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
 	}
 }
 
-// A compaction rewrites only what the model sees next.
-func TestSessionRecordsCompaction(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	_ = s.RecordMeta(Meta{})
-	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := s.RecordCompaction(SessionCompaction{Removed: 4, Kept: 2}); err != nil {
-		t.Fatalf("RecordCompaction: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("records = %d, want meta, message and marker:\n%s", len(lines), buf.String())
-	}
-
-	var marker map[string]any
-	if err := json.Unmarshal([]byte(lines[2]), &marker); err != nil {
-		t.Fatalf("marker line: %v", err)
-	}
-	if marker["type"] != "compact" || marker["removed"] != float64(4) || marker["kept"] != float64(2) || marker["seq"] != float64(3) {
-		t.Fatalf("marker = %v", marker)
-	}
-	if _, present := marker["role"]; present {
-		t.Fatalf("marker carries a role: %v", marker)
-	}
-
-	var first map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first["type"] != "meta" {
-		t.Fatalf("first record = %v, %v; want the meta line", first, err)
-	}
-}
-
 // A transcript is just another consumer of the events: it records the facts
 // that belong in the file and ignores the ones a front end draws.
 func TestSessionSinkRecordsTheTranscript(t *testing.T) {
@@ -277,23 +243,20 @@ func TestSessionSinkRecordsTheTranscript(t *testing.T) {
 		{Kind: EventText, Text: "streamed"},
 		{Kind: EventMessage, Message: &openai.Message{Role: openai.RoleUser, Text: "hi"}},
 		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
-		{Kind: EventNotice, Notice: Notice{Kind: NoticeCompacted, Compaction: Compaction{Removed: 4, Kept: 2, Summary: "what happened", Task: true}}},
+		{Kind: EventNotice, Notice: Notice{Text: "drawn, not recorded"}},
 		{Kind: EventNew},
 	} {
 		e.Record(sink)
 	}
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("records = %d, want meta and four events:\n%s", len(lines), buf.String())
+	if len(lines) != 4 {
+		t.Fatalf("records = %d, want meta and three events:\n%s", len(lines), buf.String())
 	}
-	for i, want := range []string{`"type":"meta"`, `"role":"user"`, `"type":"config"`, `"type":"compact"`, `"type":"new"`} {
+	for i, want := range []string{`"type":"meta"`, `"role":"user"`, `"type":"config"`, `"type":"new"`} {
 		if !strings.Contains(lines[i], want) {
 			t.Fatalf("line %d = %s, want %s", i, lines[i], want)
 		}
-	}
-	if !strings.Contains(lines[3], `"summary":"what happened"`) || !strings.Contains(lines[3], `"task":true`) {
-		t.Fatalf("compact record = %s, want the summary and task", lines[3])
 	}
 }
 
@@ -303,7 +266,7 @@ func TestResetRecordsANewBoundary(t *testing.T) {
 	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
 	var buf bytes.Buffer
 	attachSession(a, newTestSession(&buf))
-	a.messages = history()
+	a.messages = []openai.Message{{Role: openai.RoleUser, Text: "hi"}, {Role: openai.RoleAssistant, Text: "hello"}}
 
 	a.Reset()
 
@@ -331,22 +294,14 @@ func TestConfigChangesAreRecorded(t *testing.T) {
 	}
 
 	a.SetReasoningEffort("max")
-	a.cfg.Mode.SetReadOnly(true)
-	a.RecordConfig()
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	var effort, readOnly map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-2]), &effort); err != nil {
+	var effort map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &effort); err != nil {
 		t.Fatalf("effort line: %v", err)
-	}
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &readOnly); err != nil {
-		t.Fatalf("read-only line: %v", err)
 	}
 	if effort["type"] != "config" || effort["effort"] != "max" {
 		t.Fatalf("effort record = %v", effort)
-	}
-	if readOnly["type"] != "config" || readOnly["read_only"] != true {
-		t.Fatalf("read-only record = %v", readOnly)
 	}
 }
 
@@ -359,8 +314,7 @@ func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
 	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
 		t.Fatalf("RecordMeta: %v", err)
 	}
-	readOnly := true
-	if err := s.RecordConfig(SessionConfig{Effort: "max", ReadOnly: &readOnly}); err != nil {
+	if err := s.RecordConfig(SessionConfig{Effort: "max"}); err != nil {
 		t.Fatalf("RecordConfig: %v", err)
 	}
 	if buf.Len() != 0 {

@@ -187,10 +187,10 @@ func TestSetReasoningEffortAppliesToTheNextRun(t *testing.T) {
 	}
 }
 
-func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
-	system := func(mode *tool.Mode) string {
+func TestSystemPromptNamesCwdAndScratch(t *testing.T) {
+	system := func(cwd string) string {
 		p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}}}
-		a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
+		a := New(Config{Provider: p, Model: "test", System: "system", Cwd: cwd, Scratch: "/state/scratch/s1"})
 		if err := a.Run(context.Background(), "hi"); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -198,77 +198,14 @@ func TestReadOnlyModeReachesTheSystemPrompt(t *testing.T) {
 		return p.reqs[0].System
 	}
 
-	if got := system(tool.NewMode(true)); strings.Contains(got, "# Read-only mode") {
-		t.Fatalf("writable system prompt = %q, want no read-only section", got)
-	}
-
-	mode := tool.NewMode(true)
-	mode.SetReadOnly(true)
-	if got := system(mode); !strings.Contains(got, "# Read-only mode") {
-		t.Fatalf("read-only system prompt = %q, want the read-only section", got)
-	}
-}
-
-func TestReadOnlyFlipIsASystemMessage(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Text: "ok"}}},
-		{chunks: []openai.Chunk{{Text: "ok"}}},
-		{chunks: []openai.Chunk{{Text: "ok"}}},
-	}}
-	mode := tool.NewMode(true)
-	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
-
-	if err := a.Run(context.Background(), "first"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got := p.reqs[0].Messages; len(got) != 1 {
-		t.Fatalf("first request = %+v, want only the user turn: the system prompt already states the mode", got)
-	}
-
-	mode.SetReadOnly(true)
-	if err := a.Run(context.Background(), "plan"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	msgs := p.reqs[1].Messages
-	if note := msgs[len(msgs)-2]; note.Role != openai.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now on") {
-		t.Fatalf("flip on = %+v, want a system message before the prompt", note)
-	}
-
-	mode.SetReadOnly(false)
-	if err := a.Run(context.Background(), "edit"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	msgs = p.reqs[2].Messages
-	if note := msgs[len(msgs)-2]; note.Role != openai.RoleSystem || !strings.Contains(note.Text, "Read-only mode is now off") {
-		t.Fatalf("flip off = %+v, want a system message before the prompt", note)
-	}
-	if last := msgs[len(msgs)-1]; last.Role != openai.RoleUser || last.Text != "edit" {
-		t.Fatalf("last message = %+v, want the user turn after the note", last)
-	}
-}
-
-func TestResetForgetsTheModeFlip(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Text: "ok"}}},
-		{chunks: []openai.Chunk{{Text: "ok"}}},
-	}}
-	mode := tool.NewMode(true)
-	a := New(Config{Provider: p, Model: "test", System: "system", Mode: mode})
-
-	if err := a.Run(context.Background(), "first"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	// /new keeps the mode but drops the history, so the fresh system prompt is
-	// the only place the posture has to be stated.
-	mode.SetReadOnly(true)
-	a.Reset()
-	if err := a.Run(context.Background(), "again"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	for _, m := range p.reqs[1].Messages {
-		if m.Role == openai.RoleSystem {
-			t.Fatalf("message after reset = %+v, want no mode note", m)
+	got := system("/project")
+	for _, want := range []string{"cwd: /project (read-only)", "scratch: /state/scratch/s1", "system"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("system prompt = %q, want %q", got, want)
 		}
+	}
+	if got := system(""); !strings.Contains(got, "cwd: (hidden") || strings.Contains(got, "/project") {
+		t.Errorf("hidden-cwd system prompt = %q, want the directory withheld", got)
 	}
 }
 

@@ -15,24 +15,17 @@ import (
 // exact active context the model would have seen; History is what the user
 // watched since the last /new.
 type Replay struct {
-	Sid    string
-	Cwd    string
-	Meta   Meta
-	Effort string
-	// ReadOnly is the posture the session ended in.
-	ReadOnly    bool
-	ReadOnlySet bool
-	Messages    []openai.Message
-	History     []openai.Message
+	Sid      string
+	Cwd      string
+	Meta     Meta
+	Effort   string
+	Messages []openai.Message
+	History  []openai.Message
 	// Repairs are synthetic results for calls that never resolved. A resuming
 	// process writes them to the file before it continues.
-	Repairs     []openai.Message
-	Seq         int
-	Usage       *openai.Usage
-	Compactions int
-	// PromptTokens is the last prompt size that describes the active context;
-	// a compaction resets it just as the live loop does.
-	PromptTokens int
+	Repairs []openai.Message
+	Seq     int
+	Usage   *openai.Usage
 	// Truncated reports a final line the process did not finish writing.
 	Truncated bool
 }
@@ -53,8 +46,7 @@ type SessionSummary struct {
 }
 
 // ReadSummary scans a transcript for the few records a session list needs. It
-// ignores records a full load might reject, so an old compaction does not hide
-// a session from the list.
+// ignores records a full load might reject.
 func ReadSummary(r io.Reader) (SessionSummary, error) {
 	var out SessionSummary
 	br := bufio.NewReader(r)
@@ -134,25 +126,19 @@ type sessionLine struct {
 	Intr    bool                `json:"intr"`
 	Results []openai.ResultPart `json:"results"`
 
-	Effort        string   `json:"effort"`
-	BaseURL       string   `json:"base_url"`
-	Argv          []string `json:"argv"`
-	ReadOnly      *bool    `json:"read_only"`
-	ContextBudget int      `json:"context_budget"`
-	NoSandbox     bool     `json:"no_sandbox"`
-
-	Removed int    `json:"removed"`
-	Kept    int    `json:"kept"`
-	Summary string `json:"summary"`
-	Task    bool   `json:"task"`
-	Stubs   []Stub `json:"stubs"`
+	Effort    string   `json:"effort"`
+	BaseURL   string   `json:"base_url"`
+	Argv      []string `json:"argv"`
+	NoCwd     bool     `json:"no_cwd"`
+	NoSandbox bool     `json:"no_sandbox"`
 
 	Resumed bool `json:"resumed"`
 }
 
-// LoadSession reads a transcript and rebuilds its active context. A compaction
-// with no recorded summary fails the load: guessing what it replaced would
-// silently change the conversation the next request carries.
+// LoadSession reads a transcript and rebuilds its active context. A transcript
+// an older tau compacted fails the load: this one no longer replays
+// compactions, and guessing what one replaced would silently change the
+// conversation the next request carries.
 func LoadSession(r io.Reader) (*Replay, error) {
 	out := &Replay{}
 	br := bufio.NewReader(r)
@@ -201,18 +187,14 @@ func (r *Replay) apply(rec sessionLine) error {
 	switch rec.Type {
 	case "meta":
 		r.Meta = Meta{
-			Effort:        rec.Effort,
-			BaseURL:       rec.BaseURL,
-			Argv:          rec.Argv,
-			ReadOnly:      rec.ReadOnly != nil && *rec.ReadOnly,
-			ContextBudget: rec.ContextBudget,
-			NoSandbox:     rec.NoSandbox,
+			Effort:    rec.Effort,
+			BaseURL:   rec.BaseURL,
+			Argv:      rec.Argv,
+			NoCwd:     rec.NoCwd,
+			NoSandbox: rec.NoSandbox,
 		}
 		if rec.Effort != "" {
 			r.Effort = rec.Effort
-		}
-		if rec.ReadOnly != nil {
-			r.ReadOnly, r.ReadOnlySet = *rec.ReadOnly, true
 		}
 		return nil
 
@@ -220,8 +202,6 @@ func (r *Replay) apply(rec sessionLine) error {
 		// /new clears both what the model sees and what the user watched.
 		r.Messages = nil
 		r.History = nil
-		r.Compactions = 0
-		r.PromptTokens = 0
 		r.Usage = nil
 		return nil
 
@@ -229,32 +209,10 @@ func (r *Replay) apply(rec sessionLine) error {
 		if rec.Effort != "" {
 			r.Effort = rec.Effort
 		}
-		if rec.ReadOnly != nil {
-			r.ReadOnly, r.ReadOnlySet = *rec.ReadOnly, true
-		}
 		return nil
 
-	case "compact":
-		if rec.Summary == "" {
-			return fmt.Errorf("compaction at seq %d has no recorded summary; this transcript predates resumable compactions", rec.Seq)
-		}
-		if err := r.compact(rec); err != nil {
-			return err
-		}
-		r.Compactions++
-		r.PromptTokens = 0
-		return nil
-
-	case "prune":
-		next, missing := applyStubs(r.Messages, rec.Stubs)
-		if len(missing) > 0 {
-			return fmt.Errorf("pruning at seq %d stubs call %s, which has no result in the active context", rec.Seq, missing[0])
-		}
-		// History keeps what the user watched; only the model's context shrinks.
-		r.Messages = next
-		r.Compactions++
-		r.PromptTokens = 0
-		return nil
+	case "compact", "prune":
+		return fmt.Errorf("an older tau compacted this transcript at seq %d, and compacted transcripts can no longer be continued", rec.Seq)
 
 	case "":
 		if rec.Role == "" {
@@ -280,51 +238,11 @@ func (r *Replay) apply(rec sessionLine) error {
 		r.History = append(r.History, msg)
 		if rec.Usage != nil {
 			r.Usage = rec.Usage
-			r.PromptTokens = rec.Usage.In
 		}
 		return nil
 	}
 
 	return fmt.Errorf("unknown record type %q", rec.Type)
-}
-
-// compact applies one recorded compaction to the active context, using the
-// same rule the live loop used.
-func (r *Replay) compact(rec sessionLine) error {
-	n := len(r.Messages)
-	if rec.Removed < 0 || rec.Kept < 0 || rec.Removed+rec.Kept != n {
-		return fmt.Errorf("compaction says %d removed and %d kept, but the active context has %d messages", rec.Removed, rec.Kept, n)
-	}
-
-	cut := rec.Removed
-	var task *openai.Message
-	if rec.Task {
-		cut++
-	}
-	if cut > n {
-		return fmt.Errorf("compaction cut %d is past the %d active messages", cut, n)
-	}
-	if rec.Task {
-		u := lastUserIndex(r.Messages[:cut])
-		if u < 0 {
-			return fmt.Errorf("compaction kept a task but the head has no user message")
-		}
-		m := r.Messages[u]
-		task = &m
-	}
-
-	next := make([]openai.Message, 0, rec.Kept+1)
-	next = append(next, openai.Message{Role: openai.RoleSystem, Text: summaryNote(rec.Summary, rec.Removed, rec.Task)})
-	if task != nil {
-		next = append(next, *task)
-	}
-	next = append(next, r.Messages[cut:]...)
-	if len(next) != rec.Kept+1 {
-		return fmt.Errorf("compaction rebuilt %d messages, want the summary plus %d kept", len(next), rec.Kept)
-	}
-	r.Messages = next
-
-	return nil
 }
 
 // closeInterrupted gives every call that never received a result an error

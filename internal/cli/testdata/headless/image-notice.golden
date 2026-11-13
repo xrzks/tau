@@ -1,3 +1,0 @@
-[tool] read /tmp/shot.png
-[notice] PNG image: 4x3 -> 2x1; source: /tmp/shot.png
-[tool] read -> 1 line

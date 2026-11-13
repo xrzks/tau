@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -29,23 +28,14 @@ type Config struct {
 	Tools    tool.Tools
 	Model    string
 	System   string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
-	// Skills are the user-level skills listed in the system prompt, so the
-	// model can read one when a task matches it.
-	Skills []Skill
-	// Instructions is the project guidance loaded from AGENTS.md files. Nil
-	// means the session reads none.
-	Instructions *Instructions
-	// Mode is the session's write posture. New substitutes one without a sandbox
-	// when nil.
-	Mode *tool.Mode
+	// Cwd is the directory the model may read, or empty when it is hidden.
+	Cwd string
+	// Scratch is the one directory the model may write to.
+	Scratch string
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
 	ReasoningEffort string
-	// ContextBudget is the model's context window in tokens.
-	ContextBudget int
-	// CompactModel writes compaction summaries; empty means Model.
-	CompactModel string
-	Events       Events
+	Events          Events
 }
 
 // Agent is the loop.
@@ -56,17 +46,10 @@ type Agent struct {
 	messages []openai.Message
 	idSeq    int
 	ids      map[string]bool
-	// readOnly and modeSeen hold the posture the transcript was last told about.
-	readOnly bool
-	modeSeen bool
-	// promptTokens is the size of the last prompt the provider reported.
-	promptTokens int
 	// failedCall and failures track the last call that failed and how many
 	// times in a row it failed with the same arguments.
 	failedCall string
 	failures   int
-
-	steer steering
 }
 
 // New returns an agent.
@@ -77,12 +60,6 @@ func New(cfg Config) *Agent {
 	if cfg.System == "" {
 		cfg.System = systemMD
 	}
-	if cfg.Mode == nil {
-		cfg.Mode = tool.NewMode(false)
-	}
-	if cfg.ContextBudget <= 0 {
-		cfg.ContextBudget = DefaultContextBudget
-	}
 
 	return &Agent{
 		cfg:  cfg,
@@ -91,32 +68,19 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context, and
-// re-reads the project guidance, announcing it again because the transcript it
-// was announced into is gone. It emits a new boundary when there was a
-// conversation to end.
+// Reset drops the conversation, so the next Run starts a new context. It emits
+// a new boundary when there was a conversation to end.
 func (a *Agent) Reset() {
 	hadMessages := len(a.messages) > 0
 	a.messages = nil
-	a.modeSeen = false
-	a.promptTokens = 0
 	if hadMessages {
 		a.emit(Event{Kind: EventNew})
 	}
-	a.cfg.Instructions.reset()
-	for _, notice := range a.cfg.Instructions.Notices() {
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: notice}})
-	}
 }
 
-// Restore adopts a conversation read back from a session. The posture is part
-// of that state, so the next Run does not announce a flip that never happened.
-// promptTokens is the last prompt size that still describes the active context.
-func (a *Agent) Restore(messages []openai.Message, readOnly bool, promptTokens int) {
+// Restore adopts a conversation read back from a session.
+func (a *Agent) Restore(messages []openai.Message) {
 	a.messages = append([]openai.Message(nil), messages...)
-	a.readOnly = readOnly
-	a.modeSeen = true
-	a.promptTokens = promptTokens
 	for _, m := range a.messages {
 		for _, c := range m.Calls {
 			if c.ID != "" {
@@ -136,27 +100,9 @@ func (a *Agent) SetReasoningEffort(effort string) {
 }
 
 // RecordConfig emits the session's current runtime configuration, so a resume
-// can restore the posture and effort it ended with.
+// can restore the effort it ended with.
 func (a *Agent) RecordConfig() {
-	readOnly := a.cfg.Mode.ReadOnly()
-	a.emit(Event{Kind: EventConfig, Config: &SessionConfig{Effort: a.cfg.ReasoningEffort, ReadOnly: &readOnly}})
-}
-
-// CallSummary describes one recorded call, so a resumed TUI can redraw it the
-// way the live call was labelled.
-func (a *Agent) CallSummary(name string, args json.RawMessage) string {
-	return a.cfg.Tools.Meta(name, args).Summary
-}
-
-// noteMode tells the model when /ro flipped since the last run.
-func (a *Agent) noteMode(readOnly bool) {
-	flipped := a.modeSeen && a.readOnly != readOnly
-	a.readOnly = readOnly
-	a.modeSeen = true
-
-	if flipped {
-		a.append(openai.Message{Role: openai.RoleSystem, Text: modeNote(readOnly)})
-	}
+	a.emit(Event{Kind: EventConfig, Config: &SessionConfig{Effort: a.cfg.ReasoningEffort}})
 }
 
 // Run executes one user turn to completion.
@@ -169,11 +115,7 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 
 // run is Run without the terminal event.
 func (a *Agent) run(ctx context.Context, input string) error {
-	cwd, _ := os.Getwd()
-	readOnly := a.cfg.Mode.ReadOnly()
-	system := buildSystem(a.cfg.System, cwd, tool.Shell(), time.Now(), a.cfg.Skills, readOnly, a.cfg.Instructions)
-	// Before the user text: a /ro flip belongs to the turn that runs in it.
-	a.noteMode(readOnly)
+	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), time.Now())
 
 	if input != "" {
 		a.append(openai.Message{Role: openai.RoleUser, Text: input})
@@ -181,14 +123,13 @@ func (a *Agent) run(ctx context.Context, input string) error {
 	// A new turn is a new attempt, so failures from the last one do not count.
 	a.failedCall, a.failures = "", 0
 
-	compactions := 0
 	for steps := 0; ; {
 		if steps >= a.opts.maxSteps {
 			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.opts.maxSteps)
 		}
 		steps++
 
-		text, calls, usage, err := a.step(ctx, system, &compactions)
+		text, calls, usage, err := a.streamStep(ctx, system)
 		a.normalizeCallIDs(calls)
 		if err != nil {
 			// A cancelled step keeps the partial generation: the user chose to
@@ -213,21 +154,12 @@ func (a *Agent) run(ctx context.Context, input string) error {
 		a.appendAssistant(text, calls, usage)
 
 		if len(calls) == 0 {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// The user wrote while the answer streamed, so the turn goes on.
-			if a.takeSteered() {
-				continue
-			}
-
-			return nil
+			return ctx.Err()
 		}
 
 		if err := a.runCalls(ctx, calls); err != nil {
 			return err
 		}
-		a.takeSteered()
 	}
 }
 
@@ -249,54 +181,6 @@ func (a *Agent) normalizeCallIDs(calls []openai.CallPart) {
 	}
 }
 
-// step performs one assistant generation, compacting first when the last prompt
-// crossed the threshold.
-func (a *Agent) step(ctx context.Context, system string, compactions *int) (string, []openai.CallPart, *openai.Usage, error) {
-	a.compactIfFull(ctx)
-
-	for {
-		text, calls, usage, err := a.streamStep(ctx, system)
-		if usage != nil {
-			a.promptTokens = usage.In
-		}
-		// Calls already assembled mean the failure path has to close them, and a
-		// compaction may not cut into an open call set. A prompt the provider
-		// rejected as too long or too large gets one legal compaction attempt,
-		// sharing the same per-run allowance.
-		if !recoverable(err) || len(calls) > 0 || ctx.Err() != nil || *compactions >= maxContextRetries {
-			return text, calls, usage, err
-		}
-		if _, cerr := a.compact(ctx); cerr != nil {
-			return text, calls, usage, err
-		}
-		*compactions = *compactions + 1
-	}
-}
-
-// compactIfFull compacts before a request once the last prompt the provider
-// reported crossed the threshold. Stubbing old tool results comes first, and a
-// summary only when that would not leave enough room.
-func (a *Agent) compactIfFull(ctx context.Context) {
-	if a.promptTokens < a.compactAt() {
-		return
-	}
-	if p := a.planPrune(); a.pruneEnough(p) {
-		a.prune(p)
-
-		return
-	}
-	_, _ = a.compact(ctx)
-}
-
-// compactAt is the prompt size in tokens that triggers a compaction.
-func (a *Agent) compactAt() int {
-	if a.opts.compactAtTokens > 0 {
-		return a.opts.compactAtTokens
-	}
-
-	return a.cfg.ContextBudget * compactNumerator / compactDenominator
-}
-
 // streamStep performs one assistant generation.
 func (a *Agent) streamStep(ctx context.Context, system string) (string, []openai.CallPart, *openai.Usage, error) {
 	return a.read(ctx, openai.Request{
@@ -306,13 +190,6 @@ func (a *Agent) streamStep(ctx context.Context, system string) (string, []openai
 		Tools:           a.cfg.Tools.Schemas(),
 		ReasoningEffort: a.cfg.ReasoningEffort,
 	}, true)
-}
-
-// collect performs one completion for the harness.
-func (a *Agent) collect(ctx context.Context, req openai.Request) (string, error) {
-	text, _, _, err := a.read(ctx, req, false)
-
-	return text, err
 }
 
 // read runs one request to its end.
@@ -383,14 +260,10 @@ func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (
 // at once, and its results are still committed in call order, so the transcript
 // reads the same as if they had run one by one.
 func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
-	// Guidance a call brings in is added once the whole call set is answered, so
-	// a call and its results stay together in the transcript.
-	var load InstructionLoad
+	// The nudge waits until the whole call set is answered, so a call and its
+	// results stay together in the transcript.
 	var stuck string
-	defer func() {
-		a.noteInstructions(load)
-		a.noteStuck(stuck)
-	}()
+	defer func() { a.noteStuck(stuck) }()
 
 	for i := 0; i < len(calls); {
 		if ctx.Err() != nil {
@@ -401,14 +274,12 @@ func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 		batch := a.nextBatch(calls[i:])
 		outs := a.execBatch(ctx, batch)
 		i += len(batch)
-		// Committing is serial: admit may compact, and the transcript is the
-		// loop's alone.
+		// Committing is serial: the transcript is the loop's alone.
 		for j, call := range batch {
 			out, isErr := a.admit(ctx, outs[j].out, outs[j].isErr)
 			interrupted := ctx.Err() != nil
 			a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
 			a.appendResult(call, out, isErr, interrupted)
-			load.add(a.cfg.Instructions.Access(callPath(call.Args)))
 			if !interrupted && a.countFailure(call, isErr) {
 				stuck = call.Name
 			}
@@ -469,17 +340,6 @@ func (a *Agent) execBatch(ctx context.Context, batch []openai.CallPart) []callOu
 	return outs
 }
 
-// callPath is the file a call names, when its arguments carry one. The paths the
-// tools work on are the only signal that a turn entered a directory.
-func callPath(args json.RawMessage) string {
-	var a struct {
-		Path string `json:"path"`
-	}
-	_ = json.Unmarshal(args, &a)
-
-	return a.Path
-}
-
 // countFailure tracks consecutive failures of one identical call and reports
 // whether this one reached stuckFailures. Any other call, or a success, starts
 // the count over.
@@ -520,22 +380,10 @@ func (a *Agent) noteStuck(name string) {
 	a.append(openai.Message{Role: openai.RoleSystem, Text: text})
 }
 
-// noteInstructions tells the model which guidance a turn brought in, and says so
-// once in the transcript's notice stream.
-func (a *Agent) noteInstructions(load InstructionLoad) {
-	if load.empty() {
-		return
-	}
-	for _, f := range load.Files {
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: "project instructions: " + f.Name}})
-	}
-	a.append(openai.Message{Role: openai.RoleSystem, Text: load.note()})
-}
-
 // admit decides whether the images a successful call produced fit the active
-// history. A candidate that does not fit gets one compaction of an older,
-// closed-turn prefix; if it still does not fit it is discarded and the call is
-// reported as a failure. This runs before any success event or session write.
+// history. A candidate that does not fit is discarded and the call is reported
+// as a failure: there is no compaction to make room, so the way out is a new
+// session. This runs before any success event or session write.
 func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (openai.ToolOutput, bool) {
 	if isErr || len(out.Images) == 0 {
 		out.Images = nil
@@ -544,20 +392,8 @@ func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (o
 	}
 	// The session-wide account is imageBudget's; payload validity is checked
 	// once, at the wire.
-	if reason := a.imageBudget(out.Images, pruning{}); reason != "" {
-		// Dropping the images of results the model already answered is free;
-		// otherwise one compaction of the older part of the transcript, with the
-		// current turn and this pending batch outside the summary input.
-		if p := a.planPrune(); p.images > 0 && a.imageBudget(out.Images, p) == "" {
-			a.prune(p)
-		} else {
-			_, _ = a.compact(ctx)
-		}
-		if reason = a.imageBudget(out.Images, pruning{}); reason != "" {
-			out.Images = nil
-
-			return openai.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
-		}
+	if reason := a.imageBudget(out.Images); reason != "" {
+		return openai.ToolOutput{Text: withNote(out.Text, "image not attached: "+reason+"; start a new session or read fewer or smaller images")}, true
 	}
 	if ctx.Err() != nil {
 		out.Images = nil
@@ -567,12 +403,11 @@ func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (o
 	return out, false
 }
 
-// imageBudget names the cap an extra set of images would cross once freed is
-// pruned, or the empty string when they fit.
-func (a *Agent) imageBudget(extra []openai.ImagePart, freed pruning) string {
+// imageBudget names the cap an extra set of images would cross, or the empty
+// string when they fit.
+func (a *Agent) imageBudget(extra []openai.ImagePart) string {
 	count, bytes := a.activeImages()
-	count += len(extra) - freed.images
-	bytes -= freed.imageBytes
+	count += len(extra)
 	for _, p := range extra {
 		bytes += len(p.Data)
 	}

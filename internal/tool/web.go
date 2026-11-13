@@ -29,17 +29,16 @@ const (
 	webHeaderTimeout = 60 * time.Second
 )
 
-// Config wires the web tools to an endpoint.
+// Config wires the tools to an endpoint and to the session's scratch directory.
 type Config struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
-	// Mode is the session's write posture, shared with the TUI.
-	Mode *Mode
+	// Scratch is the one directory the tools write to: bash runs in it and
+	// write refuses any path outside it.
+	Scratch string
 	// Ask reaches the user; nil withholds the ask tool.
 	Ask Asker
-	// Delegate runs a subagent; nil withholds the task tool.
-	Delegate Delegate
 }
 
 // webClient is the shared client for both web tools.

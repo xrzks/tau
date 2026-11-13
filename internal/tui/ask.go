@@ -125,9 +125,6 @@ func (p *askPane) clear() {
 	p.reply = nil
 }
 
-// lines is the form as it will be drawn, which is what layout spends rows on.
-func (p *askPane) lines() []string { return strings.Split(p.form.View(), "\n") }
-
 // askAnswers binds the form's fields.
 type askAnswers struct {
 	single    []string
@@ -154,11 +151,10 @@ func newAskAnswers(questions []tool.Question, width int) *askAnswers {
 	}
 }
 
-// startAsk builds the form and takes over the input area.
+// startAsk builds the form and takes over the live region. What the model said
+// before asking is printed first, so the form reads in context.
 func (m *model) startAsk(msg askMsg) tea.Cmd {
-	m.flushText()
-	m.composer.blur()
-	m.run.phase = runAsking
+	m.flushAnswer()
 
 	return m.ask.start(msg, m.askWidth(), m.height).Init()
 }
@@ -311,7 +307,9 @@ func contains(values []string, want string) bool {
 func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "ctrl+c":
-		return m.ctrlCKey()
+		// The form belongs to the run, so interrupting the run closes it.
+		m.run.interrupt()
+		return nil
 	case "esc":
 		m.finishAsk(askReply{err: tool.ErrDismissed})
 		return nil
@@ -331,15 +329,17 @@ func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// finishAsk hands the outcome back to the run goroutine and gives the input area
-// back.
+// finishAsk prints the answers into the scrollback, hands the outcome back to
+// the run goroutine and gives the live region back to the status line.
 func (m *model) finishAsk(reply askReply) {
-	m.ask.finish(reply)
-	if m.quitting {
-		m.composer.blur()
-	} else {
-		m.composer.focus()
+	if reply.err == nil {
+		for i, q := range m.ask.questions {
+			if answer := m.ask.answers.answer(i, q); answer != "" {
+				m.print(styleNoteMark.Render("? ") + styleNoteText.Render(q.Question+" → "+answer))
+			}
+		}
 	}
+	m.ask.finish(reply)
 }
 
 // answerText is the block the model reads: one line per question, nothing to
@@ -427,7 +427,7 @@ func (p *askPane) progress() string {
 	return ""
 }
 
-// label is the rule label that opens the form.
+// label is the line that opens the form.
 func (p *askPane) label() string {
 	label := styleAskLabel.Render("Questions")
 	if progress := p.progress(); progress != "" {
@@ -435,6 +435,11 @@ func (p *askPane) label() string {
 	}
 
 	return label
+}
+
+// view is the form as the live region draws it.
+func (p *askPane) view() string {
+	return p.label() + "\n" + p.form.View()
 }
 
 // askKeyMap is huh's map with Quit taken off ctrl+c: in tau ctrl+c cancels the

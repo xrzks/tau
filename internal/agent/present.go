@@ -13,9 +13,6 @@ type Sink interface {
 	Call(c Call)
 	Notice(n Notice)
 	Usage(usage *openai.Usage)
-	// Steer is a message the user sent during the run, at the point the model
-	// reads it.
-	Steer(text string)
 	Done(err error)
 }
 
@@ -24,7 +21,6 @@ type Recorder interface {
 	Message(m openai.Message)
 	New()
 	Config(c SessionConfig)
-	Compacted(c Compaction)
 }
 
 // Present routes one event to s. It is the only switch over the kinds a front
@@ -45,15 +41,12 @@ func (e Event) Present(s Sink) {
 		s.Notice(e.Notice)
 	case EventUsage:
 		s.Usage(e.Usage)
-	case EventSteer:
-		s.Steer(e.Text)
 	case EventDone:
 		s.Done(e.Err)
 	}
 }
 
-// Record routes one transcript fact to r. A compaction is the one notice a
-// transcript keeps: the summary replaces the messages the transcript holds.
+// Record routes one transcript fact to r.
 func (e Event) Record(r Recorder) {
 	switch e.Kind {
 	case EventMessage:
@@ -65,10 +58,6 @@ func (e Event) Record(r Recorder) {
 	case EventConfig:
 		if e.Config != nil {
 			r.Config(*e.Config)
-		}
-	case EventNotice:
-		if e.Notice.Kind == NoticeCompacted {
-			r.Compacted(e.Notice.Compaction)
 		}
 	}
 }

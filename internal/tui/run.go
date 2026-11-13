@@ -7,41 +7,20 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
-	cmd "github.com/xrzks/tau/internal/command"
+	"github.com/xrzks/tau/internal/openai"
 )
 
-// runPhase is the run's activity; its zero value is idle.
-type runPhase uint8
-
-const (
-	runIdle runPhase = iota
-	// runThinking covers the wait between a request and its first output, which
-	// is where a reasoning model spends its thinking tokens.
-	runThinking
-	runStreaming
-	runTool
-	// runAsking is a run blocked on the user: the ask tool's form owns the
-	// input area until it is submitted or dismissed.
-	runAsking
-)
-
-// runner is the run's state machine: the phase it is in, the cancellation of
-// the run in flight, and the prompt /compact holds until the summary lands.
+// runner is the run in flight: whether there is one, and how to cancel it.
 type runner struct {
-	phase  runPhase
 	cancel context.CancelFunc
-	after  string
 }
 
-func (r *runner) busy() bool { return r.phase != runIdle }
+func (r *runner) busy() bool { return r.cancel != nil }
 
-func (r *runner) streaming() bool { return r.phase == runStreaming }
-
-// begin enters the thinking phase and returns the context that cancels it.
+// begin returns the context that cancels the run.
 func (r *runner) begin(parent context.Context) context.Context {
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
-	r.phase = runThinking
 
 	return ctx
 }
@@ -53,144 +32,118 @@ func (r *runner) interrupt() {
 	}
 }
 
-// end returns to idle, releasing the run and handing back the prompt a
-// compaction held for the next one.
-func (r *runner) end() string {
-	next := r.after
-	r.after = ""
+// end returns to idle.
+func (r *runner) end() {
 	r.interrupt()
 	r.cancel = nil
-	r.phase = runIdle
-
-	return next
 }
-
-func (m *model) busy() bool { return m.run.busy() }
-
-// streaming reports whether the run is producing text.
-func (m *model) streaming() bool { return m.run.streaming() }
 
 // startRun sends input to the model.
 func (m *model) startRun(input string) tea.Cmd {
-	m.transcript.add(block{kind: blockUserText, text: input})
-	m.hideOutput()
+	m.status = "thinking"
 	m.spinner = 0
+	m.answer.Reset()
+	m.input.Blur()
 
-	runCtx := m.run.begin(m.ctx)
+	ctx := m.run.begin(m.ctx)
 	a := m.agent
 
 	return tea.Batch(spinnerTick(), func() tea.Msg {
 		// The run's Done event is the completion: it travels through the same
-		// sink as every other event, so it cannot overtake one.
-		_ = a.Run(runCtx, input)
+		// pump as every other event, so it cannot overtake one.
+		_ = a.Run(ctx, input)
 
 		return nil
 	})
 }
 
-// finishRun completes the run and starts the prompt /compact held, which only
-// runs when the compaction left a transcript worth running it against. Text sent
-// during the run that the model never read follows it: a run that ended cleanly
-// carries on with it, and any other hands it back to the prompt.
-func (m *model) finishRun(err error) tea.Cmd {
-	next := m.run.end()
-	unread := m.unsteer()
-	m.completeRun(err)
-	if m.quitting {
-		return tea.Quit
-	}
-	if err != nil && !errors.Is(err, agent.ErrNothingToCompact) {
-		m.composer.restore(unread)
+// flushAnswer prints the text streamed so far: the answer at the end of a run,
+// or what the model said before it reached for a tool.
+func (m *model) flushAnswer() {
+	m.printAnswer(m.answer.String())
+	m.answer.Reset()
+}
 
-		return nil
+// sink applies the loop's events to the model.
+type sink struct{ m *model }
+
+var _ agent.Sink = sink{}
+
+func (s sink) Text(text string) { s.m.answer.WriteString(text) }
+
+func (s sink) Call(c agent.Call) {
+	m := s.m
+	if !c.Started {
+		// The result goes back to the model, which thinks again before it
+		// produces anything.
+		m.status = "thinking"
+
+		return
 	}
-	if len(unread) > 0 {
-		if next != "" {
-			unread = append([]string{next}, unread...)
+	m.flushAnswer()
+	m.status = c.Part.Name
+	if c.Summary != "" {
+		m.status += ": " + c.Summary
+	}
+}
+
+func (s sink) Notice(n agent.Notice) {
+	if n.Kind == agent.NoticeRetry {
+		s.m.status = "retrying: " + n.Text
+
+		return
+	}
+	s.m.print(noteLine(n.Text))
+}
+
+func (sink) Usage(*openai.Usage) {}
+
+func (s sink) Done(err error) {
+	m := s.m
+	m.flushAnswer()
+	switch {
+	case errors.Is(err, context.Canceled):
+		if !m.quitting {
+			m.print(noteLine("interrupted"), "")
 		}
-		next = strings.Join(unread, "\n\n")
+	case err != nil:
+		m.print(errorLine(agent.ErrorText(err)), "")
 	}
-	if next != "" {
-		return m.startRun(next)
-	}
+	m.run.end()
+	// A cancelled run ends the asker's wait without a submit, so the form is
+	// dropped here rather than by finishAsk.
+	m.ask.clear()
+	m.input.Focus()
+}
+
+// handleEvent applies one event.
+func (m *model) handleEvent(e agent.Event) tea.Cmd {
+	e.Present(sink{m: m})
 
 	return nil
 }
 
-// steer sends the prompt to the run in flight, which reads it once the step it
-// is on has every call answered. A command waits for the run to end, since
-// most of them replace what the run is working on.
-func (m *model) steer() {
-	value := m.composer.value()
-	if strings.TrimSpace(value) == "" {
-		return
-	}
-	if c, ok := cmd.Parse(value); ok && cmd.Known(c.Name) {
-		m.transcript.add(block{kind: blockNote, text: "/" + c.Name + " has to wait until the run ends"})
-
-		return
-	}
-	m.queued = append(m.queued, value)
-	m.agent.Steer(value)
-	m.composer.reset()
+// liveRender keeps the rendered tail of the answer while it streams, so a frame
+// that brings no new text does not render the Markdown again.
+type liveRender struct {
+	text   string
+	width  int
+	height int
+	out    string
 }
 
-// steered moves the oldest queued message into the transcript, at the point
-// the model read it.
-func (m *model) steered(text string) {
-	if len(m.queued) > 0 {
-		m.queued = m.queued[1:]
+// tail renders text and keeps its last height rows: the live region cannot be
+// taller than the terminal, and the whole answer is printed once it is done.
+func (l *liveRender) tail(text string, width, height int) string {
+	if text == l.text && width == l.width && height == l.height {
+		return l.out
 	}
-	m.transcript.add(block{kind: blockUserText, text: text})
-}
-
-// unsteer takes back every message the run never read.
-func (m *model) unsteer() []string {
-	m.queued = nil
-	if m.agent == nil {
-		return nil
+	lines := renderMarkdown(text, width)
+	if len(lines) > height {
+		lines = lines[len(lines)-height:]
 	}
+	l.text, l.width, l.height = text, width, height
+	l.out = strings.Join(lines, "\n")
 
-	return m.agent.Unsteer()
-}
-
-// completeRun applies the end of a run to the view; every event is already
-// applied.
-func (m *model) completeRun(err error) {
-	m.transcript.complete()
-	// A cancelled run ends the asker's wait without a submit, so the form is
-	// dropped here rather than by finishAsk.
-	m.ask.clear()
-	if m.quitting {
-		m.composer.blur()
-	} else {
-		m.composer.focus()
-	}
-
-	if err != nil {
-		m.transcript.add(block{kind: blockNotice, text: agent.ErrorText(err)})
-	}
-}
-
-// cycleThinking moves to the next thinking level and passes it to the agent.
-func (m *model) cycleThinking() {
-	next := thinkingLevels[0]
-	for i, level := range thinkingLevels {
-		if level == m.thinking {
-			next = thinkingLevels[(i+1)%len(thinkingLevels)]
-
-			break
-		}
-	}
-
-	m.thinking = next
-	if m.agent != nil {
-		m.agent.SetReasoningEffort(next)
-	}
-}
-
-// newAgent builds the agent bound to whichever transcript the model is on,
-// which is what /resume changes.
-func (m *model) newAgent() *agent.Agent {
-	return m.spawn(m.events.push, asker(m.prog))
+	return l.out
 }

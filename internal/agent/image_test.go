@@ -149,47 +149,9 @@ func admittedHistory(image openai.ImagePart) []openai.Message {
 	}
 }
 
-func TestAdmissionPrunesOldImagesFirst(t *testing.T) {
+func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 	p := &fakeProvider{}
 	a, events := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 2})
-	old := imageOf("/tmp/old.png", 9<<20)
-	a.messages = admittedHistory(old)
-	before := len(a.messages)
-
-	out, isErr := a.admit(context.Background(), openai.ToolOutput{Text: "PNG image: 4x4", Images: []openai.ImagePart{imageOf("/tmp/new.png", 8<<20)}}, false)
-	if isErr || len(out.Images) != 1 {
-		t.Fatalf("admit = %+v, %v; want the candidate accepted", len(out.Images), isErr)
-	}
-	if len(p.reqs) != 0 {
-		t.Fatalf("provider requests = %d, want none: dropping an answered image is free", len(p.reqs))
-	}
-	if len(a.messages) != before {
-		t.Fatalf("history length = %d, want every message kept", len(a.messages))
-	}
-	if r := a.messages[2].Results[0]; len(r.Images) != 0 || !strings.HasPrefix(r.Content, prunedPrefix) || !strings.Contains(r.Content, "1 image") {
-		t.Fatalf("old result = %+v, want a stub", r)
-	}
-	if n, _ := a.activeImages(); n != 0 {
-		t.Fatalf("active images = %d after pruning, want none before the candidate", n)
-	}
-	var stubs int
-	for _, e := range *events {
-		if e.Kind == EventNotice && e.Notice.Kind == NoticeCompacted {
-			stubs += len(e.Notice.Compaction.Stubs)
-		}
-	}
-	if stubs != 1 {
-		t.Fatalf("pruning notices name %d stubs, want 1", stubs)
-	}
-}
-
-func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("summarizer down")}}}
-	a, events := newTestAgent(t, p, nil, 5)
-	// The whole transcript is the kept tail, so neither tier can drop the old
-	// image.
-	tune(a, agentOpts{keepMessages: 8})
 	old := imageOf("/tmp/old.png", 9<<20)
 	a.messages = admittedHistory(old)
 	before := len(a.messages)
@@ -205,7 +167,7 @@ func TestAdmissionRejectionKeepsHistoryIntact(t *testing.T) {
 		t.Fatalf("history length = %d, want %d", len(a.messages), before)
 	}
 	if len(a.messages[2].Results[0].Images) != 1 || !bytes.Equal(a.messages[2].Results[0].Images[0].Data, old.Data) {
-		t.Fatal("the old image was dropped by a failed compaction")
+		t.Fatal("the old image was dropped")
 	}
 	for _, e := range *events {
 		if e.Kind == EventNotice {
@@ -240,123 +202,6 @@ func TestSessionRecordsNoImageData(t *testing.T) {
 	// The result text still names what was read, which is all a resume needs.
 	if !strings.Contains(written, "/tmp/shot.png") {
 		t.Fatalf("session lacks the read's own text: %s", written)
-	}
-}
-
-func TestCompactionSummarizesImagesAndKeepsRecentOnes(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "summary"}}}}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 3})
-
-	old := imageOf("/tmp/old.png", 128)
-	recent := imageOf("/tmp/recent.png", 256)
-	a.messages = []openai.Message{
-		{Role: openai.RoleUser, Text: "start"},
-		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
-		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "PNG image: 4x4", Images: []openai.ImagePart{old}}}},
-		{Role: openai.RoleUser, Text: "middle"},
-		{Role: openai.RoleAssistant, Text: "ok"},
-		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c2", Content: "text"}}},
-		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c3", Content: "PNG image: 4x4", Images: []openai.ImagePart{recent}}}},
-		{Role: openai.RoleUser, Text: "now"},
-		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c4", Name: "read"}}},
-	}
-
-	if _, err := a.compact(context.Background()); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	if len(p.reqs) != 1 {
-		t.Fatalf("requests = %d, want one summary", len(p.reqs))
-	}
-	// The summarizer reads the compacted image's metadata line, never its
-	// pixels; the retained image is untouched.
-	text := p.reqs[0].Messages[0].Text
-	if !strings.Contains(text, `/tmp/old.png`) || !strings.Contains(text, "PNG image: 4x4") {
-		t.Fatalf("summary text = %q, want the compacted image's metadata", text)
-	}
-	if strings.Contains(text, `/tmp/recent.png`) {
-		t.Fatalf("summary text = %q, want only the compacted head", text)
-	}
-
-	n, _ := a.activeImages()
-	if n != 1 {
-		t.Fatalf("active images = %d, want the retained one", n)
-	}
-	if len(a.messages) < 2 {
-		t.Fatalf("history = %+v", a.messages)
-	}
-	kept := false
-	for _, m := range a.messages {
-		for _, r := range m.Results {
-			for _, p := range r.Images {
-				kept = kept || bytes.Equal(p.Data, recent.Data)
-			}
-		}
-	}
-	if !kept {
-		t.Fatal("the recent image did not survive the compaction")
-	}
-}
-
-func TestCompactionFailureLeavesImagesAlone(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("boom")}}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 1})
-	old := imageOf("/tmp/old.png", 128)
-	a.messages = admittedHistory(old)
-
-	if _, err := a.compact(context.Background()); err == nil {
-		t.Fatal("compact succeeded, want the summarizer error")
-	}
-	if n, _ := a.activeImages(); n != 1 {
-		t.Fatalf("active images = %d, want the original one", n)
-	}
-	if len(a.messages) != 8 {
-		t.Fatalf("history length = %d, want it untouched", len(a.messages))
-	}
-}
-
-func TestRequestTooLargeGetsOneCompaction(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
-		{chunks: []openai.Chunk{{Text: "summary"}}},
-		{chunks: []openai.Chunk{{Text: "done"}}},
-	}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 2})
-	a.messages = history()
-
-	if err := a.Run(context.Background(), "continue"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(p.reqs) != 3 {
-		t.Fatalf("requests = %d, want the failed step, the summary and the retry", len(p.reqs))
-	}
-	if p.reqs[1].ReasoningEffort != "low" || len(p.reqs[1].Messages) != 1 {
-		t.Fatalf("summary request = %+v", p.reqs[1])
-	}
-	if p.reqs[2].Messages[0].Role != openai.RoleSystem || !strings.Contains(p.reqs[2].Messages[0].Text, "Summary of") {
-		t.Fatalf("retry messages = %+v, want the summary at the head", p.reqs[2].Messages)
-	}
-}
-
-func TestRequestTooLargeRetryIsBounded(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
-		{chunks: []openai.Chunk{{Text: "summary"}}},
-		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
-		{chunks: []openai.Chunk{{Text: "never"}}},
-	}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 2})
-	a.messages = history()
-
-	err := a.Run(context.Background(), "continue")
-	if !errors.Is(err, openai.ErrRequestTooLarge) {
-		t.Fatalf("error = %v, want ErrRequestTooLarge", err)
-	}
-	if len(p.reqs) != 3 {
-		t.Fatalf("requests = %d, want no unbounded recovery", len(p.reqs))
 	}
 }
 
@@ -400,5 +245,26 @@ func TestImageSnapshotSurvivesSourceDeletion(t *testing.T) {
 	images := p.reqs[2].Messages[2].Results[0].Images
 	if len(images) != 1 || !bytes.Equal(images[0].Data, want) {
 		t.Fatalf("replayed images = %d, want the original snapshot", len(images))
+	}
+}
+
+// A request the provider rejects as too large ends the run with the advice to
+// start over: nothing is summarized behind the user's back.
+func TestRequestTooLargeEndsTheRun(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{streamErr: fmt.Errorf("provider: %w", openai.ErrRequestTooLarge)},
+		{chunks: []openai.Chunk{{Text: "never"}}},
+	}}
+	a, _ := newTestAgent(t, p, nil, 5)
+
+	err := a.Run(context.Background(), "continue")
+	if !errors.Is(err, openai.ErrRequestTooLarge) {
+		t.Fatalf("error = %v, want ErrRequestTooLarge", err)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want the one that failed", len(p.reqs))
+	}
+	if got := ErrorText(err); !strings.Contains(got, "/new") {
+		t.Fatalf("ErrorText = %q, want it to point at /new", got)
 	}
 }

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -11,75 +10,18 @@ import (
 	"github.com/xrzks/tau/internal/openai"
 )
 
-// A resumed compaction rebuilds the same active context the live loop had, not
-// merely the same message count.
-func TestLoadSessionRebuildsCompactedContext(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "the parser is in place"}}}}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	tune(a, agentOpts{keepMessages: 2})
-	a.messages = turn([]openai.Message{{Role: openai.RoleUser, Text: "implement the parser"}}, 0)
-
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	attachSession(a, s)
-	// The live compaction records the messages before it and the marker after.
-	for _, m := range a.messages {
-		if err := s.Record(m); err != nil {
-			t.Fatalf("Record: %v", err)
-		}
-	}
-	if _, err := a.Compact(context.Background()); err != nil {
-		t.Fatalf("Compact: %v", err)
-	}
-
-	replay, err := LoadSession(&buf)
-	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
-	}
-	if len(replay.Messages) != len(a.messages) {
-		t.Fatalf("messages = %d, want %d", len(replay.Messages), len(a.messages))
-	}
-	for i := range a.messages {
-		if got, want := replay.Messages[i], a.messages[i]; got.Role != want.Role || got.Text != want.Text ||
-			len(got.Calls) != len(want.Calls) || len(got.Results) != len(want.Results) {
-			t.Fatalf("message %d = %+v, want %+v", i, got, want)
-		}
-	}
-	if !strings.Contains(replay.Messages[0].Text, "the parser is in place") {
-		t.Fatalf("summary = %q, want the model's replacement text", replay.Messages[0].Text)
-	}
-}
-
-// The marker itself has to carry the summary: counts alone cannot rebuild the
-// context.
-func TestCompactionRecordCarriesSummary(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	if err := s.RecordCompaction(SessionCompaction{Removed: 4, Kept: 2, Summary: "what happened", Task: true}); err != nil {
-		t.Fatalf("RecordCompaction: %v", err)
-	}
-
-	var marker map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &marker); err != nil {
-		t.Fatalf("marker: %v", err)
-	}
-	if marker["type"] != "compact" || marker["summary"] != "what happened" || marker["task"] != true {
-		t.Fatalf("marker = %v", marker)
-	}
-}
-
-// A transcript written before summaries were recorded cannot be replayed
-// exactly, so it is refused rather than guessed at.
-func TestLoadSessionRefusesACompactionWithoutSummary(t *testing.T) {
+// A transcript an older tau compacted cannot be replayed exactly any more, so
+// it is refused rather than guessed at.
+func TestLoadSessionRefusesACompactedTranscript(t *testing.T) {
 	input := strings.Join([]string{
 		`{"v":1,"seq":1,"sid":"s","model":"m","cwd":"/w","type":"meta","read_only":false}`,
 		`{"v":1,"seq":2,"sid":"s","model":"m","cwd":"/w","role":"user","text":"hi"}`,
-		`{"v":1,"seq":3,"sid":"s","model":"m","cwd":"/w","type":"compact","removed":1,"kept":0}`,
+		`{"v":1,"seq":3,"sid":"s","model":"m","cwd":"/w","type":"compact","removed":1,"kept":0,"summary":"x"}`,
 	}, "\n")
 
 	_, err := LoadSession(strings.NewReader(input))
-	if err == nil || !strings.Contains(err.Error(), "no recorded summary") {
-		t.Fatalf("LoadSession = %v, want a missing-summary error", err)
+	if err == nil || !strings.Contains(err.Error(), "can no longer be continued") {
+		t.Fatalf("LoadSession = %v, want a refusal", err)
 	}
 }
 
@@ -116,8 +58,8 @@ func TestLoadSessionRestoresConfigChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
-	if replay.Effort != "max" || !replay.ReadOnly || !replay.ReadOnlySet {
-		t.Fatalf("config = effort %q read-only %v (%v), want max and true", replay.Effort, replay.ReadOnly, replay.ReadOnlySet)
+	if replay.Effort != "max" {
+		t.Fatalf("effort = %q, want max", replay.Effort)
 	}
 }
 

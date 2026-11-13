@@ -1,760 +1,401 @@
+// Package tui is tau's inline front end: a prompt under the shell line, one
+// status line while a run works, and the question and its answer printed into
+// the terminal's scrollback, where they stay after tau exits.
 package tui
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
-	"charm.land/bubbles/v2/viewport"
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
-	cmd "github.com/xrzks/tau/internal/command"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// Options wires the TUI to the agent factory.
+// Options wires the front end to the agent factory.
 type Options struct {
 	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	Model    string
-	// ReasoningEffort is shown next to the model name.
+	// ReasoningEffort is the thinking level ctrl+t cycles from.
 	ReasoningEffort string
-	// Skills are the user-level skills /skill can list and load.
-	Skills []agent.Skill
-	// Mode is the session's read-only switch, shared with the tool set so /ro changes
-	// what the next call does.
-	Mode *tool.Mode
-	// Notice starts the transcript with a single notice, before any turn.
-	Notice string
-	// History is a resumed conversation to show before the first new turn.
-	History []openai.Message
-	// Notices follow the restored history, so a resume note sits where the
-	// conversation stopped.
+	// Notices are printed once, before the prompt: the sandbox state and a
+	// resume.
 	Notices []string
-	// Usage is the last token accounting carried by the resumed session.
-	Usage *openai.Usage
-	// Sessions lists the transcripts recorded in the working directory, newest
-	// first, for /resume.
-	Sessions func() ([]agent.SessionSummary, error)
-	// Resume switches to another transcript and returns what to redraw from it,
-	// plus the notices that describe the switch.
-	Resume func(id string) (*agent.Replay, []string, error)
+	// History is a resumed conversation; its last exchange is printed so the
+	// follow-up has something to follow.
+	History []openai.Message
+	// First is a question to send as soon as the prompt is up.
+	First string
 }
 
-type model struct {
-	ctx  context.Context
-	prog *tea.Program
+// thinkingLevels are the effort levels ctrl+t cycles through, in increasing
+// order.
+var thinkingLevels = []string{"low", "high", "max"}
 
-	agent *agent.Agent
-	name  string
-	// thinking is the provider's reasoning level, shown beside the model.
-	thinking string
-	dir      string
-
-	width  int
-	height int
-
-	// composer owns the prompt, its completion menu, and the @picker.
-	composer composer
-	// transcript owns the conversation and the cache that renders it.
-	transcript transcript
-	// vp shows the transcript.
-	vp viewport.Model
-
-	// usage is the last step's token accounting, if the provider reported it.
-	usage *openai.Usage
-
-	// skills are the user-level skills /skill offers, loaded once at startup.
-	skills []agent.Skill
-
-	// sessions lists the transcripts /resume offers.
-	sessions func() ([]agent.SessionSummary, error)
-	// picker is the full-screen session list /resume opens.
-	picker resumePicker
-	// resume switches to another transcript; spawn builds the agent bound to it.
-	resume func(id string) (*agent.Replay, []string, error)
-	spawn  func(agent.Events, tool.Asker) *agent.Agent
-
-	// mode is the session's write posture, shared with the tool set.
-	mode *tool.Mode
-
-	// out is the pane ctrl+o opens on a result.
-	out outputPane
-
-	// ask is the form the run is blocked on, shown in place of the prompt.
-	ask askPane
-
-	// run is the state machine of the run in flight.
-	run runner
-	// queued is what the user sent during the run that the model has not read
-	// yet, oldest first.
-	queued []string
-
-	// events carries the agent's events to the program, off the event loop.
-	events *eventPump
-
-	quitting bool
-
-	spinner int
-
-	ctrlC     int
-	lastCtrlC time.Time
-}
-
-type spinnerTickMsg struct{}
-
-// spinnerFrames drive the busy indicator.
+// spinnerFrames drive the status line.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const spinnerInterval = 100 * time.Millisecond
 
-// thinkingLevels are the effort levels --reasoning-effort accepts, in increasing
-// order.
-var thinkingLevels = []string{"low", "high", "max"}
+// fallbackWidth is used before the terminal has reported its size.
+const fallbackWidth = 80
 
-// The transcript runs edge to edge: no blank rows above it or above the input
-// rule.
-func spinnerTick() tea.Cmd {
-	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+type spinnerTickMsg struct{}
+
+// eventMsg carries one loop event.
+type eventMsg struct{ event agent.Event }
+
+// startMsg sends the question tau was started with.
+type startMsg struct{ text string }
+
+type model struct {
+	ctx  context.Context
+	opts Options
+
+	agent  *agent.Agent
+	input  textarea.Model
+	width  int
+	height int
+	effort string
+
+	run runner
+	// status names what the run is doing, for the status line.
+	status string
+	// answer is the text streamed since it was last printed.
+	answer strings.Builder
+	// live caches the rendered tail of answer.
+	live liveRender
+
+	ask askPane
+
+	// events carries the agent's events to the program, and out carries what
+	// is printed into scrollback, each from its own goroutine and in order.
+	events *eventPump
+	out    *printer
+
+	started  bool
+	quitting bool
+	spinner  int
 }
 
-func newModel(ctx context.Context, name string) *model {
+func newModel(ctx context.Context, opts Options) *model {
+	in := textarea.New()
+	in.ShowLineNumbers = false
+	in.DynamicHeight = true
+	in.MinHeight = 1
+	in.MaxHeight = 8
+	in.MaxContentHeight = 10000
+	in.SetStyles(inputStyles())
+	in.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "› "
+		}
+
+		return "  "
+	})
+	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	in.Focus()
+
 	return &model{
-		ctx:      ctx,
-		name:     name,
-		dir:      workingDirName(),
-		composer: newComposer(),
-		vp:       newViewport(),
-		out:      newOutputPane(),
-		events:   newEventPump(),
+		ctx:    ctx,
+		opts:   opts,
+		input:  in,
+		effort: opts.ReasoningEffort,
+		events: newEventPump(),
+		out:    newPrinter(),
 	}
-}
-
-// newViewport scrolls the transcript.
-func newViewport() viewport.Model {
-	vp := viewport.New()
-	vp.SoftWrap = false
-	vp.SetHorizontalStep(0)
-	vp.MouseWheelDelta = 1
-	vp.KeyMap = viewport.KeyMap{
-		PageUp:       key.NewBinding(key.WithKeys("pgup")),
-		PageDown:     key.NewBinding(key.WithKeys("pgdown")),
-		HalfPageUp:   key.NewBinding(key.WithKeys("ctrl+u")),
-		HalfPageDown: key.NewBinding(key.WithKeys("ctrl+d")),
-	}
-
-	return vp
-}
-
-// workingDirName is the last element of the process working directory, which
-// identifies the project without spending the status line's width on a path.
-func workingDirName() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-
-	return filepath.Base(dir)
 }
 
 func (m *model) Init() tea.Cmd { return nil }
 
 // Update handles one message.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	before := m.composer.value()
-	_, wasMention := m.composer.mention()
-
-	run, refresh := m.handle(msg, before)
-	if !refresh {
-		return m, run
-	}
-
-	return m, tea.Batch(run, m.refreshFileList(before, wasMention))
-}
-
-// handle applies one message and reports whether the prompt may have changed,
-// which is what decides the file picker refresh.
-func (m *model) handle(msg tea.Msg, before string) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.composer.setWidth(max(1, m.width))
+		m.input.SetWidth(max(1, m.width))
 		if m.ask.open {
 			m.ask.resize(m.askWidth(), m.height)
 		}
-		return nil, false
+		if !m.started {
+			// The first size is the first moment anything can be laid out, so
+			// the startup notices and the first question wait for it.
+			m.started = true
+			return m, m.start()
+		}
+		return m, nil
+
+	case startMsg:
+		return m, m.submit(msg.text)
 
 	case askMsg:
-		return m.startAsk(msg), false
+		return m, m.startAsk(msg)
 
 	case eventMsg:
-		return m.handleEvent(msg.event), false
-
-	case textFlushMsg:
-		m.transcript.flushTick()
-		return nil, false
-
-	case filesListedMsg:
-		if !m.quitting {
-			m.composer.acceptFiles(msg)
-		}
-		return nil, false
+		return m, m.handleEvent(msg.event)
 
 	case spinnerTickMsg:
-		// Ticks are re-armed from here, so dropping one after the run ends is
-		// what stops the animation.
-		if !m.busy() || m.quitting {
-			return nil, false
+		if !m.run.busy() {
+			return m, nil
 		}
 		m.spinner = (m.spinner + 1) % len(spinnerFrames)
-		return spinnerTick(), false
-
-	case tea.PasteMsg:
-		// A pasted answer belongs to the question form when one is open.
-		if m.ask.open {
-			return m.updateAsk(msg), false
-		}
-		if m.picker.open {
-			// A paste is meant as a search, wherever the picker was.
-			m.picker.searching = true
-			m.picker.setFilter(m.picker.filter + strings.ReplaceAll(msg.Content, "\n", " "))
-			return nil, false
-		}
-		m.composer.insert(msg.Content)
-		return nil, true
-
-	case tea.PasteStartMsg, tea.PasteEndMsg:
-		return nil, false
+		return m, spinnerTick()
 
 	case tea.KeyPressMsg:
-		if cmd, handled := m.handleKey(msg); handled {
-			return cmd, true
-		}
-		// Editing the name reopens the menu from the top.
-		m.composer.resetHighlight()
-		return m.composer.update(msg), true
-
-	case tea.MouseWheelMsg:
-		// The wheel drives whichever view is on screen.
-		if m.picker.open {
-			switch msg.Button {
-			case tea.MouseWheelUp:
-				m.picker.move(-1)
-			case tea.MouseWheelDown:
-				m.picker.move(1)
-			}
-			return nil, false
-		}
-		if m.out.open {
-			m.out.vp, _ = m.out.vp.Update(msg)
-			return nil, false
-		}
-		m.vp, _ = m.vp.Update(msg)
-		return nil, false
+		return m, m.handleKey(msg)
 	}
 
-	// Everything the form dispatches to itself — cursor blinks, its own next
-	// and submit steps — arrives as a message, not a key, and a form that never
-	// sees one stalls.
 	if m.ask.open {
-		return m.updateAsk(msg), false
+		return m, m.updateAsk(msg)
+	}
+	if !m.run.busy() {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
 	}
 
-	cmd := m.composer.update(msg)
-	// Textarea clipboard commands deliver their own messages, not PasteMsg.
-	if m.composer.value() != before {
-		m.composer.resetHighlight()
-		return cmd, true
-	}
-
-	return cmd, false
+	return m, nil
 }
 
-// refreshFileList schedules discovery for the picker.
-func (m *model) refreshFileList(previousValue string, wasMention bool) tea.Cmd {
-	if m.busy() || m.quitting {
-		m.composer.cancelFiles()
+// start prints what the session starts with and sends the first question.
+func (m *model) start() tea.Cmd {
+	for _, n := range m.opts.Notices {
+		m.print(noteLine(n))
+	}
+	if q, a := lastExchange(m.opts.History); q != "" {
+		m.printQuestion(q)
+		m.printAnswer(a)
+	}
+	if m.opts.First == "" {
 		return nil
 	}
 
-	return m.composer.refreshFiles(m.ctx, previousValue, wasMention)
+	return func() tea.Msg { return startMsg{text: m.opts.First} }
 }
 
-// completions is the menu's contents, or nothing while a run owns the screen.
-func (m *model) completions() []completion {
-	if m.busy() {
-		return nil
-	}
-
-	return m.composer.completions(m.skills, m.readOnlySuggestion())
-}
-
-// readOnlySuggestion is the /ro sub-command the menu offers: the mode that is not
-// current, so accepting it always changes something.
-func (m *model) readOnlySuggestion() completion {
-	switch {
-	case !m.mode.Available():
-		return completion{}
-	case m.readOnly():
-		return completion{name: "ro:off", desc: "turn read-only mode off", kind: completionCommand}
-	default:
-		return completion{name: "ro:on", desc: "turn read-only mode on", kind: completionCommand}
-	}
-}
-
-func (m *model) selectedCompletion() (completion, bool) {
-	return m.composer.selectedCompletion(m.completions())
-}
-
-func (m *model) acceptCompletion() bool {
-	return m.composer.acceptCompletion(m.completions())
-}
-
-func (m *model) moveCompletion(delta int) bool {
-	return m.composer.moveCompletion(delta, len(m.completions()))
-}
-
-// completionLines renders the menu; it is empty while a run is live, since
-// completions closes it.
-func (m *model) completionLines(width int) []string {
-	return m.composer.menuLines(width, m.completions())
-}
-
-func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
-	// A form owns the input area while it is open: every key but ctrl+c goes to
-	// it, because the form's own next and submit steps arrive as messages, and a
-	// key it never sees leaves it one step short.
+// handleKey routes one key.
+func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.ask.open {
-		return m.askKey(msg), true
-	}
-	// The session picker covers the screen, so it takes the keys the prompt
-	// would.
-	if m.picker.open {
-		if cmd, handled := m.pickerKey(msg); handled {
-			return cmd, true
-		}
-	}
-	// The result pane owns the keys that scroll and close it, and it sees them
-	// first: esc must close the pane rather than cancel the run behind it.
-	if m.out.open {
-		if cmd, handled := m.outputKey(msg); handled {
-			return cmd, true
-		}
-	}
-	if msg.String() == "ctrl+o" {
-		m.showOutput()
-
-		return nil, true
+		return m.askKey(msg)
 	}
 
 	switch msg.String() {
 	case "ctrl+c":
-		return m.ctrlCKey(), true
+		switch {
+		case m.run.busy():
+			m.run.interrupt()
+		case m.input.Value() != "":
+			m.input.Reset()
+		default:
+			return m.quit()
+		}
+		return nil
+
+	case "ctrl+d":
+		if !m.run.busy() && m.input.Value() == "" {
+			return m.quit()
+		}
 
 	case "esc":
-		if m.busy() {
+		if m.run.busy() {
 			m.run.interrupt()
-			return nil, true
+		} else {
+			m.input.Reset()
 		}
-		if m.composer.value() != "" {
-			m.composer.reset()
-		}
-		return nil, true
-
-	case "pgup", "pgdown":
-		// Page keys work while a run is live, so they are handled before the
-		// prompt sees them.
-		m.vp, _ = m.vp.Update(msg)
-		return nil, true
-
-	case "ctrl+u", "ctrl+d":
-		// These only scroll when the prompt cannot use them.
-		if m.composer.value() != "" {
-			return nil, false
-		}
-		m.vp, _ = m.vp.Update(msg)
-		return nil, true
-
-	case "enter":
-		// A prompt sent during a run goes to the run, which reads it once the
-		// calls it is making are answered.
-		if m.busy() {
-			m.steer()
-			return nil, true
-		}
-		value := m.composer.value()
-		if strings.TrimSpace(value) == "" {
-			return nil, true
-		}
-		if parsed, ok := cmd.Parse(value); ok {
-			if run, handled := m.runCommand(parsed); handled {
-				return run, true
-			}
-		}
-		m.composer.reset()
-		return m.startRun(value), true
-
-	case "ctrl+r":
-		m.setReadOnly(!m.readOnly())
-		return nil, true
+		return nil
 
 	case "ctrl+t":
-		// The next request carries the new level; a live run keeps the one it started
-		// with.
-		if m.busy() {
-			return nil, true
+		// The run reads the effort as it goes, so it changes between runs only.
+		if !m.run.busy() {
+			m.cycleThinking()
 		}
-		m.cycleThinking()
-		return nil, true
+		return nil
 
-	case "tab":
-		// Tab completes the highlighted row.
-		return nil, m.acceptCompletion()
-
-	case "up", "down":
-		// The menu owns the arrows while it is open, so the highlight cannot
-		// be skipped by moving the caret through a one-line prompt.
-		delta := 1
-		if msg.String() == "up" {
-			delta = -1
+	case "enter":
+		if m.run.busy() {
+			return nil
 		}
-		return nil, m.moveCompletion(delta)
-
-	case "shift+enter", "alt+enter", "ctrl+j":
-		m.composer.insert("\n")
-		return nil, true
+		text := m.input.Value()
+		m.input.Reset()
+		return m.submit(text)
 	}
 
-	return nil, false
+	if m.run.busy() {
+		return nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+
+	return cmd
 }
 
-func (m *model) ctrlCKey() tea.Cmd {
-	now := time.Now()
-	if now.Sub(m.lastCtrlC) > 2*time.Second {
-		m.ctrlC = 0
-	}
-	m.ctrlC++
-	m.lastCtrlC = now
-
-	if m.busy() {
-		m.run.interrupt()
-	}
-	if m.ctrlC >= 2 {
+// submit runs one prompt: a command, or a question for the model.
+func (m *model) submit(text string) tea.Cmd {
+	text = strings.TrimSpace(text)
+	switch {
+	case text == "":
+		return nil
+	case text == "/exit" || text == "/quit":
 		return m.quit()
+	case text == "/new" || strings.HasPrefix(text, "/new "):
+		m.agent.Reset()
+		m.print(noteLine("new conversation"))
+		text = strings.TrimSpace(strings.TrimPrefix(text, "/new"))
+		if text == "" {
+			return nil
+		}
 	}
+
+	m.printQuestion(text)
+
+	return m.startRun(text)
+}
+
+// quit leaves the prompt once everything queued for scrollback is printed.
+func (m *model) quit() tea.Cmd {
+	m.quitting = true
+	m.run.interrupt()
+	m.out.quit()
 
 	return nil
 }
 
-func (m *model) quit() tea.Cmd {
-	if m.quitting {
+// cycleThinking moves to the next thinking level, passes it to the agent and
+// says so: nothing on screen shows the level otherwise.
+func (m *model) cycleThinking() {
+	next := thinkingLevels[0]
+	for i, level := range thinkingLevels {
+		if level == m.effort {
+			next = thinkingLevels[(i+1)%len(thinkingLevels)]
+
+			break
+		}
+	}
+	m.effort = next
+	m.agent.SetReasoningEffort(next)
+	m.print(noteLine("thinking: " + next))
+}
+
+// View draws the live region under the scrollback: the form, the status line,
+// the answer as it streams, or the prompt.
+func (m *model) View() tea.View {
+	switch {
+	case m.quitting:
+		// Whatever is drawn last stays on screen, and the scrollback above it
+		// already says everything.
+		return tea.NewView("")
+	case m.ask.open:
+		return tea.NewView(m.ask.view())
+	case m.run.busy() && m.answer.Len() > 0:
+		return tea.NewView(m.live.tail(m.answer.String(), m.renderWidth(), max(1, m.height-1)))
+	case m.run.busy():
+		line := styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(m.status)
+		return tea.NewView(ansi.Truncate(line, max(1, m.width), "…"))
+	}
+
+	return tea.NewView(m.input.View())
+}
+
+// renderWidth is the width the answer is laid out in.
+func (m *model) renderWidth() int {
+	if m.width <= 0 {
+		return fallbackWidth
+	}
+
+	return m.width
+}
+
+// print queues lines for the scrollback.
+func (m *model) print(lines ...string) {
+	m.out.push(strings.Join(lines, "\n"))
+}
+
+// printQuestion echoes a question into the scrollback the way it was typed.
+func (m *model) printQuestion(text string) {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		mark := "  "
+		if i == 0 {
+			mark = "› "
+		}
+		lines[i] = styleQuestionMark.Render(mark) + styleQuestion.Render(line)
+	}
+	m.print(lines...)
+}
+
+// printAnswer renders Markdown into the scrollback, followed by a blank line
+// that separates it from the next question.
+func (m *model) printAnswer(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	m.print(append(renderMarkdown(text, m.renderWidth()), "")...)
+}
+
+// noteLine is a quiet line about the session, not part of an answer.
+func noteLine(text string) string {
+	return styleNoteMark.Render("· ") + styleNoteText.Render(text)
+}
+
+// errorLine reports a run that failed.
+func errorLine(text string) string {
+	return styleNoticeMark.Render("✗ ") + styleNoticeText.Render(text)
+}
+
+// lastExchange is the last question in a conversation and the answer the model
+// gave it.
+func lastExchange(history []openai.Message) (string, string) {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != openai.RoleUser {
+			continue
+		}
+		var answer strings.Builder
+		for _, m := range history[i+1:] {
+			if m.Role == openai.RoleAssistant && strings.TrimSpace(m.Text) != "" {
+				answer.Reset()
+				answer.WriteString(m.Text)
+			}
+		}
+
+		return history[i].Text, answer.String()
+	}
+
+	return "", ""
+}
+
+func spinnerTick() tea.Cmd {
+	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+}
+
+// Run starts the prompt and returns when the user leaves it.
+func Run(opts Options) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m := newModel(ctx, opts)
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())))
+	m.agent = opts.NewAgent(m.events.push, asker(p))
+
+	done := make(chan struct{})
+	defer close(done)
+	go m.events.run(done, func(e agent.Event) { p.Send(eventMsg{event: e}) })
+	go m.out.run(done, p.Println, p.Quit)
+
+	_, err := p.Run()
+	if errors.Is(err, tea.ErrProgramKilled) {
 		return nil
 	}
-	m.quitting = true
-	m.flushText()
-	m.hideOutput()
-	m.run.interrupt()
 
-	return tea.Quit
-}
-
-// View renders the whole screen.
-func (m *model) View() tea.View {
-	if m.quitting {
-		return tea.NewView("")
-	}
-
-	if m.picker.open {
-		rows, cursor := m.pickerRows(time.Now())
-		v := m.newView(rows)
-		v.Cursor = cursor
-
-		return v
-	}
-
-	rows, inputTop := m.layout()
-	v := m.newView(rows)
-
-	if c := m.composer.cursor(); c != nil {
-		c.X = clamp(c.X, 0, max(0, m.width-1))
-		c.Y += inputTop
-		if c.Y >= 0 && c.Y < m.height {
-			v.Cursor = c
-		}
-	}
-
-	return v
-}
-
-// newView wraps the rendered rows in the program's screen settings.
-func (m *model) newView(rows []string) tea.View {
-	v := tea.NewView(strings.Join(rows, "\n"))
-	v.AltScreen = true
-	// No background colour is set, so the terminal keeps its own and the cells
-	// the app never paints stay transparent. The foreground is still the theme's
-	// text, so whatever the terminal draws with the default pen is readable.
-	v.ForegroundColor = colText
-	// Cell motion enables the wheel; the cost is native click-drag selection,
-	// which most terminals keep on shift+drag.
-	v.MouseMode = tea.MouseModeCellMotion
-
-	return v
-}
-
-// renderLines is the transcript at the current width and phase.
-func (m *model) renderLines() ([]string, bool) {
-	return m.transcript.lines(max(1, m.width), m.streaming())
-}
-
-func (m *model) layout() ([]string, int) {
-	inputLines := m.inputLines()
-	menu := m.completionLines(max(1, m.width))
-	queued := m.queuedLines(max(1, m.width))
-	contentH := m.contentHFor(len(inputLines) + len(menu) + len(queued))
-
-	rows := make([]string, 0, m.height)
-	if m.out.open {
-		// The pane takes the transcript's rows rather than covering the prompt:
-		// the prompt keeps its place, and the run keeps going behind it.
-		rows = append(rows, m.outputRows(contentH)...)
-	} else if contentH > 0 {
-		// Following the tail is a decision made before the content is
-		// replaced, so streaming output scrolls and a user who scrolled away
-		// stays put.
-		atBottom := m.vp.AtBottom()
-		m.vp.SetWidth(max(1, m.width))
-		m.vp.SetHeight(contentH)
-		lines, changed := m.renderLines()
-		if changed {
-			m.vp.SetContentLines(lines)
-		}
-		if atBottom || m.vp.PastBottom() {
-			m.vp.GotoBottom()
-		}
-		for _, line := range strings.Split(m.vp.View(), "\n") {
-			rows = append(rows, padLine(line, m.width))
-		}
-	}
-
-	rule := styleRule.Render(strings.Repeat("─", max(0, m.width)))
-	topRule := rule
-	switch {
-	case m.ask.open:
-		// A form open means the run is waiting, not working, so the rule names
-		// the questions instead of carrying the busy indicator.
-		topRule = ruleWithLabel(m.width, m.ask.label())
-	case m.busy():
-		// The indicator lives inside the rule that opens the input area.
-		topRule = ruleWithLabel(m.width, m.indicatorLine())
-	}
-	rows = append(rows, padLine("", m.width))
-	rows = append(rows, queued...)
-	rows = append(rows, topRule)
-	rows = append(rows, menu...)
-
-	inputTop := len(rows)
-	for _, line := range inputLines {
-		rows = append(rows, pad(strings.TrimRight(line, " "), m.width))
-	}
-
-	rows = append(rows, rule)
-	rows = append(rows, padLine(m.statusLine(), m.width))
-
-	// A terminal too short for the prompt and the chrome is clipped at the
-	// bottom instead of scrolling the alt screen.
-	if len(rows) > m.height {
-		rows = rows[:max(0, m.height)]
-	}
-
-	return rows, inputTop
-}
-
-// queuedLines lists, one row each, the messages the run has not read yet. They
-// sit above the input rule rather than in the transcript, which only shows a
-// message once the model reads it, at the point it does.
-func (m *model) queuedLines(width int) []string {
-	rows := make([]string, 0, len(m.queued))
-	for _, text := range m.queued {
-		// The label stays whole; the message gives up the width.
-		const mark, label = "› ", " · queued"
-		first, _, more := strings.Cut(strings.TrimSpace(text), "\n")
-		if more {
-			first += " …"
-		}
-		first = ansi.Truncate(first, max(1, width-len(mark)-len(label)), "…")
-		row := styleNoteMark.Render(mark) + styleNoteText.Render(first) + styleIndicator.Render(label)
-		rows = append(rows, padLine(row, width))
-	}
-
-	return rows
-}
-
-// inputLines is what fills the input area: the prompt, or the question form
-// while the ask tool is waiting on the user.
-func (m *model) inputLines() []string {
-	if m.ask.open {
-		return m.ask.lines()
-	}
-
-	return m.composer.lines()
-}
-
-// indicatorLine is the busy indicator: an animated frame plus what the run is
-// currently doing, drawn into the rule above the input, so it never scrolls away
-// and never touches the transcript.
-func (m *model) indicatorLine() string {
-	frame := spinnerFrames[m.spinner%len(spinnerFrames)]
-
-	label := "Working"
-	activity := ""
-	switch m.run.phase {
-	case runThinking:
-		label = "Thinking"
-	case runTool:
-		activity = m.transcript.lastToolName()
-	}
-
-	line := styleSpinner.Render(frame) + styleIndicator.Render(" "+label)
-	if activity != "" {
-		line += styleIndicator.Render(" · ") + styleIndicatorTool.Render(activity)
-	}
-
-	return line
-}
-
-func (m *model) statusLine() string {
-	return m.statusLineAt(time.Now())
-}
-
-func (m *model) statusLineAt(now time.Time) string {
-	var left []string
-	if m.dir != "" {
-		left = append(left, styleStatusName.Render(m.dir))
-	}
-	// Read-only is a session property that outlives /new, so it belongs with the
-	// other facts about the session, not with the model readouts.
-	if m.readOnly() {
-		left = append(left, styleStatusPeak.Render("read-only"))
-	}
-	if m.usage != nil {
-		left = append(left, styleStatusStat.Render(formatTokens(m.usage.In+m.usage.Out)+" ctx"))
-	}
-
-	// The right side carries the model readouts, and joinStatus clips the left
-	// side first when the terminal is too narrow for both.
-	var right []string
-	if label := m.pricingLabel(now); label != "" {
-		right = append(right, styleStatusPeak.Render(label))
-	}
-	if m.name != "" {
-		right = append(right, styleStatusModel.Render(m.name))
-	}
-	if m.thinking != "" {
-		right = append(right, styleStatusThinking.Render(m.thinking))
-	}
-
-	return pad(joinStatus(m.width, strings.Join(left, "  "), strings.Join(right, "  ")), m.width)
-}
-
-// formatTokens abbreviates a token count to at most six cells: exact below a
-// thousand, then one decimal for the thousands and millions the status line
-// actually sees.
-func formatTokens(n int) string {
-	switch {
-	case n < 1000:
-		return strconv.Itoa(n)
-	case n < 100_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1000)
-	case n < 1_000_000:
-		return strconv.Itoa(n/1000) + "k"
-	default:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	}
-}
-
-// joinStatus pins right against the right edge of the line, truncating the
-// left side when the two would otherwise collide.
-func joinStatus(width int, left, right string) string {
-	if right == "" {
-		return left
-	}
-
-	rightW := ansi.StringWidth(right)
-	if width <= rightW+1 {
-		return right
-	}
-	if maxLeft := width - rightW - 1; ansi.StringWidth(left) > maxLeft {
-		left = strings.TrimRight(ansi.Truncate(left, maxLeft, ""), " ")
-	}
-
-	return left + strings.Repeat(" ", width-ansi.StringWidth(left)-rightW) + right
-}
-
-// chromeRows is the rows layout spends outside the transcript and the prompt:
-// the blank row above the rule, the two rules, and the status line.
-const chromeRows = 4
-
-// contentHFor is the number of transcript rows that fit on screen, given how
-// many lines the prompt occupies.
-func (m *model) contentHFor(inputLines int) int {
-	return max(0, m.height-inputLines-chromeRows)
-}
-
-// ruleWithLabel draws a full-width rule with the label pinned to the left, one
-// dash in from the edge.
-func ruleWithLabel(width int, label string) string {
-	if width <= 0 {
-		return label
-	}
-
-	lead := styleRule.Render("─ ")
-	used := ansi.StringWidth(lead) + ansi.StringWidth(label) + 1
-	if used > width {
-		label = strings.TrimRight(ansi.Truncate(label, width, ""), " ")
-		return padLine(label, width)
-	}
-
-	return lead + label + " " + styleRule.Render(strings.Repeat("─", width-used))
-}
-
-func padLine(s string, width int) string {
-	// The viewport pads with spaces; drop them so the row is padded once, from
-	// the width of its text.
-	return pad(strings.TrimRight(s, " "), width)
-}
-
-// pad cuts s to width cells and fills the rest of the row with plain spaces, so a
-// new frame overwrites the one before it without painting a background.
-func pad(s string, width int) string {
-	if width <= 0 {
-		return s
-	}
-	row := ansi.Truncate(s, width, "")
-	gap := width - ansi.StringWidth(row)
-	if gap <= 0 {
-		return row
-	}
-
-	return row + strings.Repeat(" ", gap)
-}
-
-func clamp(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-
-	return v
+	return err
 }
 
 // colorProfile picks the profile the renderer downsamples to.
@@ -763,97 +404,16 @@ func colorProfile(env []string) colorprofile.Profile {
 	if p < colorprofile.ANSI {
 		return p // no tty, or TERM=dumb: nothing to upgrade
 	}
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], "COLORTERM="); ok {
+			switch strings.ToLower(v) {
+			case "truecolor", "24bit":
+				return colorprofile.TrueColor
+			}
 
-	switch strings.ToLower(envValue(env, "COLORTERM")) {
-	case "truecolor", "24bit":
-		return colorprofile.TrueColor
+			break
+		}
 	}
 
 	return p
-}
-
-// envValue reads the last of key from a []string environment, as exec does.
-func envValue(env []string, key string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if v, ok := strings.CutPrefix(env[i], key+"="); ok {
-			return v
-		}
-	}
-
-	return ""
-}
-
-// forwardEvents starts the pump that carries the agent's events to the program.
-func (m *model) forwardEvents(ctx context.Context) {
-	go m.events.run(ctx.Done(), func(e agent.Event) { m.prog.Send(eventMsg{event: e}) })
-}
-
-// Run starts the TUI and blocks until the program exits.
-func Run(opts Options) error {
-	if opts.NewAgent == nil {
-		return errors.New("tui: NewAgent is required")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	m := newModel(ctx, opts.Model)
-	m.thinking = opts.ReasoningEffort
-	m.skills = opts.Skills
-	m.mode = opts.Mode
-	m.sessions = opts.Sessions
-	m.resume = opts.Resume
-	m.spawn = opts.NewAgent
-	if opts.Notice != "" {
-		m.transcript.add(block{kind: blockNote, text: opts.Notice})
-	}
-	p := tea.NewProgram(m, tea.WithContext(ctx),
-		tea.WithColorProfile(colorProfile(os.Environ())))
-	m.prog = p
-	m.forwardEvents(ctx)
-	m.agent = m.newAgent()
-	m.restore(opts.History)
-	m.usage = opts.Usage
-	for _, notice := range opts.Notices {
-		m.transcript.add(block{kind: blockNote, text: notice})
-	}
-	m.vp.GotoBottom()
-
-	_, err := p.Run()
-
-	return err
-}
-
-// restore redraws a resumed conversation. Calls are joined to their results by
-// id, and the tool names come from the call that issued them.
-func (m *model) restore(history []openai.Message) {
-	names := make(map[string]string)
-	for _, msg := range history {
-		switch msg.Role {
-		case openai.RoleUser:
-			if msg.Text != "" {
-				m.transcript.add(block{kind: blockUserText, text: msg.Text})
-			}
-
-		case openai.RoleAssistant:
-			if msg.Text != "" {
-				m.transcript.add(block{kind: blockAssistantText, text: msg.Text})
-			}
-			for _, call := range msg.Calls {
-				names[call.ID] = call.Name
-				m.transcript.add(block{
-					kind: blockToolCall,
-					id:   call.ID,
-					name: call.Name,
-					text: m.agent.CallSummary(call.Name, call.Args),
-				})
-			}
-
-		case openai.RoleTool:
-			for _, result := range msg.Results {
-				res := tool.Summarise(names[result.CallID], result.Content, result.IsError)
-				m.transcript.finishCall(result.CallID, result.IsError, res)
-			}
-		}
-	}
 }

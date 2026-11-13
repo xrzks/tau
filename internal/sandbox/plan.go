@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -19,25 +18,31 @@ var sandboxExec = "/usr/bin/sandbox-exec"
 const noSandboxExec = "the sandbox needs /usr/bin/sandbox-exec, which only macOS has; pass --no-sandbox to run without it"
 
 // launch is one resolved sandboxed launch: the paths the profile lets tau
-// write, the paths it keeps unwritable and the arguments tau receives. The
-// sandbox only guards against accidental writes, so nothing is hidden from
-// reading.
+// write, the paths it hides from reading and the arguments tau receives.
 type launch struct {
 	WorkDir string
 	State   string
 	// Binary is this very executable, which is what runs inside the profile.
 	Binary string
+	// Dir is the working directory tau starts in: the launch directory, or the
+	// state directory when the launch directory is hidden.
+	Dir string
 
-	// Writable are the subpaths tau may change: the project, its own state, the
-	// temporary directories and the caches it shares with the host.
+	// Writable are the subpaths tau may change: its own state, which holds the
+	// scratch directories, the temporary directories and the caches it shares
+	// with the host. The launch directory is not among them.
 	Writable []string
 	// Creatable are directories tau may create but not otherwise change: the
 	// parents of a shared cache that a fresh machine does not have yet, such as
 	// ~/go above ~/go/pkg/mod. Moving or removing them stays refused.
 	Creatable []string
-	// ReadOnly are the subpaths that stay unwritable, even below a writable one.
-	// They win over Writable.
-	ReadOnly []string
+	// Hidden are the subpaths whose contents cannot be read: the launch
+	// directory under --no-cwd. Names and metadata stay visible, so a tool that
+	// stats its way up the tree still works.
+	Hidden []string
+	// Readable are the subpaths inside a hidden one that stay readable: tau's
+	// state, the caches, the programs on PATH and tau itself.
+	Readable []string
 
 	// Env are the NAME=value entries added to the environment tau inherits.
 	Env []string
@@ -47,7 +52,7 @@ type launch struct {
 }
 
 // newLaunch resolves everything the profile needs. It creates the state
-// directory but runs neither Git's writers nor sandbox-exec.
+// directory but does not run sandbox-exec.
 func newLaunch(opts Options, binary string) (*launch, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -57,22 +62,12 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		return nil, fmt.Errorf("cannot resolve $HOME: %w", err)
 	}
 
-	work := opts.Scratch
-	if work == "" {
-		if work, err = os.Getwd(); err != nil {
-			return nil, err
-		}
-	} else if err := os.MkdirAll(work, 0o755); err != nil {
-		return nil, fmt.Errorf("scratch directory: %w", err)
-	}
-	if work, err = filepath.Abs(work); err != nil {
+	work, err := os.Getwd()
+	if err != nil {
 		return nil, err
 	}
 	if work, err = filepath.EvalSymlinks(work); err != nil {
 		return nil, err
-	}
-	if fsutil.Within(home, work) {
-		return nil, errors.New("workdir contains $HOME, cd into a project")
 	}
 
 	state := fsutil.StateDir()
@@ -87,24 +82,18 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		WorkDir: work,
 		State:   state,
 		Binary:  binary,
+		Dir:     work,
 		Args:    opts.Args,
 		Extra:   os.Getenv("TAU_SANDBOX_PROFILE"),
 		Env: []string{
-			// The index is read-only, so Git must not try to refresh it.
+			// The launch directory is read-only, so Git must not try to refresh
+			// its index.
 			"GIT_OPTIONAL_LOCKS=0",
 			// The profile the launcher sets is the one boundary tau can vouch for.
 			SandboxedEnv + "=1",
 		},
 	}
 
-	g := gitRepo(work)
-	// A bare repository has no working tree: the launch directory is its Git
-	// directory, so it holds metadata only and must not be writable.
-	bare := g.dir != "" && g.top == ""
-
-	if !bare {
-		p.allowWrite(work)
-	}
 	p.allowWrite(state)
 	for _, path := range sharedDirs(home) {
 		p.allowWrite(path)
@@ -116,29 +105,42 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		p.allowWrite(path)
 	}
 
-	// Git metadata is unwritable as a whole, which is what keeps the index, refs
-	// and history out of accidental reach. A worktree's .git is a file, and a
-	// nested launch inherits only metadata.
-	switch {
-	case g.dir != "":
-		if g.top != "" {
-			p.keepReadOnly(filepath.Join(g.top, ".git"))
+	if opts.NoCwd {
+		if err := p.hideWorkDir(); err != nil {
+			return nil, err
 		}
-		p.keepReadOnly(g.common)
-		if !fsutil.Within(g.dir, g.common) {
-			p.keepReadOnly(g.dir)
-		}
-	case fsutil.Exists(filepath.Join(work, ".git")):
-		// No usable host Git to resolve with; still never leave a writable .git.
-		p.keepReadOnly(filepath.Join(work, ".git"))
-	}
-
-	// Environment files hold secrets that are easy to overwrite by accident.
-	for _, f := range envFiles(work) {
-		p.keepReadOnly(f)
 	}
 
 	return p, nil
+}
+
+// hideWorkDir keeps the launch directory's contents from being read. What tau
+// needs to run stays readable even when the launch directory contains it, as it
+// does for a launch from $HOME, and tau starts in its state directory, which is
+// never hidden.
+func (p *launch) hideWorkDir() error {
+	if p.WorkDir == "/" {
+		return errors.New("--no-cwd from / would hide the whole filesystem")
+	}
+	p.Hidden = []string{p.WorkDir}
+	inside := func(path string) {
+		if fsutil.Within(path, p.WorkDir) {
+			p.Readable = appendNew(p.Readable, path)
+		}
+	}
+	for _, path := range p.Writable {
+		inside(path)
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(dir) {
+			inside(resolved(dir))
+		}
+	}
+	inside(p.Binary)
+	p.Dir = p.State
+	p.Env = append(p.Env, NoCwdEnv+"="+p.WorkDir)
+
+	return nil
 }
 
 // sharedDirs are the places tau writes that the host's own tools use too, so a
@@ -219,14 +221,6 @@ func (p *launch) allowWrite(path string) {
 	p.Writable = appendNew(p.Writable, path)
 }
 
-// keepReadOnly makes a subpath unwritable even where a writable one contains it.
-// A symlink is pinned at both ends, because either could otherwise be swapped.
-func (p *launch) keepReadOnly(path string) {
-	for _, each := range []string{path, resolved(path)} {
-		p.ReadOnly = appendNew(p.ReadOnly, each)
-	}
-}
-
 // appendNew keeps each path in a list once, so the profile does not repeat a
 // rule.
 func appendNew(list []string, path string) []string {
@@ -245,59 +239,6 @@ func (p *launch) argv() []string {
 	argv := []string{sandboxExec, "-p", p.profile(), p.Binary}
 
 	return append(argv, p.Args...)
-}
-
-// envFiles lists the .env files directly in dir; examples carry no secret.
-func envFiles(dir string) []string {
-	var out []string
-	for _, pattern := range []string{".env", ".env.*"} {
-		matches, err := filepath.Glob(filepath.Join(dir, pattern))
-		if err != nil {
-			continue
-		}
-		for _, f := range matches {
-			switch filepath.Ext(f) {
-			case ".example", ".sample", ".template":
-				continue
-			}
-			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
-				out = append(out, f)
-			}
-		}
-	}
-
-	return out
-}
-
-// gitInfo is the metadata discovery needs, resolved on the host.
-type gitInfo struct {
-	dir    string // --absolute-git-dir
-	common string // --git-common-dir
-	top    string // --show-toplevel
-}
-
-func gitRepo(work string) gitInfo {
-	if _, err := exec.LookPath("git"); err != nil {
-		return gitInfo{}
-	}
-	// Two calls: a bare repository has a Git directory but no worktree, so
-	// --show-toplevel fails there while the metadata still needs protecting.
-	dirs := strings.Split(strings.TrimRight(output("git", "-C", work, "rev-parse",
-		"--absolute-git-dir", "--git-common-dir"), "\n"), "\n")
-	if len(dirs) != 2 || dirs[0] == "" {
-		return gitInfo{}
-	}
-	info := gitInfo{
-		dir:    dirs[0],
-		common: dirs[1],
-		top:    strings.TrimRight(output("git", "-C", work, "rev-parse", "--show-toplevel"), "\n"),
-	}
-	if !filepath.IsAbs(info.common) {
-		info.common = filepath.Join(work, info.common)
-	}
-	info.common = resolved(info.common)
-
-	return info
 }
 
 // canonicalPath resolves symlinks as far as the path exists and reports whether

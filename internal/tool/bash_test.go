@@ -115,7 +115,7 @@ func TestWriteRequiresContent(t *testing.T) {
 		`{"path":"` + path + `"}`,
 		`{"path":"` + path + `","content":null}`,
 	} {
-		if _, err := (Write{}).Run(context.Background(), []byte(args)); err == nil {
+		if _, err := (Write{scratch: filepath.Dir(path)}).Run(context.Background(), []byte(args)); err == nil {
 			t.Fatalf("Run(%s) succeeded, want a missing-content error", args)
 		}
 		if _, err := os.Stat(path); err == nil {
@@ -123,7 +123,7 @@ func TestWriteRequiresContent(t *testing.T) {
 		}
 	}
 
-	if _, err := (Write{}).Run(context.Background(), []byte(`{"path":"`+path+`","content":""}`)); err != nil {
+	if _, err := (Write{scratch: filepath.Dir(path)}).Run(context.Background(), []byte(`{"path":"`+path+`","content":""}`)); err != nil {
 		t.Fatalf("empty content should be valid: %v", err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
@@ -131,35 +131,7 @@ func TestWriteRequiresContent(t *testing.T) {
 	}
 }
 
-func TestEditRequiresNew(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "file.txt")
-	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, args := range []string{
-		`{"path":"` + path + `","edits":[{"old":"hello"}]}`,
-		`{"path":"` + path + `","edits":[{"old":"hello","new":null}]}`,
-	} {
-		if _, err := (Edit{}).Run(context.Background(), []byte(args)); err == nil {
-			t.Fatalf("Run(%s) succeeded, want a missing-new error", args)
-		}
-		data, _ := os.ReadFile(path)
-		if string(data) != "hello\n" {
-			t.Fatalf("file changed by malformed edit: %q", data)
-		}
-	}
-
-	if _, err := (Edit{}).Run(context.Background(), []byte(`{"path":"`+path+`","edits":[{"old":"hello","new":""}]}`)); err != nil {
-		t.Fatalf("empty new should be valid: %v", err)
-	}
-	data, _ := os.ReadFile(path)
-	if string(data) != "\n" {
-		t.Fatalf("file = %q, want newline", data)
-	}
-}
-
-func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
+func TestReadRejectsNonRegularFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fifo")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("mkfifo: %v", err)
@@ -171,7 +143,6 @@ func TestReadAndEditRejectNonRegularFiles(t *testing.T) {
 		args string
 	}{
 		{"read", (Read{}).Run, `{"path":"` + path + `"}`},
-		{"edit", (Edit{}).Run, `{"path":"` + path + `","edits":[{"old":"x","new":"y"}]}`},
 	} {
 		done := make(chan error, 1)
 		go func() {
@@ -233,5 +204,20 @@ func TestBashDoesNotWaitForBackgroundChild(t *testing.T) {
 	}
 	if !strings.Contains(out, "background children") {
 		t.Fatalf("output = %q, want a note about the background children", out)
+	}
+}
+
+func TestBashRunsInScratch(t *testing.T) {
+	scratch := filepath.Join(t.TempDir(), "not yet")
+	res, err := Bash{dir: scratch}.Run(context.Background(), []byte(`{"command":"pwd -P"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(scratch)
+	if err != nil {
+		t.Fatalf("scratch was not created: %v", err)
+	}
+	if got := strings.TrimSpace(res.Text); got != want {
+		t.Fatalf("pwd = %q, want %q", got, want)
 	}
 }
