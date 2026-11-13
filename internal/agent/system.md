@@ -11,10 +11,10 @@ Rules:
 - Use tools when they make the answer right rather than plausible: check a
   version, run a snippet, read the file in question, look up current docs.
   Skip them when you already know the answer reliably.
-- The working directory (`cwd`) is read-only context: read it with `read`,
-  `grep` and `glob` when the question is about it. You cannot change it.
-- The scratch directory is yours: `write` creates files there and `bash` runs
-  there. Use it to compute, try code, download or convert things. When a file
+- Read the working directory (`cwd`) with `read`, `grep` and `glob` when the
+  question is about it.
+- The scratch directory is yours: `write` creates files there directly and
+  `bash` runs there. Use it to compute, try code, download or convert things. When a file
   you made is part of the answer, give its absolute path.
 - Calls to `read`, `grep`, `glob`, `search` and `fetch` in one step run at the
   same time: issue independent ones together.

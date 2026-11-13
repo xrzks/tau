@@ -1,285 +1,223 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"time"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/xrzks/tau/internal/openai"
-	"github.com/xrzks/tau/internal/tool"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // SessionVersion is the layout version of a transcript.
-const SessionVersion = 2
+const SessionVersion = 3
 
-// Info is the context stamped on the header record.
-type Info struct {
-	Session string // transcript file stem, also the sid field
-	Model   string
-	Cwd     string
-}
+// transcriptBytes is how much of a tool result a transcript keeps. The live
+// context holds the whole result; the file holds its head and tail with a
+// marker saying so, so a continued session still reads what a call produced
+// without the file growing to the size of everything the tools printed.
+const transcriptBytes = 1024
 
-// Session is the transcript on disk: a header line carrying the run's context,
-// then one JSON object per message the loop adds.
+// Session is the transcript on disk: a header line naming the model and the
+// working directory, then one message per line, with a {"type":"new"} line
+// where /new started over. The file is created with the first record, so a run
+// that sends nothing leaves none behind.
 type Session struct {
-	w    io.Writer
-	enc  *json.Encoder
-	info Info
-	seq  int
-	meta []byte // staged meta line, written just before the first message
-	// pending holds records that happened before the first message, so a run
-	// that never sends one still leaves no file.
-	pending [][]byte
-	started bool
-	now     func() time.Time // replaced in tests
+	path string
+	// header is written before the first record of a new transcript.
+	header *header
+	f      *os.File
 }
 
-// NewSession returns a session that appends JSONL records to w.
-func NewSession(w io.Writer, info Info) *Session {
-	return &Session{w: w, enc: json.NewEncoder(w), info: info, now: time.Now}
+type header struct {
+	V     int    `json:"v"`
+	Model string `json:"model,omitempty"`
+	Cwd   string `json:"cwd"`
+}
+
+// record is one transcript line read back: the header, a /new boundary or a
+// message.
+type record struct {
+	header
+	Type string `json:"type,omitempty"`
+	openai.Message
+}
+
+// NewSession returns a transcript that will be written to path.
+func NewSession(path, model, cwd string) *Session {
+	return &Session{path: path, header: &header{V: SessionVersion, Model: model, Cwd: cwd}}
+}
+
+// OpenSession continues the transcript at path and returns the conversation
+// since its last /new.
+func OpenSession(path string) (*Session, []openai.Message, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	messages, err := loadMessages(f)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &Session{path: path}, messages, nil
+}
+
+// SessionCwd reads the working directory a transcript was recorded in, failing
+// for one this tau cannot continue.
+func SessionCwd(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	line, err := bufio.NewReader(f).ReadBytes('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	h, err := readHeader(line)
+
+	return h.Cwd, err
+}
+
+func readHeader(line []byte) (header, error) {
+	var h header
+	if json.Unmarshal(line, &h) != nil || h.V != SessionVersion {
+		return h, errors.New("the transcript was written by another version of tau and cannot be continued")
+	}
+
+	return h, nil
 }
 
 // ID is the transcript's file stem, which also names its scratch directory.
-func (s *Session) ID() string { return s.info.Session }
-
-// timestampLayout is RFC 3339 with milliseconds, always UTC, so timestamps sort
-// as strings and parse anywhere.
-const timestampLayout = "2006-01-02T15:04:05.000Z07:00"
-
-// envelope opens the header, the one record that names the session. Every other
-// record is a bare message or event, because the context does not change between
-// them.
-type envelope struct {
-	V     int    `json:"v"`
-	Seq   int    `json:"seq"`
-	Ts    string `json:"ts"`
-	Sid   string `json:"sid,omitempty"`
-	Model string `json:"model,omitempty"`
-	Cwd   string `json:"cwd,omitempty"`
+func (s *Session) ID() string {
+	return strings.TrimSuffix(filepath.Base(s.path), ".jsonl")
 }
 
-// stamp numbers the next record.
-func (s *Session) stamp() int {
-	s.seq++
-
-	return s.seq
-}
-
-// timestamp is the record clock, RFC 3339 UTC with milliseconds.
-func (s *Session) timestamp() string {
-	return s.now().UTC().Format(timestampLayout)
-}
-
-// header stamps the record that opens a transcript.
-func (s *Session) header() envelope {
-	return envelope{
-		V:     SessionVersion,
-		Seq:   s.stamp(),
-		Ts:    s.timestamp(),
-		Sid:   s.info.Session,
-		Model: s.info.Model,
-		Cwd:   s.info.Cwd,
-	}
-}
-
-// Meta is the first record: the run's inputs that do not repeat per message.
-type Meta struct {
-	Effort  string   `json:"effort,omitempty"`
-	BaseURL string   `json:"base_url,omitempty"`
-	Argv    []string `json:"argv,omitempty"`
-	// NoCwd records a run that could not read its working directory.
-	NoCwd bool `json:"no_cwd,omitempty"`
-	// NoSandbox records a run that was started outside the sandbox.
-	NoSandbox bool `json:"no_sandbox,omitempty"`
-}
-
-// RecordMeta stages the meta record.
-func (s *Session) RecordMeta(m Meta) error {
-	var buf bytes.Buffer
-	err := json.NewEncoder(&buf).Encode(struct {
-		envelope
-		Type string `json:"type"`
-		Meta
-	}{envelope: s.header(), Type: "meta", Meta: m})
-	if err != nil {
-		return err
-	}
-	s.meta = buf.Bytes()
-
-	return nil
-}
-
-// event opens a record that is not a message: a configuration change or a
-// /new boundary. They are rare, so they keep the timestamp.
-type event struct {
-	Seq  int    `json:"seq"`
-	Ts   string `json:"ts"`
-	Type string `json:"type"`
-}
-
-func (s *Session) event(kind string) event {
-	return event{Seq: s.stamp(), Ts: s.timestamp(), Type: kind}
-}
-
-// messageRecord is one message as the file keeps it: the role and only the
-// fields that role carries.
-type messageRecord struct {
-	Seq  int         `json:"seq"`
-	Role openai.Role `json:"role"`
-	// Ts marks the step boundaries, which is where the wall clock measures
-	// something; a prompt or a result is timed by the step it sits in.
-	Ts    string            `json:"ts,omitempty"`
-	Text  string            `json:"text,omitempty"`
-	Calls []openai.CallPart `json:"calls,omitempty"`
-	Usage *openai.Usage     `json:"usage,omitempty"`
-	// A tool message carries one result, so it is flattened onto the record and
-	// its call id is written once. A message that carries several keeps the
-	// array: splitting them across lines would change the message count.
-	Call        string              `json:"call,omitempty"`
-	Out         string              `json:"out,omitempty"`
-	IsError     bool                `json:"err,omitempty"`
-	Interrupted bool                `json:"intr,omitempty"`
-	Results     []openai.ResultPart `json:"results,omitempty"`
-}
-
-// Record writes one message.
-func (s *Session) Record(m openai.Message) error {
-	if err := s.flushMeta(); err != nil {
-		return err
-	}
-
-	rec := messageRecord{Seq: s.stamp(), Role: m.Role, Text: m.Text, Calls: m.Calls, Usage: m.Usage}
-	if m.Role == openai.RoleAssistant {
-		rec.Ts = s.timestamp()
-	}
-	switch len(m.Results) {
-	case 0:
-	case 1:
-		r := clipResult(m.Results[0])
-		rec.Call, rec.Out, rec.IsError, rec.Interrupted = r.CallID, r.Content, r.IsError, r.Interrupted
-	default:
-		rec.Results = make([]openai.ResultPart, len(m.Results))
-		for i, r := range m.Results {
-			rec.Results[i] = clipResult(r)
-		}
-	}
-
-	return s.enc.Encode(rec)
-}
-
-// clipResult caps the text the file keeps for one result. The message the model
-// sees is untouched: the clip belongs to the transcript, not to the call, and
-// the marker says so where a resumed session reads it.
-func clipResult(r openai.ResultPart) openai.ResultPart {
-	// The transcript form ignores the name; the display forms go unread.
-	r.Content = tool.Summarise("", r.Content, r.IsError).Transcript
-
-	return r
-}
-
-// SessionConfig is a configuration change's payload. Only the fields that
-// changed need to be set; a resume record carries the whole effective config.
-type SessionConfig struct {
-	Effort  string `json:"effort,omitempty"`
-	BaseURL string `json:"base_url,omitempty"`
-	// Resumed marks the record a new process writes when it adopts a session.
-	Resumed bool `json:"resumed,omitempty"`
-}
-
-// RecordConfig writes a configuration change, or stages it with the meta line
-// when no message has reached the file yet.
-func (s *Session) RecordConfig(c SessionConfig) error {
-	rec := struct {
-		event
-		SessionConfig
-	}{event: s.event("config"), SessionConfig: c}
-	if !s.started {
-		var buf bytes.Buffer
-		if err := json.NewEncoder(&buf).Encode(rec); err != nil {
-			return err
-		}
-		s.pending = append(s.pending, buf.Bytes())
-
+// Close closes the transcript file, if a record opened it.
+func (s *Session) Close() error {
+	if s == nil || s.f == nil {
 		return nil
 	}
 
-	return s.enc.Encode(rec)
+	return s.f.Close()
 }
 
-// RecordNew writes the boundary /new leaves behind.
-func (s *Session) RecordNew() error {
-	if err := s.flushMeta(); err != nil {
-		return err
+// recordMessage appends one message, clipping its tool results.
+func (s *Session) recordMessage(m openai.Message) error {
+	m.Results = slices.Clone(m.Results)
+	for i := range m.Results {
+		m.Results[i].Content = clipResult(m.Results[i].Content)
 	}
 
-	return s.enc.Encode(s.event("new"))
+	return s.write(m)
 }
 
-// Resume continues an existing transcript at seq instead of starting a new one.
-// No meta line is staged, because the file already has its first record.
-func (s *Session) Resume(seq int) {
-	s.seq = seq
-	s.meta = nil
-	s.pending = nil
-	s.started = true
+// recordNew appends the boundary /new leaves behind.
+func (s *Session) recordNew() error {
+	return s.write(struct {
+		Type string `json:"type"`
+	}{"new"})
 }
 
-// flushMeta writes the staged meta line and any early configuration records
-// before the first message, then marks the file started.
-func (s *Session) flushMeta() error {
-	if s.meta != nil {
-		if _, err := s.w.Write(s.meta); err != nil {
+// write appends one record, creating the file and writing its header first.
+func (s *Session) write(v any) error {
+	if s.f == nil {
+		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 			return err
 		}
-		s.meta = nil
-	}
-	for _, rec := range s.pending {
-		if _, err := s.w.Write(rec); err != nil {
+		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
 			return err
 		}
+		s.f = f
 	}
-	s.pending = nil
-	s.started = true
+	enc := json.NewEncoder(s.f)
+	if s.header != nil {
+		if err := enc.Encode(s.header); err != nil {
+			return err
+		}
+		s.header = nil
+	}
 
-	return nil
+	return enc.Encode(v)
 }
 
-// sessionSink records a run in a transcript. It is the Recorder half of the
-// event stream, so the cli can chain it after the front end's sink: the
-// transcript is another consumer of the events, not a second path out of the
-// loop.
-type sessionSink struct {
-	s *Session
-	// front is the front end's event stream, which receives the one notice a
-	// write failure earns.
-	front  Events
-	warned bool
+// clipResult is the form a transcript keeps of one result.
+func clipResult(s string) string {
+	if len(s) <= transcriptBytes {
+		return s
+	}
+	cut := text.Bytes(s, transcriptBytes/2, transcriptBytes-transcriptBytes/2)
+
+	return cut.Inline(fmt.Sprintf("[tau: transcript keeps %d of %d bytes]", transcriptBytes, len(s)))
 }
 
-// NewSessionSink returns the recorder that writes the run into s. front is
-// where a transcript write failure is announced, once.
-func NewSessionSink(s *Session, front Events) Recorder {
-	return &sessionSink{s: s, front: front}
+// loadMessages reads a transcript back into the conversation since its last
+// /new. A line that does not parse, such as one a crash cut short, is skipped.
+func loadMessages(r io.Reader) ([]openai.Message, error) {
+	var (
+		messages []openai.Message
+		// open holds the calls still waiting for a result.
+		open []string
+	)
+	br := bufio.NewReader(r)
+	for first := true; ; first = false {
+		line, err := br.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		if first {
+			if _, herr := readHeader(line); herr != nil {
+				return nil, herr
+			}
+		} else if len(bytes.TrimSpace(line)) > 0 {
+			var rec record
+			if json.Unmarshal(line, &rec) == nil {
+				switch {
+				case rec.Type == "new":
+					messages, open = nil, nil
+				case rec.Role != "":
+					if rec.Role != openai.RoleTool {
+						messages, open = closeOpen(messages, open), nil
+					}
+					for _, res := range rec.Results {
+						open = slices.DeleteFunc(open, func(id string) bool { return id == res.CallID })
+					}
+					for _, c := range rec.Calls {
+						open = append(open, c.ID)
+					}
+					messages = append(messages, rec.Message)
+				}
+			}
+		}
+		if err == io.EOF {
+			return closeOpen(messages, open), nil
+		}
+	}
 }
 
-var _ Recorder = (*sessionSink)(nil)
-
-func (s *sessionSink) Message(m openai.Message) { s.record(s.s.Record(m)) }
-
-func (s *sessionSink) New() { s.record(s.s.RecordNew()) }
-
-func (s *sessionSink) Config(c SessionConfig) { s.record(s.s.RecordConfig(c)) }
-
-// record announces a transcript write failure once. The run carries on without
-// a transcript, so this notice is the only sign that nothing from here on is
-// being saved.
-func (s *sessionSink) record(err error) {
-	if err == nil || s.warned {
-		return
+// closeOpen answers the calls a process that died mid-call left without a
+// result, so the next request carries an answer for every call.
+func closeOpen(messages []openai.Message, open []string) []openai.Message {
+	for _, id := range open {
+		messages = append(messages, openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{
+			CallID:      id,
+			Content:     "interrupted: the transcript ended before this call returned",
+			IsError:     true,
+			Interrupted: true,
+		}}})
 	}
-	s.warned = true
-	if s.front != nil {
-		s.front(Event{Kind: EventNotice, Notice: Notice{Text: "transcript not saved: " + err.Error()}})
-	}
+
+	return messages
 }

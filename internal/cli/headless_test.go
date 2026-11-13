@@ -28,7 +28,7 @@ func TestOnceSinkIsQuietOffATerminal(t *testing.T) {
 			name: "answer and calls",
 			events: []agent.Event{
 				{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "uname", Started: true}},
-				{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Text: "boom", IsError: true}},
+				{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}}},
 				{Kind: agent.EventText, Text: "answer"},
 			},
 			stdout: "answer\n",

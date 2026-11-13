@@ -182,11 +182,6 @@ func TestBashOutputIsBounded(t *testing.T) {
 	if !strings.HasSuffix(out, "boom\n") {
 		t.Fatalf("output = %q, want it to end with the failure", out[len(out)-40:])
 	}
-
-	// The failure is what the reader sees unasked.
-	if got := strings.Join(Summarise("bash", out, true).Preview, "\n"); !strings.Contains(got, "boom") {
-		t.Fatalf("preview = %q, want the failure in it", got)
-	}
 }
 
 func TestBashDoesNotWaitForBackgroundChild(t *testing.T) {

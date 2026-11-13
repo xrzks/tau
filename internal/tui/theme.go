@@ -64,6 +64,16 @@ var (
 	styleAskLabel  = lipgloss.NewStyle().Foreground(colIris).Bold(true)
 )
 
+// Review styles: a file's diff and what became of it.
+var (
+	styleDiffHead    = lipgloss.NewStyle().Foreground(colText).Bold(true)
+	styleDiffHunk    = lipgloss.NewStyle().Foreground(colIris)
+	styleDiffAdd     = lipgloss.NewStyle().Foreground(colFoam)
+	styleDiffDel     = lipgloss.NewStyle().Foreground(colLove)
+	styleDiffContext = lipgloss.NewStyle().Foreground(colSubtle)
+	styleApplied     = lipgloss.NewStyle().Foreground(colFoam)
+)
+
 // askTheme paints a huh form in tau's colours.
 var askTheme = huh.ThemeFunc(func(bool) *huh.Styles {
 	plain := lipgloss.NewStyle()

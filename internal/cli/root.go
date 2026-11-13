@@ -17,6 +17,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/apply"
+	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/sandbox"
@@ -46,7 +48,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
+func newAgent(cfg config, opts agent.Config, ask tool.Asker, changes *change.Set, review tool.Reviewer) *agent.Agent {
 	opts.Provider = openai.New(openai.Config{
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
@@ -56,6 +58,8 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 		BaseURL: cfg.baseURL,
 		Scratch: opts.Scratch,
 		Ask:     ask,
+		Changes: changes,
+		Review:  review,
 	})
 	opts.Model = cfg.model
 	opts.System = cfg.system
@@ -65,6 +69,10 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 }
 
 func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
+	// The launcher's descriptor is taken first, before any command could
+	// inherit it.
+	applier := apply.FromEnv()
+
 	// A prompt needs a terminal to type in and one to draw on; anything else
 	// gets one answer.
 	interactive := isTerminal(stdin) && isTerminal(stdout)
@@ -80,8 +88,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, 2, "no question: pass one as arguments or pipe it on stdin")
 	}
 
-	// Leaving the boundary is per invocation: the session records it and says
-	// so once.
+	// Leaving the boundary is per invocation, so each one says so once.
 	notice := sandbox.Notice()
 	var notices []string
 	if notice != "" {
@@ -91,30 +98,23 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	cwd, hidden := launchDir()
 
 	var (
-		replay       *agent.Replay
-		session      *agent.Session
-		closeSession func()
+		session *agent.Session
+		history []openai.Message
 	)
 	if cfg.continueSession {
 		path, err := latestSession(cwd)
 		if err != nil {
 			return fail(stderr, 2, err.Error())
 		}
-		session, replay, closeSession, err = openResumedSession(path, agent.Info{Cwd: cwd, Model: cfg.model}, &cfg)
+		session, history, err = agent.OpenSession(path)
 		if err != nil {
 			return fail(stderr, 2, fmt.Sprintf("continue session %s: %v", path, err))
 		}
-		notices = append(notices, resumeNotice(replay))
+		notices = append(notices, "continuing session "+session.ID())
 	} else {
-		session, closeSession = openSession(agent.Info{Cwd: cwd, Model: cfg.model}, agent.Meta{
-			Effort:    cfg.effort,
-			BaseURL:   cfg.baseURL,
-			Argv:      os.Args,
-			NoCwd:     hidden,
-			NoSandbox: notice != "",
-		})
+		session = agent.NewSession(newSessionPath(), cfg.model, cwd)
 	}
-	defer func() { closeSession() }()
+	defer func() { _ = session.Close() }()
 
 	scratch := fsutil.ScratchDir(session.ID())
 	pruneScratch(fsutil.ScratchRoot(), session.ID(), time.Now())
@@ -130,24 +130,42 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	if hidden {
 		visible = ""
 	}
-	makeAgent := func(events agent.Events, ask tool.Asker) *agent.Agent {
+
+	// A hidden launch directory leaves nothing to edit.
+	var changes *change.Set
+	review := ""
+	if !cfg.readOnly && !hidden {
+		changes = change.NewSet(cwd, scratch)
+		for _, m := range history {
+			if m.Role == openai.RoleUser {
+				changes.Mention(m.Text)
+			}
+		}
+		changes.Mention(question)
+		review = cfg.review
+		// Without a prompt, or with --yes, nobody reviews as changes are made.
+		if !interactive || cfg.yes {
+			review = agent.ReviewEnd
+		}
+	}
+
+	makeAgent := func(events agent.Events, ask tool.Asker, reviewer tool.Reviewer) *agent.Agent {
+		if review != agent.ReviewEach {
+			reviewer = nil
+		}
 		a := newAgent(cfg, agent.Config{
 			Cwd:     visible,
 			Scratch: scratch,
-			Events:  withSession(events, session),
-		}, ask)
-		if replay != nil {
-			a.Restore(replay.Messages)
-		}
+			Review:  review,
+			Events:  events,
+			Session: session,
+		}, ask, changes, reviewer)
+		a.Restore(history)
 
 		return a
 	}
 
 	if interactive {
-		var history []openai.Message
-		if replay != nil {
-			history = replay.History
-		}
 		err := tui.Run(tui.Options{
 			NewAgent:        makeAgent,
 			Model:           cfg.model,
@@ -155,6 +173,9 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			Notices:         notices,
 			History:         history,
 			First:           question,
+			Changes:         changes,
+			Applier:         applier,
+			Yes:             cfg.yes,
 		})
 		if err != nil {
 			return fail(stderr, 1, err.Error())
@@ -172,19 +193,52 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	sink, finish := onceSink(stdout, stderr)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
-	err := makeAgent(sink, nil).Run(ctx, question)
+	err := makeAgent(sink, nil, nil).Run(ctx, question)
 	outputErr := finish()
 	if outputErr != nil {
 		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
 	}
+	editsOK := true
+	if err == nil && outputErr == nil {
+		editsOK = finishEdits(changes, applier, cfg.yes, stdout, stderr)
+	} else if changes != nil && changes.Len() > 0 {
+		_, _ = fmt.Fprintf(stderr, "tau: %d staged changes dropped: the run did not finish\n", changes.Len())
+	}
 	switch {
 	case errors.Is(err, context.Canceled):
 		return 130
-	case err != nil || outputErr != nil:
+	case err != nil || outputErr != nil || !editsOK:
 		return 1
 	default:
 		return 0
 	}
+}
+
+// finishEdits ends a one-shot run's changes: applied with yes, printed after
+// the answer as a patch git apply takes otherwise. It reports whether every
+// change it was asked to apply was.
+func finishEdits(changes *change.Set, applier apply.Applier, yes bool, stdout, stderr io.Writer) bool {
+	if changes == nil || changes.Len() == 0 {
+		return true
+	}
+	if !yes {
+		_, _ = fmt.Fprint(stdout, "\n"+changes.Patch())
+
+		return true
+	}
+	ok := true
+	for _, c := range changes.Pending() {
+		name := changes.Display(c.Path)
+		if err := changes.Apply(c.Path, applier); err != nil {
+			ok = false
+			_, _ = fmt.Fprintf(stderr, "tau: not applied: %s: %v\n", name, err)
+
+			continue
+		}
+		_, _ = fmt.Fprintf(stderr, "tau: applied %s %s\n", c.Kind(), name)
+	}
+
+	return ok
 }
 
 // launchDir is the directory tau was started in, and whether it is hidden from

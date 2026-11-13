@@ -61,11 +61,11 @@ func TestWriteFollowsSymlink(t *testing.T) {
 func TestWriteStaysInScratch(t *testing.T) {
 	scratch := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.txt")
-	w := Write{scratch: scratch, reads: NewReads()}
+	w := Write{scratch: scratch}
 
 	for _, path := range []string{outside, "../escape.txt", scratch, filepath.Join(scratch, "..", "sibling.txt")} {
 		args := fmt.Sprintf(`{"path":%q,"content":"x"}`, path)
-		if _, err := w.Run(context.Background(), []byte(args)); err == nil || !strings.Contains(err.Error(), "outside the scratch directory") {
+		if _, err := w.Run(context.Background(), []byte(args)); err == nil || !strings.Contains(err.Error(), "scratch directory") {
 			t.Errorf("write %s: error = %v, want a refusal", path, err)
 		}
 	}

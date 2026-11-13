@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -123,17 +124,6 @@ func newTestAgent(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int
 	return newTestAgentTimeout(t, p, tools, maxSteps, time.Second)
 }
 
-// attachSession chains a transcript sink after the agent's front end, the way
-// the cli does.
-func attachSession(a *Agent, s *Session) {
-	front := a.cfg.Events
-	recorder := NewSessionSink(s, front)
-	a.cfg.Events = func(e Event) {
-		front(e)
-		e.Record(recorder)
-	}
-}
-
 func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSteps int, timeout time.Duration) (*Agent, *[]Event) {
 	t.Helper()
 
@@ -147,7 +137,7 @@ func newTestAgentTimeout(t *testing.T, p *fakeProvider, tools []tool.Tool, maxSt
 			events = append(events, e)
 		},
 	})
-	tune(a, agentOpts{maxSteps: maxSteps, toolBudget: 4096, toolTimeout: timeout})
+	a.maxSteps, a.toolBudget, a.toolTimeout = maxSteps, 4096, timeout
 
 	return a, &events
 }
@@ -206,6 +196,21 @@ func TestSystemPromptNamesCwdAndScratch(t *testing.T) {
 	}
 	if got := system(""); !strings.Contains(got, "cwd: (hidden") || strings.Contains(got, "/project") {
 		t.Errorf("hidden-cwd system prompt = %q, want the directory withheld", got)
+	}
+	if strings.Contains(got, "Editing:") {
+		t.Errorf("read-only system prompt carries the editing rules")
+	}
+}
+
+func TestSystemPromptForEditing(t *testing.T) {
+	got := buildSystem("base", "/project", "/scratch", "bash", ReviewEach, time.Now())
+	for _, want := range []string{"cwd: /project (editable", "Editing:", "as each call stages it", "@path"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("system prompt lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "{when}") {
+		t.Error("placeholder left in the editing rules")
 	}
 }
 
@@ -340,37 +345,6 @@ func TestRunOutcomes(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Usage is reported per step and reaches the sink before the run returns, so a
-// downstream footer is never left with a stale count for a finished step.
-func TestUsageIsEmittedPerStep(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}, {Usage: &openai.Usage{In: 10, Out: 2}}}},
-		{chunks: []openai.Chunk{{Text: "done"}, {Usage: &openai.Usage{In: 20, Out: 3}}}},
-	}}
-	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
-
-	if err := a.Run(context.Background(), "hello"); err != nil {
-		t.Fatalf("Run error = %v", err)
-	}
-
-	var got []openai.Usage
-	for _, e := range *events {
-		if e.Kind == EventUsage {
-			got = append(got, *e.Usage)
-		}
-	}
-
-	want := []openai.Usage{{In: 10, Out: 2}, {In: 20, Out: 3}}
-	if len(got) != len(want) {
-		t.Fatalf("usage events = %+v, want %+v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("usage[%d] = %+v, want %+v", i, got[i], want[i])
-		}
 	}
 }
 
@@ -576,7 +550,6 @@ func assistantText(msgs []openai.Message) string {
 func checkInvariants(t *testing.T, msgs []openai.Message) {
 	t.Helper()
 
-	seenIDs := map[string]bool{}
 	var open []string
 
 	for i, m := range msgs {
@@ -592,10 +565,9 @@ func checkInvariants(t *testing.T, msgs []openai.Message) {
 				if call.ID == "" {
 					t.Fatalf("message %d: call with empty ID", i)
 				}
-				if seenIDs[call.ID] {
+				if slices.Contains(open, call.ID) {
 					t.Fatalf("message %d: duplicate call ID %q", i, call.ID)
 				}
-				seenIDs[call.ID] = true
 				open = append(open, call.ID)
 			}
 
@@ -641,10 +613,15 @@ func TestRunEmptyInputKeepsInvariants(t *testing.T) {
 	}
 }
 
-func TestDuplicateCallIDsAreNormalizedAcrossSteps(t *testing.T) {
+// Every call in one step gets an id of its own, so each result answers exactly
+// one call.
+func TestCallIDsAreUniqueWithinAStep(t *testing.T) {
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Call: call("call_0", "echo", `{"x":"one"}`)}}},
-		{chunks: []openai.Chunk{{Call: call("call_0", "echo", `{"x":"two"}`)}}},
+		{chunks: []openai.Chunk{
+			{Call: call("call_1", "echo", `{"x":"one"}`)},
+			{Call: call("", "echo", `{"x":"two"}`)},
+			{Call: call("call_1", "echo", `{"x":"three"}`)},
+		}},
 		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
@@ -655,63 +632,11 @@ func TestDuplicateCallIDsAreNormalizedAcrossSteps(t *testing.T) {
 	checkInvariants(t, a.messages)
 
 	var ids []string
-	for _, m := range a.messages {
-		for _, r := range m.Results {
-			ids = append(ids, r.CallID)
-		}
+	for _, c := range a.messages[1].Calls {
+		ids = append(ids, c.ID)
 	}
-	if len(ids) != 2 || ids[0] != "call_0" || ids[1] != "call_0_2" {
-		t.Fatalf("result ids = %v, want [call_0 call_0_2]", ids)
-	}
-}
-
-func TestCallIDsAreNormalizedAcrossTurns(t *testing.T) {
-	for _, reset := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reset=%t", reset), func(t *testing.T) {
-			p := &fakeProvider{steps: []fakeStep{
-				{chunks: []openai.Chunk{
-					{Call: call("call_1", "echo", `{"x":"one"}`)},
-					{Call: call("", "echo", `{"x":"two"}`)},
-					{Call: call("call_1", "echo", `{"x":"three"}`)},
-				}},
-				{chunks: []openai.Chunk{{Text: "done"}}},
-				{chunks: []openai.Chunk{
-					{Call: call("", "echo", `{"x":"four"}`)},
-					{Call: call("call_1", "echo", `{"x":"five"}`)},
-					{Call: call("provided", "echo", `{"x":"six"}`)},
-				}},
-				{chunks: []openai.Chunk{{Text: "done"}}},
-			}}
-			a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
-
-			if err := a.Run(context.Background(), "first"); err != nil {
-				t.Fatalf("first Run: %v", err)
-			}
-			checkInvariants(t, a.messages)
-			if reset {
-				a.Reset()
-			}
-			if err := a.Run(context.Background(), "second"); err != nil {
-				t.Fatalf("second Run: %v", err)
-			}
-			checkInvariants(t, a.messages)
-
-			var ids []string
-			for _, e := range *events {
-				if e.Kind == EventCall && e.Call.Started {
-					ids = append(ids, e.Call.Part.ID)
-				}
-			}
-			want := []string{"call_1", "call_1_2", "call_1_3", "call_2", "call_1_4", "provided"}
-			if len(ids) != len(want) {
-				t.Fatalf("execution IDs = %v, want %v", ids, want)
-			}
-			for i := range want {
-				if ids[i] != want[i] {
-					t.Errorf("execution ID %d = %q, want %q", i, ids[i], want[i])
-				}
-			}
-		})
+	if want := "call_1,call_2,call_3"; strings.Join(ids, ",") != want {
+		t.Fatalf("ids = %v, want %s", ids, want)
 	}
 }
 
@@ -785,37 +710,6 @@ func TestToolErrorNoteJoinsTheOutput(t *testing.T) {
 	last := lastResult(a.messages)
 	if !last.IsError || last.Content != "kept\nexit code 3" {
 		t.Fatalf("result = %+v, want the output followed by the exit note", last)
-	}
-}
-
-func TestSyntheticCallEndIsAnError(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{{
-		chunks:  []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}},
-		failAt:  1,
-		recvErr: errors.New("connection reset"),
-	}}}
-	a, events := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
-
-	if err := a.Run(context.Background(), "hello"); err == nil {
-		t.Fatal("Run succeeded, want a provider error")
-	}
-
-	var end *Event
-	for i := range *events {
-		if (*events)[i].Kind == EventCall && !(*events)[i].Call.Started {
-			end = &(*events)[i]
-		}
-	}
-	if end == nil {
-		t.Fatal("no call result event")
-	}
-	if !end.Call.IsError {
-		t.Fatalf("the result of a synthetic call is marked success: %+v", *end)
-	}
-
-	last := lastResult(a.messages)
-	if !last.IsError || last.Content != end.Call.Text {
-		t.Fatalf("event %q and transcript result %q disagree", end.Call.Text, last.Content)
 	}
 }
 
@@ -933,59 +827,5 @@ func TestAskOutlivesTheToolTimeout(t *testing.T) {
 	}
 	if a.messages[2].Results[0].IsError {
 		t.Error("the answer came back as an error")
-	}
-}
-
-// The same call failing stuckFailures times in a row earns one system note,
-// after the call set it ended, so the model stops repeating it.
-func TestRepeatedFailureIsNoted(t *testing.T) {
-	steps := make([]fakeStep, 0, 4)
-	for i := range 3 {
-		args := `{"x":1}`
-		if i == 1 {
-			args = `{ "x": 1 }` // spacing alone does not make it a new call
-		}
-		steps = append(steps, fakeStep{chunks: []openai.Chunk{{Call: call(fmt.Sprintf("c%d", i), "fail", args)}}})
-	}
-	steps = append(steps, fakeStep{chunks: []openai.Chunk{{Text: "done"}}})
-	p := &fakeProvider{steps: steps}
-	a, _ := newTestAgent(t, p, []tool.Tool{failTool()}, 10)
-
-	if err := a.Run(context.Background(), "hello"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	var notes []string
-	for _, m := range a.messages {
-		if m.Role == openai.RoleSystem {
-			notes = append(notes, m.Text)
-		}
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "fail call has now failed 3 times") {
-		t.Fatalf("system notes = %q, want one stuck note", notes)
-	}
-	if last := p.reqs[len(p.reqs)-1].Messages; last[len(last)-1].Role != openai.RoleSystem {
-		t.Fatal("the stuck note did not reach the model")
-	}
-}
-
-// A different call in between starts the count over.
-func TestVariedFailuresAreNotNoted(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Call: call("c1", "fail", `{"x":1}`)}}},
-		{chunks: []openai.Chunk{{Call: call("c2", "fail", `{"x":2}`)}}},
-		{chunks: []openai.Chunk{{Call: call("c3", "fail", `{"x":1}`)}}},
-		{chunks: []openai.Chunk{{Call: call("c4", "fail", `{"x":1}`)}}},
-		{chunks: []openai.Chunk{{Text: "done"}}},
-	}}
-	a, _ := newTestAgent(t, p, []tool.Tool{failTool()}, 10)
-
-	if err := a.Run(context.Background(), "hello"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	for _, m := range a.messages {
-		if m.Role == openai.RoleSystem {
-			t.Fatalf("unexpected system note %q", m.Text)
-		}
 	}
 }

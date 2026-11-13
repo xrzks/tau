@@ -1,8 +1,9 @@
 # Sandbox
 
-The sandbox has one job: **tau changes nothing of yours.** It writes to its own
-scratch directory and to caches, never to the directory you start it in or the
-rest of `$HOME`. It is a fence around writes, not a way to contain a hostile
+The sandbox has one job: **tau changes nothing of yours that you did not
+approve.** It writes to its own scratch directory and to caches, never to the
+directory you start it in or the rest of `$HOME`; an edit you approve is made
+by the launcher, outside the profile (see [Approved edits](#approved-edits)). It is a fence around writes, not a way to contain a hostile
 program. Reading, the network, processes and the environment are the host's, so
 tau and the commands it runs see the same files, caches, credentials and
 settings you do; under `--no-cwd`, the launch directory's contents are hidden
@@ -73,6 +74,25 @@ on `PATH` and tau's own executable. A launch from `/` with `--no-cwd` is refused
 since it would hide everything. `--no-cwd` is enforced by the profile, so it is
 refused together with `--no-sandbox` or inside a boundary tau did not launch.
 
+## Approved edits
+
+The profile denies tau the launch directory, so tau cannot write an edit you
+approved itself. The launcher can: before starting the child it creates a Unix
+socket pair, hands one end to the child as descriptor 3 (named by
+`TAU_APPLY_FD`) and serves the other until the child exits. Each request is one
+write, removal or rename of an absolute path; a write goes through a temporary
+sibling and a rename, keeps the file's permissions and follows a symlink.
+
+tau marks the descriptor close-on-exec and drops `TAU_APPLY_FD` from its
+environment before it runs anything, so `bash`, `rg` and every other command
+start with descriptors 0–2 only and cannot reach the launcher. What reaches it
+is decided in tau's own code: a change the edit tools staged, inside the launch
+directory or a path the user named with `@`, applied after the user said `y`
+(or passed `--yes`).
+
+Under `--no-sandbox`, or inside a boundary tau did not launch, there is no
+launcher, and tau makes the approved changes itself.
+
 ## Environment
 
 tau inherits the host's environment unchanged. The launcher adds
@@ -100,8 +120,8 @@ anything.
 | `TAU_SANDBOX_WRITE` | Space-separated absolute paths to make writable. |
 | `TAU_SANDBOX_PROFILE` | Raw Seatbelt rules appended last, e.g. a `(deny file-write* (subpath "/path"))` to protect one more thing. |
 
-The old `--tmp` flag is gone: tau never writes the launch directory, and every
-session has a scratch directory of its own.
+The old `--tmp` flag is gone: tau writes the launch directory only through an
+approved edit, and every session has a scratch directory of its own.
 
 ## What it does not do
 

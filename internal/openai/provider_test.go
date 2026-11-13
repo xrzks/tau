@@ -560,26 +560,6 @@ func TestRequestWireFormat(t *testing.T) {
 	}
 }
 
-func TestSystemMessageMidTranscript(t *testing.T) {
-	note := "Read-only mode is now on."
-	out, err := newWireRequest(Request{Messages: []Message{
-		{Role: RoleUser, Text: "hi"},
-		{Role: RoleSystem, Text: note},
-		{Role: RoleUser, Text: "plan"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(out.Messages) != 3 {
-		t.Fatalf("messages = %+v, want three", out.Messages)
-	}
-	got := out.Messages[1]
-	if got.Role != "system" || got.Content != note {
-		t.Fatalf("mid-transcript system message = %+v", got)
-	}
-}
-
 func TestEmptyReasoningEffortIsOmitted(t *testing.T) {
 	req, err := newWireRequest(Request{Model: "m"})
 	if err != nil {

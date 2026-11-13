@@ -28,15 +28,6 @@ func TestClipUnderLimitIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestClipCells(t *testing.T) {
-	if got, want := ClipCells("abcdef", 4), "abc"+Ellipsis; got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	if got := ClipCells("short", 10); got != "short" {
-		t.Fatalf("got %q, want original", got)
-	}
-}
-
 func TestBytesKeepsLineBoundaries(t *testing.T) {
 	s := "line1\nline2\nline3\nline4\nline5\n"
 	cut := Bytes(s, 12, 12)

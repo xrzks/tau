@@ -54,6 +54,11 @@ func TestConfigResolution(t *testing.T) {
 			want: config{question: "what is a monad?", continueSession: true, model: defaultModel, effort: "high"},
 		},
 		{
+			name: "editing flags",
+			args: []string{"-ro", "--review", "each", "-y"},
+			want: config{model: defaultModel, effort: defaultReasoningEffort, readOnly: true, review: "each", yes: true},
+		},
+		{
 			name:  "empty flags fall back to environment",
 			args:  []string{"--model=", "--base-url=", "--reasoning-effort="},
 			model: "env-model", baseURL: "https://env.example.com", effort: "low",
@@ -74,6 +79,9 @@ func TestConfigResolution(t *testing.T) {
 			}
 			want := tc.want
 			want.apiKey = "test-key"
+			if want.review == "" {
+				want.review = "end"
+			}
 			if cfg != want {
 				t.Fatalf("config = %+v, want %+v", cfg, want)
 			}

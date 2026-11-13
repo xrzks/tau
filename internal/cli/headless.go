@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/openai"
 )
 
 // onceWriter is the sink for a one-shot answer: the answer on stdout, and on
@@ -131,8 +130,6 @@ func (w *onceWriter) Notice(n agent.Notice) {
 	w.clearStatus()
 	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", n.Text)
 }
-
-func (w *onceWriter) Usage(*openai.Usage) {}
 
 func (w *onceWriter) Done(err error) {
 	w.clearStatus()

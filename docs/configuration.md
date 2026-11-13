@@ -49,21 +49,29 @@ reported as a notice, and a run only fails when the retries do.
 - `internal/agent` runs one step at a time: stream a generation, then run the
   tool calls. A run of consecutive calls that change nothing — `read`, `grep`,
   `glob`, `search` and `fetch` — executes at once, eight at a time, and their
-  results still enter the transcript in call order; `write`, `bash` and `ask`
-  run one by one. It stops at 200 steps.
+  results still enter the transcript in call order; `write`, the other edit
+  tools, `bash` and `ask` run one by one. It stops at 200 steps.
 - `grep` and `glob` run ripgrep (`rg --json`, `rg --files`) with
   `--no-config`, so they honour `.gitignore` and skip hidden files. They are only
   offered when `rg` is on `PATH`. `grep` returns `path:line:col: text` rows,
   100 by default and at most 1000, each line clipped to 300 characters; `glob`
   returns up to 500 paths by default and at most 5000.
-- `bash` runs in the session's scratch directory, created on first use, and
-  `write` refuses any path outside it; a relative path lands in it.
+- `bash` runs in the session's scratch directory, created on first use.
+  `write` writes a scratch file directly and stages any other file as an edit;
+  a relative path is relative to the launch directory, or to scratch in a
+  read-only session, where `write` refuses anything outside scratch.
+- `replace` lists files with `rg --files` (so `.gitignore` applies, and a
+  staged file not yet on disk is included), matches with Go's RE2 syntax, and
+  reads at most 20 000 files per call. Binary files and files over 8 MiB are
+  skipped and counted. `edit` gives text written with `\n` the `\r\n` endings
+  of a file that uses them, and so does `write` with `content`.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
   out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
   to one second up to ten minutes. A stream that goes silent for 90 s fails the
   run. `ask` is the one call without a deadline: it ends when you answer,
   dismiss it with esc, or cancel the run. Only the prompt offers it — a one-shot
   answer has no prompt to draw a form in, so piped runs never see the tool.
+  Under `--review each` the edit tools wait on you the same way.
 - Incoming model streams are capped at 1 MiB per SSE line (including line
   endings), 4 MiB per event data payload, and 8 MiB of arguments per tool call.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.
@@ -72,7 +80,9 @@ reported as a notice, and a run only fails when the retries do.
   applied, longest edge capped at 2048 px with a high-quality filter, then
   re-encoded in their own format. Only one image is decoded at a time, and a
   failed or rejected read attaches no pixels. See [Images](images.md).
-- There are no approval prompts: the [sandbox](sandbox.md) is the boundary.
+- Approval covers edits only: every staged change to a project file waits for
+  your `y` in the `/apply` panel (or `--yes`). Everything else is bounded by the
+  [sandbox](sandbox.md), not by prompts.
 - Nothing is summarized behind your back. A conversation that outgrows the
   model's context ends its run with `the conversation is full; /new starts a
   fresh one`.

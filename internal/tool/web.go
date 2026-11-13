@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/httpx"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
@@ -39,6 +40,12 @@ type Config struct {
 	Scratch string
 	// Ask reaches the user; nil withholds the ask tool.
 	Ask Asker
+	// Changes stages the edits the model proposes; nil makes the session
+	// read-only and withholds the editing tools.
+	Changes *change.Set
+	// Review puts each change to the user as it is staged; nil leaves them for
+	// review after the turn.
+	Review Reviewer
 }
 
 // webClient is the shared client for both web tools.

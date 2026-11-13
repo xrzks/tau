@@ -45,10 +45,6 @@ const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
 	RoleTool      Role = "tool"
-	// RoleSystem is a mid-transcript message from the harness, not the user:
-	// today only the note that a call keeps failing, which the model must see
-	// where it happened.
-	RoleSystem Role = "system"
 )
 
 // Message is one turn in the transcript.

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
+
+	"github.com/xrzks/tau/internal/agent"
 )
 
 // defaultModel and defaultReasoningEffort are the only knobs not owned by the
@@ -28,6 +30,13 @@ type config struct {
 	system   string
 	// continueSession adopts the newest transcript recorded in this directory.
 	continueSession bool
+	// readOnly withholds the editing tools.
+	readOnly bool
+	// review is when staged changes are put to the user: after the turn or as
+	// each is made.
+	review string
+	// yes applies staged changes without asking.
+	yes bool
 }
 
 // newCommand builds the tau command. runner executes the resolved
@@ -42,10 +51,15 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 			"   and stays open for follow-ups. With piped input or output, answers once:\n" +
 			"   stdin is attached to the question and the answer goes to stdout.\n\n" +
 			"   tau can read the current directory and write only to its scratch directory.\n" +
+			"   Edits to the current directory, or to files named with @path, are staged\n" +
+			"   and applied only once you approve them.\n" +
 			"   sandbox flags, before any other flag: --no-cwd, --no-sandbox, --dry-run",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "continue", Aliases: []string{"c"}, Destination: &cfg.continueSession, Usage: "continue the newest session in this directory"},
 			&cli.StringFlag{Name: "reasoning-effort", Aliases: []string{"e"}, Destination: &cfg.effort, Usage: "thinking level: low, high or max (default low; overrides TAU_REASONING_EFFORT)"},
+			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: withhold the editing tools (implied by --no-cwd)"},
+			&cli.StringFlag{Name: "review", Destination: &cfg.review, Usage: "when to review staged edits: end (after the turn, default) or each (as each is made)"},
+			&cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Destination: &cfg.yes, Usage: "apply staged edits without review; piped, without it, they are printed as a patch"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 		},
@@ -85,6 +99,12 @@ func (cfg *config) resolve() error {
 	}
 	if cfg.effort == "" {
 		cfg.effort = envOr("TAU_REASONING_EFFORT", defaultReasoningEffort)
+	}
+	if cfg.review == "" {
+		cfg.review = agent.ReviewEnd
+	}
+	if cfg.review != agent.ReviewEnd && cfg.review != agent.ReviewEach {
+		return fmt.Errorf("review must be end or each, got %q", cfg.review)
 	}
 	if !validReasoningEffort(cfg.effort) {
 		return fmt.Errorf("reasoning effort must be low, high or max, got %q", cfg.effort)

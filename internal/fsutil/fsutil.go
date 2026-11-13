@@ -2,6 +2,9 @@
 package fsutil
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,20 +15,6 @@ func Within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
 
 	return err == nil && (rel == "." || !strings.HasPrefix(rel, ".."))
-}
-
-// Exists reports whether path exists.
-func Exists(path string) bool {
-	_, err := os.Stat(path)
-
-	return err == nil
-}
-
-// IsDir reports whether path exists and is a directory.
-func IsDir(path string) bool {
-	fi, err := os.Stat(path)
-
-	return err == nil && fi.IsDir()
 }
 
 // StateDir is tau's state directory: the one the CLI writes to and the one the
@@ -56,4 +45,55 @@ func ScratchRoot() string {
 // transcript.
 func ScratchDir(session string) string {
 	return filepath.Join(ScratchRoot(), session)
+}
+
+// MaxFileBytes bounds the bytes one file operation may touch, so a huge file
+// cannot exhaust memory and a huge write cannot fill the disk.
+const MaxFileBytes = 8 << 20
+
+// sniffBytes bounds the prefix inspected when deciding whether a file is
+// binary.
+const sniffBytes = 8000
+
+// ReadFileBounded reads a regular file, refusing anything over MaxFileBytes.
+func ReadFileBounded(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%s is a directory", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if info.Size() > MaxFileBytes {
+		return nil, fmt.Errorf("%s is %d bytes; the limit is %d bytes", path, info.Size(), MaxFileBytes)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileBytes {
+		return nil, fmt.Errorf("%s exceeds the %d byte limit", path, MaxFileBytes)
+	}
+
+	return data, nil
+}
+
+// IsBinary reports whether data looks like something other than text: a NUL
+// byte in its first few kilobytes.
+func IsBinary(data []byte) bool {
+	if len(data) > sniffBytes {
+		data = data[:sniffBytes]
+	}
+
+	return bytes.IndexByte(data, 0) >= 0
 }

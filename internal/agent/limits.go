@@ -2,8 +2,8 @@ package agent
 
 import "time"
 
-// The run's fixed bounds. No Config field exposes them, because no user sets
-// them; a test that needs a smaller bound goes through tune.
+// The run's fixed bounds. New copies them onto the agent, so a test can
+// tighten one.
 const (
 	defaultMaxSteps    = 200
 	defaultToolBudget  = 65536
@@ -14,29 +14,4 @@ const (
 	// maxParallelCalls bounds how many parallel calls of one batch execute at
 	// once.
 	maxParallelCalls = 8
-
-	// stuckFailures is how many times in a row the same call may fail before
-	// the model is told to change approach.
-	stuckFailures = 3
 )
-
-// agentOpts are the bounds one agent runs within, gathered so a test varies them
-// in one place instead of through a field per bound.
-type agentOpts struct {
-	maxSteps    int
-	toolBudget  int
-	toolTimeout time.Duration
-	maxRetries  int
-	retryWait   time.Duration
-}
-
-// defaultOpts are the bounds New gives every agent.
-func defaultOpts() agentOpts {
-	return agentOpts{
-		maxSteps:    defaultMaxSteps,
-		toolBudget:  defaultToolBudget,
-		toolTimeout: defaultToolTimeout,
-		maxRetries:  defaultMaxRetries,
-		retryWait:   defaultRetryWait,
-	}
-}

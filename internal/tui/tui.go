@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -16,13 +17,15 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/apply"
+	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
 // Options wires the front end to the agent factory.
 type Options struct {
-	NewAgent func(agent.Events, tool.Asker) *agent.Agent
+	NewAgent func(agent.Events, tool.Asker, tool.Reviewer) *agent.Agent
 	Model    string
 	// ReasoningEffort is the thinking level ctrl+t cycles from.
 	ReasoningEffort string
@@ -34,6 +37,12 @@ type Options struct {
 	History []openai.Message
 	// First is a question to send as soon as the prompt is up.
 	First string
+	// Changes are the edits the model stages, or nil in a read-only session.
+	Changes *change.Set
+	// Applier makes the changes the user approves.
+	Applier apply.Applier
+	// Yes applies staged changes without review.
+	Yes bool
 }
 
 // thinkingLevels are the effort levels ctrl+t cycles through, in increasing
@@ -74,7 +83,12 @@ type model struct {
 	// live caches the rendered tail of answer.
 	live liveRender
 
-	ask askPane
+	ask      askPane
+	review   reviewPane
+	mentions mentionMenu
+	// report is what the user did with the last turn's changes, sent to the
+	// model ahead of the next question.
+	report string
 
 	// events carries the agent's events to the program, and out carries what
 	// is printed into scrollback, each from its own goroutine and in order.
@@ -139,6 +153,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case askMsg:
 		return m, m.startAsk(msg)
 
+	case reviewMsg:
+		return m, m.startReview(msg.paths, msg.reply)
+
+	case filesListedMsg:
+		m.acceptFiles(msg)
+		return m, nil
+
 	case eventMsg:
 		return m, m.handleEvent(msg.event)
 
@@ -156,13 +177,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.ask.open {
 		return m, m.updateAsk(msg)
 	}
+	if m.review.open {
+		if m.review.noting {
+			var cmd tea.Cmd
+			m.review.note, cmd = m.review.note.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+	}
 	if !m.run.busy() {
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
-		return m, cmd
+		return m, m.updateInput(msg)
 	}
 
 	return m, nil
+}
+
+// updateInput feeds one message to the prompt and keeps the @ menu in step
+// with it.
+func (m *model) updateInput(msg tea.Msg) tea.Cmd {
+	before := m.input.Value()
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+
+	return tea.Batch(cmd, m.afterEdit(before))
 }
 
 // start prints what the session starts with and sends the first question.
@@ -185,6 +222,12 @@ func (m *model) start() tea.Cmd {
 func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.ask.open {
 		return m.askKey(msg)
+	}
+	if m.review.open {
+		return m.reviewKey(msg)
+	}
+	if !m.run.busy() && m.mentionKey(msg.String()) {
+		return nil
 	}
 
 	switch msg.String() {
@@ -225,16 +268,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		text := m.input.Value()
 		m.input.Reset()
+		m.stopListing()
+		m.mentions.active = false
 		return m.submit(text)
 	}
 
 	if m.run.busy() {
 		return nil
 	}
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
 
-	return cmd
+	return m.updateInput(msg)
 }
 
 // submit runs one prompt: a command, or a question for the model.
@@ -245,8 +288,11 @@ func (m *model) submit(text string) tea.Cmd {
 		return nil
 	case text == "/exit" || text == "/quit":
 		return m.quit()
+	case text == "/apply":
+		return m.openApply()
 	case text == "/new" || strings.HasPrefix(text, "/new "):
 		m.agent.Reset()
+		m.report = ""
 		m.print(noteLine("new conversation"))
 		text = strings.TrimSpace(strings.TrimPrefix(text, "/new"))
 		if text == "" {
@@ -255,12 +301,27 @@ func (m *model) submit(text string) tea.Cmd {
 	}
 
 	m.printQuestion(text)
+	if m.opts.Changes != nil {
+		m.opts.Changes.Mention(text)
+	}
+	// What the user did with the last changes reaches the model with the
+	// question, not on screen: the scrollback already shows it.
+	input := text
+	if m.report != "" {
+		input = m.report + "\n\n" + text
+		m.report = ""
+	}
 
-	return m.startRun(text)
+	return m.startRun(input)
 }
 
 // quit leaves the prompt once everything queued for scrollback is printed.
 func (m *model) quit() tea.Cmd {
+	if m.opts.Changes != nil {
+		if n := m.opts.Changes.Len(); n > 0 {
+			m.print(noteLine(fmt.Sprintf("%d staged %s discarded", n, plural(n, "change", "changes"))))
+		}
+	}
 	m.quitting = true
 	m.run.interrupt()
 	m.out.quit()
@@ -284,8 +345,9 @@ func (m *model) cycleThinking() {
 	m.print(noteLine("thinking: " + next))
 }
 
-// View draws the live region under the scrollback: the form, the status line,
-// the answer as it streams, or the prompt.
+// View draws the live region under the scrollback: the form, the /apply panel,
+// the status line, the answer as it streams, or the prompt, with a reminder
+// under it while changes are staged.
 func (m *model) View() tea.View {
 	switch {
 	case m.quitting:
@@ -294,11 +356,20 @@ func (m *model) View() tea.View {
 		return tea.NewView("")
 	case m.ask.open:
 		return tea.NewView(m.ask.view())
+	case m.review.open:
+		return tea.NewView(m.reviewView())
 	case m.run.busy() && m.answer.Len() > 0:
 		return tea.NewView(m.live.tail(m.answer.String(), m.renderWidth(), max(1, m.height-1)))
 	case m.run.busy():
 		line := styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(m.status)
 		return tea.NewView(ansi.Truncate(line, max(1, m.width), "…"))
+	}
+
+	if menu := m.mentionView(); menu != "" {
+		return tea.NewView(m.input.View() + "\n" + menu)
+	}
+	if line := m.stagedLine(); line != "" {
+		return tea.NewView(m.input.View() + "\n" + line)
 	}
 
 	return tea.NewView(m.input.View())
@@ -318,7 +389,8 @@ func (m *model) print(lines ...string) {
 	m.out.push(strings.Join(lines, "\n"))
 }
 
-// printQuestion echoes a question into the scrollback the way it was typed.
+// printQuestion echoes a question into the scrollback the way it was typed,
+// followed by a blank line that separates it from the answer.
 func (m *model) printQuestion(text string) {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
@@ -328,7 +400,7 @@ func (m *model) printQuestion(text string) {
 		}
 		lines[i] = styleQuestionMark.Render(mark) + styleQuestion.Render(line)
 	}
-	m.print(lines...)
+	m.print(append(lines, "")...)
 }
 
 // printAnswer renders Markdown into the scrollback, followed by a blank line
@@ -383,7 +455,7 @@ func Run(opts Options) error {
 
 	m := newModel(ctx, opts)
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())))
-	m.agent = opts.NewAgent(m.events.push, asker(p))
+	m.agent = opts.NewAgent(m.events.push, asker(p), reviewer(p))
 
 	done := make(chan struct{})
 	defer close(done)

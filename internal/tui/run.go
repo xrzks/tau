@@ -7,7 +7,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/openai"
 )
 
 // runner is the run in flight: whether there is one, and how to cancel it.
@@ -96,8 +95,6 @@ func (s sink) Notice(n agent.Notice) {
 	s.m.print(noteLine(n.Text))
 }
 
-func (sink) Usage(*openai.Usage) {}
-
 func (s sink) Done(err error) {
 	m := s.m
 	m.flushAnswer()
@@ -110,15 +107,22 @@ func (s sink) Done(err error) {
 		m.print(errorLine(agent.ErrorText(err)), "")
 	}
 	m.run.end()
-	// A cancelled run ends the asker's wait without a submit, so the form is
-	// dropped here rather than by finishAsk.
+	// A cancelled run ends the asker's and the reviewer's wait without an
+	// answer, so their panes are dropped here rather than by their finish.
 	m.ask.clear()
+	if m.review.reply != nil {
+		m.review.clear()
+	}
 	m.input.Focus()
 }
 
-// handleEvent applies one event.
+// handleEvent applies one event. The end of a run is when the changes it left
+// staged are put to the user.
 func (m *model) handleEvent(e agent.Event) tea.Cmd {
 	e.Present(sink{m: m})
+	if e.Kind == agent.EventDone {
+		return m.endOfTurn()
+	}
 
 	return nil
 }

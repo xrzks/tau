@@ -121,7 +121,7 @@ func TestQuestionAndAnswerReachTheScrollbackInOrder(t *testing.T) {
 	submitRun(t, m, "what is the answer?")
 
 	got := strings.Join(printed(m), "\n")
-	want := "› what is the answer?\nIt is 42.\n"
+	want := "› what is the answer?\n\nIt is 42.\n"
 	if got != want {
 		t.Fatalf("scrollback =\n%q\nwant\n%q", got, want)
 	}
@@ -143,7 +143,7 @@ func TestTextBeforeAToolCallIsPrintedFirst(t *testing.T) {
 	submitRun(t, m, "which os?")
 
 	got := strings.Join(printed(m), "|")
-	if want := "› which os?|Checking.||macOS.|"; got != want {
+	if want := "› which os?||Checking.||macOS.|"; got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}
 }
@@ -189,7 +189,7 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	submitRun(t, m, "/new second")
 
 	got := strings.Join(printed(m), "|")
-	if !strings.Contains(got, "· new conversation|› second|two") {
+	if !strings.Contains(got, "· new conversation|› second||two") {
 		t.Fatalf("scrollback = %q, want the boundary before the second question", got)
 	}
 }
@@ -238,7 +238,7 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 	})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 
-	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question|old answer|" {
+	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question||old answer|" {
 		t.Fatalf("scrollback = %q", got)
 	}
 	if msg, ok := cmd().(startMsg); !ok || msg.text != "follow up" {

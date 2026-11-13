@@ -1,12 +1,14 @@
 package tool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/xrzks/tau/internal/change"
+	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
@@ -20,10 +22,11 @@ const maxReadLineBytes = 2000
 
 // Read returns a text file's numbered lines, or a PNG/JPEG image's pixels.
 type Read struct {
+	// changes are the staged edits, which a read sees in place of the file on
+	// disk; nil when the session cannot edit.
+	changes *change.Set
 	// wireLimit bounds one encoded image payload; zero means openai.MaxImageBytes.
 	wireLimit int
-	// reads records what the model was shown, for write to check.
-	reads *Reads
 }
 
 // Name implements Tool.
@@ -91,7 +94,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
 	}
 
-	data, info, err := readFileBounded(a.Path)
+	data, pending, err := r.content(a.Path)
 	if err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 	}
@@ -106,19 +109,16 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		if err != nil {
 			return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 		}
-		r.reads.record(a.Path, info)
-
 		return out, nil
 	} else if unsupported != "" {
 		return openai.ToolOutput{}, fmt.Errorf("read: %s is a %s image; only PNG and JPEG are supported", a.Path, unsupported)
 	}
 
-	if isBinary(data) {
+	if fsutil.IsBinary(data) {
 		return openai.ToolOutput{}, fmt.Errorf("read: %s is binary", a.Path)
 	}
 
 	lines := splitLines(string(data))
-	r.reads.record(a.Path, info)
 
 	offset := a.Offset.Value
 	if offset == 0 {
@@ -140,6 +140,9 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	end := min(offset-1+limit, len(lines))
 
 	var b strings.Builder
+	if pending {
+		b.WriteString("[tau: showing the pending change, not the file on disk]\n")
+	}
 	for i := offset - 1; i < end; i++ {
 		_, _ = fmt.Fprintf(&b, "%d\t%s\n", i+1, clipLine(lines[i]))
 	}
@@ -148,6 +151,24 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	}
 
 	return openai.ToolOutput{Text: b.String()}, nil
+}
+
+// content is the file as the model's staged edits left it, and whether a
+// staged change is what it shows.
+func (r Read) content(path string) ([]byte, bool, error) {
+	if r.changes != nil {
+		if abs, err := filepath.Abs(path); err == nil {
+			if data, exists, staged := r.changes.Staged(abs); staged {
+				if !exists {
+					return nil, true, fmt.Errorf("%s is staged for removal", path)
+				}
+				return data, true, nil
+			}
+		}
+	}
+	data, err := readFileBounded(path)
+
+	return data, false, err
 }
 
 // clipLine cuts a line longer than maxReadLineBytes and says how long it was,
@@ -174,12 +195,4 @@ func splitLines(s string) []string {
 	}
 
 	return lines
-}
-
-func isBinary(data []byte) bool {
-	if len(data) > sniffBytes {
-		data = data[:sniffBytes]
-	}
-
-	return bytes.IndexByte(data, 0) >= 0
 }

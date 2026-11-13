@@ -3,9 +3,7 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,26 +28,34 @@ type Config struct {
 	System   string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
 	// Cwd is the directory the model may read, or empty when it is hidden.
 	Cwd string
-	// Scratch is the one directory the model may write to.
+	// Scratch is the one directory the model may write to directly.
 	Scratch string
+	// Review is when the user sees the changes the model stages, ReviewEnd or
+	// ReviewEach, or empty when the session cannot edit.
+	Review string
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
 	ReasoningEffort string
 	Events          Events
+	// Session is the transcript every message is appended to, or nil.
+	Session *Session
 }
 
 // Agent is the loop.
 type Agent struct {
-	cfg  Config
-	opts agentOpts
+	cfg Config
+
+	maxSteps    int
+	toolBudget  int
+	toolTimeout time.Duration
+	maxRetries  int
+	retryWait   time.Duration
 
 	messages []openai.Message
 	idSeq    int
-	ids      map[string]bool
-	// failedCall and failures track the last call that failed and how many
-	// times in a row it failed with the same arguments.
-	failedCall string
-	failures   int
+	// unsaved reports a transcript write that failed; the run carries on
+	// without one.
+	unsaved bool
 }
 
 // New returns an agent.
@@ -62,47 +68,33 @@ func New(cfg Config) *Agent {
 	}
 
 	return &Agent{
-		cfg:  cfg,
-		opts: defaultOpts(),
-		ids:  make(map[string]bool),
+		cfg:         cfg,
+		maxSteps:    defaultMaxSteps,
+		toolBudget:  defaultToolBudget,
+		toolTimeout: defaultToolTimeout,
+		maxRetries:  defaultMaxRetries,
+		retryWait:   defaultRetryWait,
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context. It emits
-// a new boundary when there was a conversation to end.
+// Reset drops the conversation, so the next Run starts a new context. The
+// transcript records the boundary when there was a conversation to end.
 func (a *Agent) Reset() {
 	hadMessages := len(a.messages) > 0
 	a.messages = nil
 	if hadMessages {
-		a.emit(Event{Kind: EventNew})
+		a.save(func(s *Session) error { return s.recordNew() })
 	}
 }
 
 // Restore adopts a conversation read back from a session.
 func (a *Agent) Restore(messages []openai.Message) {
 	a.messages = append([]openai.Message(nil), messages...)
-	for _, m := range a.messages {
-		for _, c := range m.Calls {
-			if c.ID != "" {
-				a.ids[c.ID] = true
-			}
-		}
-	}
 }
 
 // SetReasoningEffort changes the thinking level that the next request carries.
 func (a *Agent) SetReasoningEffort(effort string) {
-	if effort == a.cfg.ReasoningEffort {
-		return
-	}
 	a.cfg.ReasoningEffort = effort
-	a.RecordConfig()
-}
-
-// RecordConfig emits the session's current runtime configuration, so a resume
-// can restore the effort it ended with.
-func (a *Agent) RecordConfig() {
-	a.emit(Event{Kind: EventConfig, Config: &SessionConfig{Effort: a.cfg.ReasoningEffort}})
 }
 
 // Run executes one user turn to completion.
@@ -115,17 +107,15 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 
 // run is Run without the terminal event.
 func (a *Agent) run(ctx context.Context, input string) error {
-	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), time.Now())
+	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Review, time.Now())
 
 	if input != "" {
 		a.append(openai.Message{Role: openai.RoleUser, Text: input})
 	}
-	// A new turn is a new attempt, so failures from the last one do not count.
-	a.failedCall, a.failures = "", 0
 
 	for steps := 0; ; {
-		if steps >= a.opts.maxSteps {
-			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.opts.maxSteps)
+		if steps >= a.maxSteps {
+			return fmt.Errorf("%w: %d assistant steps", ErrStepLimit, a.maxSteps)
 		}
 		steps++
 
@@ -163,21 +153,16 @@ func (a *Agent) run(ctx context.Context, input string) error {
 	}
 }
 
-// normalizeCallIDs enforces invariant 2 for the whole agent, not just one stream:
-// ids are non-empty and unique across every Run.
+// normalizeCallIDs gives every call in one step a non-empty id of its own, so
+// each result answers exactly one call.
 func (a *Agent) normalizeCallIDs(calls []openai.CallPart) {
+	seen := make(map[string]bool, len(calls))
 	for i := range calls {
-		base := calls[i].ID
-		if base == "" {
+		for calls[i].ID == "" || seen[calls[i].ID] {
 			a.idSeq++
-			base = fmt.Sprintf("call_%d", a.idSeq)
+			calls[i].ID = fmt.Sprintf("call_%d", a.idSeq)
 		}
-		id := base
-		for n := 2; a.ids[id]; n++ {
-			id = fmt.Sprintf("%s_%d", base, n)
-		}
-		a.ids[id] = true
-		calls[i].ID = id
+		seen[calls[i].ID] = true
 	}
 }
 
@@ -203,12 +188,12 @@ func (a *Agent) read(ctx context.Context, req openai.Request, report bool) (stri
 		after, ok := transient(err)
 		// A retried step must not repeat text the user already saw, and a call set must
 		// never be cut in half.
-		if !ok || attempt >= a.opts.maxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
+		if !ok || attempt >= a.maxRetries || len(calls) > 0 || (report && text != "") || ctx.Err() != nil {
 			return text, calls, usage, err
 		}
 
-		wait := retryWait(a.opts.retryWait, attempt, after)
-		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: retryText(err, wait, attempt, a.opts.maxRetries)}})
+		wait := retryWait(a.retryWait, attempt, after)
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: retryText(err, wait, attempt, a.maxRetries)}})
 		if err := sleepWait(ctx, wait); err != nil {
 			return text, calls, usage, err
 		}
@@ -246,9 +231,6 @@ func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (
 		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
-			if report {
-				a.emit(Event{Kind: EventUsage, Usage: chunk.Usage})
-			}
 		}
 		if chunk.Notice != "" && report {
 			a.emit(Event{Kind: EventNotice, Notice: Notice{Text: chunk.Notice}})
@@ -260,11 +242,6 @@ func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (
 // at once, and its results are still committed in call order, so the transcript
 // reads the same as if they had run one by one.
 func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
-	// The nudge waits until the whole call set is answered, so a call and its
-	// results stay together in the transcript.
-	var stuck string
-	defer func() { a.noteStuck(stuck) }()
-
 	for i := 0; i < len(calls); {
 		if ctx.Err() != nil {
 			a.closeCalls(calls[i:], "interrupted", true)
@@ -277,12 +254,8 @@ func (a *Agent) runCalls(ctx context.Context, calls []openai.CallPart) error {
 		// Committing is serial: the transcript is the loop's alone.
 		for j, call := range batch {
 			out, isErr := a.admit(ctx, outs[j].out, outs[j].isErr)
-			interrupted := ctx.Err() != nil
-			a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: out.Text, IsError: isErr}})
-			a.appendResult(call, out, isErr, interrupted)
-			if !interrupted && a.countFailure(call, isErr) {
-				stuck = call.Name
-			}
+			a.emit(Event{Kind: EventCall, Call: Call{Part: call}})
+			a.appendResult(call, out, isErr, ctx.Err() != nil)
 		}
 
 		if ctx.Err() != nil {
@@ -338,46 +311,6 @@ func (a *Agent) execBatch(ctx context.Context, batch []openai.CallPart) []callOu
 	wg.Wait()
 
 	return outs
-}
-
-// countFailure tracks consecutive failures of one identical call and reports
-// whether this one reached stuckFailures. Any other call, or a success, starts
-// the count over.
-func (a *Agent) countFailure(call openai.CallPart, isErr bool) bool {
-	if !isErr {
-		a.failedCall, a.failures = "", 0
-
-		return false
-	}
-	key := call.Name + "\x00" + compactJSON(call.Args)
-	if key != a.failedCall {
-		a.failedCall, a.failures = key, 0
-	}
-	a.failures++
-
-	return a.failures >= stuckFailures
-}
-
-// compactJSON drops the insignificant whitespace in args, so a call repeated
-// with different spacing still counts as the same call.
-func compactJSON(args json.RawMessage) string {
-	var b bytes.Buffer
-	if json.Compact(&b, args) != nil {
-		return string(args)
-	}
-
-	return b.String()
-}
-
-// noteStuck tells the model, once the call set is answered, that it keeps
-// repeating a call that fails, so it does not spend the step limit on it.
-func (a *Agent) noteStuck(name string) {
-	if name == "" {
-		return
-	}
-	text := fmt.Sprintf("The same %s call has now failed %d times in a row with identical arguments. Do not repeat it: change approach, read what you are acting on again, or ask the user.", name, a.failures)
-	a.emit(Event{Kind: EventNotice, Notice: Notice{Kind: NoticeInfo, Text: fmt.Sprintf("%s failed %d times in a row; told the model to change approach", name, a.failures)}})
-	a.append(openai.Message{Role: openai.RoleSystem, Text: text})
 }
 
 // admit decides whether the images a successful call produced fit the active
@@ -447,7 +380,7 @@ func (a *Agent) startCall(call openai.CallPart) tool.Meta {
 // execCall runs one tool with its effective timeout, applies the output
 // budget to its text and returns the result.
 func (a *Agent) execCall(ctx context.Context, call openai.CallPart, meta tool.Meta) (openai.ToolOutput, bool) {
-	timeout := a.opts.toolTimeout
+	timeout := a.toolTimeout
 	if meta.Timeout > 0 {
 		timeout = meta.Timeout
 	}
@@ -486,7 +419,7 @@ func (a *Agent) execCall(ctx context.Context, call openai.CallPart, meta tool.Me
 		out.Text = withNote(out.Text, err.Error())
 	}
 
-	out.Text, _ = tool.Truncate(out.Text, a.opts.toolBudget, isErr)
+	out.Text, _ = tool.Truncate(out.Text, a.toolBudget, isErr)
 	if isErr {
 		// Text truncation never touches images, and a failed call owns none.
 		out.Images = nil
@@ -509,7 +442,7 @@ func withNote(content, note string) string {
 func (a *Agent) closeCalls(calls []openai.CallPart, reason string, interrupted bool) {
 	for _, call := range calls {
 		a.startCall(call)
-		a.emit(Event{Kind: EventCall, Call: Call{Part: call, Text: reason, IsError: true}})
+		a.emit(Event{Kind: EventCall, Call: Call{Part: call}})
 		a.appendResult(call, openai.ToolOutput{Text: reason}, true, interrupted)
 	}
 }
@@ -530,11 +463,23 @@ func (a *Agent) appendResult(call openai.CallPart, out openai.ToolOutput, isErr,
 	a.append(openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{result}})
 }
 
-// append adds one message to the transcript and emits it, so a transcript sink
-// records the same messages the model sees.
+// append adds one message to the conversation and the transcript, so the
+// transcript holds the same messages the model sees.
 func (a *Agent) append(msg openai.Message) {
 	a.messages = append(a.messages, msg)
-	a.emit(Event{Kind: EventMessage, Message: &msg})
+	a.save(func(s *Session) error { return s.recordMessage(msg) })
+}
+
+// save writes one transcript record. The first failure is announced and ends
+// the transcript, so that notice is the only sign nothing more is saved.
+func (a *Agent) save(write func(*Session) error) {
+	if a.cfg.Session == nil || a.unsaved {
+		return
+	}
+	if err := write(a.cfg.Session); err != nil {
+		a.unsaved = true
+		a.emit(Event{Kind: EventNotice, Notice: Notice{Text: "transcript not saved: " + err.Error()}})
+	}
 }
 
 func (a *Agent) emit(e Event) {

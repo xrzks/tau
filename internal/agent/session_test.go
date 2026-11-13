@@ -1,401 +1,204 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"strconv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
 
-// newTestSession returns a session over buf with a fixed clock, so records are
-// byte-stable.
-func newTestSession(buf *bytes.Buffer) *Session {
-	s := NewSession(buf, Info{Session: "20261028T120000.000-1", Model: "deepseek-flash", Cwd: "/work"})
-	s.now = func() time.Time { return time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC) }
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	return s
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-func TestSessionWritesOneJSONObjectPerMessage(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-
-	msgs := []openai.Message{
-		{Role: openai.RoleUser, Text: "hi\nthere"},
-		{Role: openai.RoleAssistant, Text: "working", Calls: []openai.CallPart{
-			{ID: "c1", Name: "echo", Args: json.RawMessage(`{"x":"hi"}`)},
-		}},
-		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "hi"}}},
-		{Role: openai.RoleAssistant, Text: "done"},
-	}
-	for _, m := range msgs {
-		if err := s.Record(m); err != nil {
-			t.Fatalf("Record: %v", err)
-		}
-	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != len(msgs) {
-		t.Fatalf("wrote %d lines, want %d:\n%s", len(lines), len(msgs), buf.String())
-	}
-
-	var got []map[string]any
-	for i, line := range lines {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(line), &m); err != nil {
-			t.Fatalf("line %d is not JSON: %v (%q)", i, err, line)
-		}
-		got = append(got, m)
-	}
-
-	// The header carries the run's context; a message line carries only itself.
-	for i, m := range got {
-		if m["seq"] != float64(i+1) {
-			t.Fatalf("record %d seq = %v, want %d", i, m["seq"], i+1)
-		}
-		if _, present := m["sid"]; present {
-			t.Fatalf("record %d repeats the session context: %v", i, m)
-		}
-	}
-
-	if got[0]["role"] != "user" || got[0]["text"] != "hi\nthere" {
-		t.Fatalf("user record = %v", got[0])
-	}
-	calls, ok := got[1]["calls"].([]any)
-	if !ok || len(calls) != 1 {
-		t.Fatalf("assistant record calls = %v", got[1]["calls"])
-	}
-	call := calls[0].(map[string]any)
-	args, ok := call["args"].(map[string]any)
-	if call["id"] != "c1" || call["name"] != "echo" || !ok || args["x"] != "hi" {
-		t.Fatalf("call record = %v", call)
-	}
-	// One result rides on its own line, joined by its call id.
-	if got[2]["call"] != "c1" || got[2]["out"] != "hi" {
-		t.Fatalf("tool record = %v", got[2])
-	}
-	// Empty fields are omitted rather than written as zero values.
-	for _, key := range []string{"calls", "results"} {
-		if _, present := got[3][key]; present {
-			t.Fatalf("assistant record has an empty %q field", key)
-		}
-	}
-}
-
-func TestRunRecordsEveryTranscriptMessage(t *testing.T) {
+func TestRunWritesAHeaderThenEveryMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions", "s.jsonl")
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}}},
+		{chunks: []openai.Chunk{{Call: call("c1", "echo", `{"x":"hi"}`)}, {Usage: &openai.Usage{In: 10, Out: 2}}}},
 		{chunks: []openai.Chunk{{Text: "done"}}},
 	}}
 	a, _ := newTestAgent(t, p, []tool.Tool{echoTool()}, 5)
+	s := NewSession(path, "deepseek-flash", "/work")
+	a.cfg.Session = s
+	defer func() { _ = s.Close() }()
 
-	var buf bytes.Buffer
-	attachSession(a, newTestSession(&buf))
-
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("transcript exists before the first message: %v", err)
+	}
 	if err := a.Run(context.Background(), "hello"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// The transcript and the session log must agree message for message.
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != len(a.messages) {
-		t.Fatalf("session has %d records, transcript has %d messages", len(lines), len(a.messages))
+	want := []string{
+		`{"v":3,"model":"deepseek-flash","cwd":"/work"}`,
+		`{"role":"user","text":"hello"}`,
+		`{"role":"assistant","calls":[{"id":"c1","name":"echo","args":{"x":"hi"}}],"usage":{"in":10,"out":2}}`,
+		`{"role":"tool","results":[{"call_id":"c1","content":"hi"}]}`,
+		`{"role":"assistant","text":"done"}`,
 	}
-	for i, line := range lines {
-		var rec openai.Message
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			t.Fatalf("record %d: %v", i, err)
-		}
-		if rec.Role != a.messages[i].Role || rec.Text != a.messages[i].Text {
-			t.Fatalf("record %d = %+v, want role %q text %q", i, rec, a.messages[i].Role, a.messages[i].Text)
-		}
+	if got := readLines(t, path); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("transcript =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if s.ID() != "s" {
+		t.Fatalf("ID = %q, want the file stem", s.ID())
+	}
+	if cwd, err := SessionCwd(path); err != nil || cwd != "/work" {
+		t.Fatalf("SessionCwd = %q, %v", cwd, err)
 	}
 }
 
-// Usage rides on the assistant record it paid for, so cost is a one-line query
-// rather than a join against a separate event stream.
-func TestRunRecordsUsageOnTheAssistantMessage(t *testing.T) {
+func TestOpenSessionContinuesSinceTheLastNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
 	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Text: "done"}, {Usage: &openai.Usage{In: 10, Out: 2, CacheRead: 7}}}},
+		{chunks: []openai.Chunk{{Text: "one"}}},
+		{chunks: []openai.Chunk{{Text: "two"}}},
+		{chunks: []openai.Chunk{{Text: "three"}}},
 	}}
 	a, _ := newTestAgent(t, p, nil, 5)
-
-	var buf bytes.Buffer
-	attachSession(a, newTestSession(&buf))
-
-	if err := a.Run(context.Background(), "hello"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("wrote %d records, want user and assistant:\n%s", len(lines), buf.String())
-	}
-
-	var rec struct {
-		Usage *openai.Usage `json:"usage"`
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &rec); err != nil {
-		t.Fatalf("assistant record: %v", err)
-	}
-	if rec.Usage == nil || *rec.Usage != (openai.Usage{In: 10, Out: 2, CacheRead: 7}) {
-		t.Fatalf("usage = %+v", rec.Usage)
-	}
-	// The user record is not billed and carries no usage.
-	if strings.Contains(lines[0], `"usage"`) {
-		t.Fatalf("user record has usage: %s", lines[0])
-	}
-}
-
-func TestRecordMetaWritesOneTypedRecord(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-
-	if err := s.RecordMeta(Meta{Effort: "high", NoCwd: true}); err != nil {
-		t.Fatalf("RecordMeta: %v", err)
-	}
-	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("wrote %d lines, want 2:\n%s", len(lines), buf.String())
-	}
-
-	var meta map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
-		t.Fatalf("meta line is not JSON: %v (%q)", err, lines[0])
-	}
-	if meta["type"] != "meta" || meta["v"] != float64(SessionVersion) {
-		t.Fatalf("meta record = %v", meta)
-	}
-	if meta["effort"] != "high" || meta["no_cwd"] != true {
-		t.Fatalf("meta fields = %v", meta)
-	}
-	// The envelope is on the meta line too.
-	if meta["sid"] != "20261028T120000.000-1" || meta["model"] != "deepseek-flash" || meta["cwd"] != "/work" {
-		t.Fatalf("meta envelope = %v", meta)
-	}
-	// Unset fields stay out of the line.
-	for _, key := range []string{"base_url", "argv"} {
-		if _, present := meta[key]; present {
-			t.Fatalf("meta record has an empty %q field", key)
+	a.cfg.Session = NewSession(path, "m", "/work")
+	for _, q := range []string{"first", "/new", "second"} {
+		if q == "/new" {
+			a.Reset()
+			continue
+		}
+		if err := a.Run(context.Background(), q); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, present := meta["role"]; present {
-		t.Fatal("meta record carries a role; readers distinguish it by type")
+	_ = a.cfg.Session.Close()
+
+	s, messages, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if len(messages) != 2 || messages[0].Text != "second" || messages[1].Text != "two" {
+		t.Fatalf("messages = %+v, want the conversation since /new", messages)
+	}
+
+	// A continued session appends without a second header.
+	b, _ := newTestAgent(t, p, nil, 5)
+	b.cfg.Session = s
+	b.Restore(messages)
+	if err := b.Run(context.Background(), "third"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	lines := readLines(t, path)
+	if n := strings.Count(strings.Join(lines, "\n"), `"v":3`); n != 1 {
+		t.Fatalf("headers = %d, want 1", n)
+	}
+	if last := lines[len(lines)-1]; last != `{"role":"assistant","text":"three"}` {
+		t.Fatalf("last line = %s", last)
 	}
 }
 
-// A run that never messages is not a session: meta stays staged and nothing
-// reaches the writer.
-func TestRecordMetaWaitsForTheFirstMessage(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-
-	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
-		t.Fatalf("RecordMeta: %v", err)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("meta alone wrote %q, want nothing", buf.String())
+func writeTranscript(t *testing.T, lines ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("wrote %d lines, want meta and the message:\n%s", len(lines), buf.String())
-	}
-
-	var meta, msg map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
-		t.Fatalf("meta line is not JSON: %v (%q)", err, lines[0])
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &msg); err != nil {
-		t.Fatalf("message line is not JSON: %v (%q)", err, lines[1])
-	}
-	if meta["type"] != "meta" || meta["seq"] != float64(1) || msg["role"] != "user" || msg["seq"] != float64(2) {
-		t.Fatalf("meta = %v, message = %v", meta, msg)
-	}
+	return path
 }
 
-// A transcript is just another consumer of the events: it records the facts
-// that belong in the file and ignores the ones a front end draws.
-func TestSessionSinkRecordsTheTranscript(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
-		t.Fatalf("RecordMeta: %v", err)
-	}
-	sink := NewSessionSink(s, nil)
+// A call the process never answered gets an interrupted result where it stood,
+// and a line cut short by a crash is skipped.
+func TestOpenSessionClosesUnansweredCalls(t *testing.T) {
+	path := writeTranscript(t,
+		`{"v":3,"cwd":"/work"}`,
+		`{"role":"user","text":"q"}`,
+		`{"role":"assistant","calls":[{"id":"a","name":"bash"},{"id":"b","name":"bash"}]}`,
+		`{"role":"tool","results":[{"call_id":"a","content":"ok"}]}`,
+		`{"role":"user","text":"again"}`,
+		`{"role":"assistant","calls":[{"id":"c","name":"bash"}]}`,
+		`{"role":"tool","resu`,
+	)
 
-	for _, e := range []Event{
-		{Kind: EventText, Text: "streamed"},
-		{Kind: EventMessage, Message: &openai.Message{Role: openai.RoleUser, Text: "hi"}},
-		{Kind: EventConfig, Config: &SessionConfig{Effort: "max"}},
-		{Kind: EventNotice, Notice: Notice{Text: "drawn, not recorded"}},
-		{Kind: EventNew},
-	} {
-		e.Record(sink)
+	_, messages, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
 	}
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("records = %d, want meta and three events:\n%s", len(lines), buf.String())
-	}
-	for i, want := range []string{`"type":"meta"`, `"role":"user"`, `"type":"config"`, `"type":"new"`} {
-		if !strings.Contains(lines[i], want) {
-			t.Fatalf("line %d = %s, want %s", i, lines[i], want)
+	checkInvariants(t, messages)
+	var interrupted []string
+	for _, m := range messages {
+		for _, r := range m.Results {
+			if r.Interrupted {
+				interrupted = append(interrupted, r.CallID)
+			}
 		}
 	}
-}
-
-// /new leaves a boundary in the file, so a later replay does not carry the old
-// context into the new one.
-func TestResetRecordsANewBoundary(t *testing.T) {
-	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
-	var buf bytes.Buffer
-	attachSession(a, newTestSession(&buf))
-	a.messages = []openai.Message{{Role: openai.RoleUser, Text: "hi"}, {Role: openai.RoleAssistant, Text: "hello"}}
-
-	a.Reset()
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	var marker map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &marker); err != nil {
-		t.Fatalf("marker line: %v", err)
-	}
-	if marker["type"] != "new" {
-		t.Fatalf("last record = %v, want a new boundary", marker)
-	}
-	if len(a.messages) != 0 {
-		t.Fatalf("messages = %d, want the context dropped", len(a.messages))
+	if strings.Join(interrupted, ",") != "b,c" {
+		t.Fatalf("interrupted = %v, want [b c]", interrupted)
 	}
 }
 
-// Runtime configuration is appended where it changes, not only at startup.
-func TestConfigChangesAreRecorded(t *testing.T) {
-	a, _ := newTestAgent(t, &fakeProvider{}, nil, 5)
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	attachSession(a, s)
-	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
+func TestOpenSessionRejectsAnotherVersion(t *testing.T) {
+	path := writeTranscript(t, `{"v":2,"seq":1,"type":"meta","cwd":"/work"}`, `{"seq":2,"role":"user","text":"q"}`)
 
-	a.SetReasoningEffort("max")
-
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	var effort map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &effort); err != nil {
-		t.Fatalf("effort line: %v", err)
+	if _, _, err := OpenSession(path); err == nil {
+		t.Fatal("OpenSession accepted a version 2 transcript")
 	}
-	if effort["type"] != "config" || effort["effort"] != "max" {
-		t.Fatalf("effort record = %v", effort)
+	if _, err := SessionCwd(path); err == nil {
+		t.Fatal("SessionCwd accepted a version 2 transcript")
 	}
 }
 
-// A configuration flip before the first turn is staged with the meta line, so
-// a session that never sends a message still leaves no file, and the order in
-// the file stays the order of events.
-func TestEarlyConfigWaitsForTheFirstMessage(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-	if err := s.RecordMeta(Meta{Effort: "high"}); err != nil {
-		t.Fatalf("RecordMeta: %v", err)
+func TestRecordClipsToolOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	s := NewSession(path, "m", "/work")
+	long := strings.Repeat("x", 10*transcriptBytes)
+	msg := openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: long}}}
+	if err := s.recordMessage(msg); err != nil {
+		t.Fatal(err)
 	}
-	if err := s.RecordConfig(SessionConfig{Effort: "max"}); err != nil {
-		t.Fatalf("RecordConfig: %v", err)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("staged records wrote %q, want nothing before the first message", buf.String())
-	}
+	_ = s.Close()
 
-	if err := s.Record(openai.Message{Role: openai.RoleUser, Text: "hi"}); err != nil {
-		t.Fatalf("Record: %v", err)
+	if msg.Results[0].Content != long {
+		t.Fatal("recording clipped the live message")
 	}
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("records = %d, want meta, config and message:\n%s", len(lines), buf.String())
-	}
-	for i, want := range []string{`"type":"meta"`, `"type":"config"`, `"role":"user"`} {
-		if !strings.Contains(lines[i], want) || !strings.Contains(lines[i], `"seq":`+strconv.Itoa(i+1)) {
-			t.Fatalf("line %d = %s, want %s with seq %d", i, lines[i], want, i+1)
-		}
+	line := readLines(t, path)[1]
+	if len(line) > 2*transcriptBytes || !strings.Contains(line, "[tau: transcript keeps 1024 of 10240 bytes]") {
+		t.Fatalf("recorded line = %d bytes: %.200s", len(line), line)
 	}
 }
 
-// A transcript that cannot be written does not stop the run, so the one notice
-// is the only sign the conversation is not being saved. A second failure stays
-// quiet, and so does a third: one broken file is one problem.
 func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
-	var notices []string
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	p := &fakeProvider{steps: []fakeStep{
 		{chunks: []openai.Chunk{{Text: "one"}}},
 		{chunks: []openai.Chunk{{Text: "two"}}},
 	}}
-	a := New(Config{
-		Provider: p,
-		Model:    "test",
-		System:   "system",
-		Events: func(e Event) {
-			if e.Kind == EventNotice {
-				notices = append(notices, e.Notice.Text)
-			}
-		},
-	})
-	attachSession(a, NewSession(failingWriter{}, Info{Session: "s"}))
+	a, events := newTestAgent(t, p, nil, 5)
+	a.cfg.Session = NewSession(filepath.Join(blocker, "s.jsonl"), "m", "/work")
 
-	for range 2 {
-		if err := a.Run(context.Background(), "hi"); err != nil {
-			t.Fatalf("Run: %v", err)
+	for _, q := range []string{"first", "second"} {
+		if err := a.Run(context.Background(), q); err != nil {
+			t.Fatal(err)
 		}
 	}
 
+	var notices []string
+	for _, e := range *events {
+		if e.Kind == EventNotice {
+			notices = append(notices, e.Notice.Text)
+		}
+	}
 	if len(notices) != 1 || !strings.HasPrefix(notices[0], "transcript not saved: ") {
-		t.Fatalf("notices = %q, want one transcript warning", notices)
-	}
-}
-
-type failingWriter struct{}
-
-func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
-
-// The file keeps a bounded account of a tool result. The message the model sees
-// is not what the transcript stores, and recording does not edit it.
-func TestRecordClipsToolOutput(t *testing.T) {
-	var buf bytes.Buffer
-	s := newTestSession(&buf)
-
-	long := strings.Repeat("a line of output\n", 400)
-	msg := openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: long}}}
-	if err := s.Record(msg); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if msg.Results[0].Content != long {
-		t.Fatal("Record rewrote the message it was given")
-	}
-
-	var rec struct {
-		Out string `json:"out"`
-	}
-	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-	if len(rec.Out) > tool.TranscriptBytes+128 {
-		t.Fatalf("recorded %d bytes, want about the %d-byte budget", len(rec.Out), tool.TranscriptBytes)
-	}
-	if !strings.Contains(rec.Out, "transcript keeps") {
-		t.Fatalf("recorded out = %q, want the marker that says the file is abridged", rec.Out)
+		t.Fatalf("notices = %q, want one", notices)
 	}
 }

@@ -396,10 +396,6 @@ func newWireRequest(req Request) (wireRequest, error) {
 			if wm.Content != nil || len(wm.ToolCalls) > 0 {
 				out.Messages = append(out.Messages, wm)
 			}
-		case RoleSystem:
-			if m.Text != "" {
-				out.Messages = append(out.Messages, wireMessage{Role: "system", Content: m.Text})
-			}
 		case RoleTool:
 			for _, result := range m.Results {
 				content, err := toolContent(result.Content, result.Images)

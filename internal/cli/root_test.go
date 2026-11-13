@@ -119,7 +119,7 @@ func TestMainAnswersAQuestionFromArguments(t *testing.T) {
 		t.Fatalf("messages = %+v, want the question", gotMessages)
 	}
 	cwd, _ := os.Getwd()
-	for _, want := range []string{"cwd: " + cwd + " (read-only)", "scratch: ", "quick questions"} {
+	for _, want := range []string{"cwd: " + cwd + " (editable", "scratch: ", "quick questions"} {
 		if !strings.Contains(gotSystem, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, gotSystem)
 		}
@@ -193,8 +193,8 @@ func TestMainHidesTheLaunchDirectory(t *testing.T) {
 		t.Fatalf("sessions = %v, want one", sessions)
 	}
 	data, _ := os.ReadFile(sessions[0])
-	if !strings.Contains(string(data), `"cwd":"`+launch+`"`) || !strings.Contains(string(data), `"no_cwd":true`) {
-		t.Fatalf("session = %s, want the launch directory and no_cwd recorded", data)
+	if !strings.Contains(string(data), `"cwd":"`+launch+`"`) {
+		t.Fatalf("session = %s, want the launch directory recorded", data)
 	}
 	cwd, _ := os.Getwd()
 	want, _ := filepath.EvalSymlinks(filepath.Join(state, "tau", "scratch"))
@@ -211,7 +211,7 @@ func TestMainAnnouncesNoSandbox(t *testing.T) {
 		{sandbox.ForeignReason, "did not launch"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
-			state := cliEnv(t)
+			cliEnv(t)
 			t.Setenv(sandbox.NoSandboxEnv, tc.reason)
 
 			code, _, stderr := once(t, "", "--base-url", srv.URL, "hi")
@@ -220,17 +220,6 @@ func TestMainAnnouncesNoSandbox(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tc.want) {
 				t.Fatalf("stderr = %q, want a notice naming %q", stderr, tc.want)
-			}
-			sessions, err := filepath.Glob(filepath.Join(state, "tau", "sessions", "*.jsonl"))
-			if err != nil || len(sessions) != 1 {
-				t.Fatalf("session files = %v, err = %v", sessions, err)
-			}
-			meta, err := os.ReadFile(sessions[0])
-			if err != nil {
-				t.Fatalf("read session: %v", err)
-			}
-			if !strings.Contains(string(meta), `"no_sandbox":true`) {
-				t.Fatalf("session meta does not record the missing boundary: %s", meta)
 			}
 		})
 	}

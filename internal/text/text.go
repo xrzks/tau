@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 // Ellipsis marks a cut.
@@ -27,19 +25,6 @@ func Clip(s string, n int) string {
 	}
 
 	return s[:runeCutPrefix(s, n)] + Ellipsis
-}
-
-// ClipCells cuts s to at most width terminal cells, ending a cut with Ellipsis.
-// It measures display width and keeps escape sequences intact, unlike Clip.
-func ClipCells(s string, width int) string {
-	if width < 1 || ansi.StringWidth(s) <= width {
-		return s
-	}
-	if width == 1 {
-		return Ellipsis
-	}
-
-	return ansi.Truncate(s, width, Ellipsis)
 }
 
 // Cut is a string truncated to the byte budgets of its two ends: each keeps
