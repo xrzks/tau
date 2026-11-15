@@ -1,2 +1,6 @@
 /tau
 /bin/
+*.test
+*.out
+go.work
+go.work.sum

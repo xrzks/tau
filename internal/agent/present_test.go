@@ -31,6 +31,8 @@ func (r *recorder) Notice(n Notice) {
 	r.calls = append(r.calls, "notice")
 }
 
+func (r *recorder) Steer(string) { r.calls = append(r.calls, "steer") }
+
 func (r *recorder) Done(error) { r.calls = append(r.calls, "done") }
 
 func TestPresentRoutesEveryKind(t *testing.T) {
@@ -40,6 +42,7 @@ func TestPresentRoutesEveryKind(t *testing.T) {
 		{Kind: EventCall, Call: Call{Part: openai.CallPart{ID: "c1", Name: "bash"}}},
 		{Kind: EventNotice, Notice: Notice{Text: "truncated"}},
 		{Kind: EventNotice, Notice: Notice{Kind: NoticeRetry, Text: "slow down"}},
+		{Kind: EventSteer, Text: "also this"},
 		{Kind: EventDone, Err: context.Canceled},
 	}
 
@@ -48,7 +51,7 @@ func TestPresentRoutesEveryKind(t *testing.T) {
 		e.Present(&r)
 	}
 
-	want := []string{"text", "start", "end", "notice", "retry", "done"}
+	want := []string{"text", "start", "end", "notice", "retry", "steer", "done"}
 	if strings.Join(r.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls = %v, want %v", r.calls, want)
 	}

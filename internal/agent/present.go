@@ -6,6 +6,9 @@ type Sink interface {
 	Text(text string)
 	Call(c Call)
 	Notice(n Notice)
+	// Steer is a message the user sent during the run, at the point the model
+	// reads it.
+	Steer(text string)
 	Done(err error)
 }
 
@@ -18,6 +21,8 @@ func (e Event) Present(s Sink) {
 		s.Call(e.Call)
 	case EventNotice:
 		s.Notice(e.Notice)
+	case EventSteer:
+		s.Steer(e.Text)
 	case EventDone:
 		s.Done(e.Err)
 	}

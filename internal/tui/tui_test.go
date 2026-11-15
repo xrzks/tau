@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/catalog"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
 )
@@ -19,9 +22,12 @@ import (
 // scriptProvider answers each request with the next list of chunks.
 type scriptProvider struct {
 	steps [][]openai.Chunk
+	// sent are the requests it was given.
+	sent []openai.Request
 }
 
-func (p *scriptProvider) Stream(ctx context.Context, _ openai.Request) (openai.Stream, error) {
+func (p *scriptProvider) Stream(ctx context.Context, req openai.Request) (openai.Stream, error) {
+	p.sent = append(p.sent, req)
 	if len(p.steps) == 0 {
 		return nil, errors.New("script: no more steps")
 	}
@@ -65,9 +71,16 @@ func (echoTool) Run(context.Context, json.RawMessage) (openai.ToolOutput, error)
 // events straight to the model, so a test drives a run without a program.
 func testModel(t *testing.T, steps ...[]openai.Chunk) *model {
 	t.Helper()
+
+	return testModelWith(t, &scriptProvider{steps: steps})
+}
+
+// testModelWith is testModel with a provider the test keeps.
+func testModelWith(t *testing.T, p *scriptProvider) *model {
+	t.Helper()
 	m := newModel(t.Context(), Options{Model: "test-model", ReasoningEffort: "low"})
 	m.agent = agent.New(agent.Config{
-		Provider: &scriptProvider{steps: steps},
+		Provider: p,
 		Tools:    tool.Tools{echoTool{}},
 		Model:    "test",
 		Events:   func(e agent.Event) { m.handleEvent(e) },
@@ -143,8 +156,35 @@ func TestTextBeforeAToolCallIsPrintedFirst(t *testing.T) {
 	submitRun(t, m, "which os?")
 
 	got := strings.Join(printed(m), "|")
-	if want := "› which os?||Checking.||macOS.|"; got != want {
+	if want := "› which os?||Checking.||● bash uname -a||macOS.|"; got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
+	}
+}
+
+// Each call is printed as it starts, with what it was called with, and a run
+// of calls is one block set off from the answer.
+func TestToolCallsReachTheScrollback(t *testing.T) {
+	m := testModel(t,
+		[]openai.Chunk{{Call: &openai.CallPart{ID: "c1", Name: "bash", Args: []byte(`{}`)}}},
+		[]openai.Chunk{{Call: &openai.CallPart{ID: "c2", Name: "bash", Args: []byte(`{}`)}}},
+		[]openai.Chunk{{Text: "Darwin, twice."}},
+	)
+	submitRun(t, m, "what am I on?")
+
+	got := strings.Join(printed(m), "|")
+	if want := "› what am I on?||● bash uname -a|● bash uname -a||Darwin, twice.|"; got != want {
+		t.Fatalf("scrollback = %q, want %q", got, want)
+	}
+}
+
+// A call line never wraps: it is cut to the width.
+func TestLongCallIsTruncated(t *testing.T) {
+	m := testModel(t)
+	m.printCall(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: strings.Repeat("x", 200), Started: true})
+
+	lines := printed(m)
+	if len(lines) != 1 || ansi.StringWidth(lines[0]) > 60 || !strings.HasSuffix(lines[0], "…") {
+		t.Fatalf("call = %q, want one line cut to 60 columns", lines)
 	}
 }
 
@@ -191,6 +231,185 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	got := strings.Join(printed(m), "|")
 	if !strings.Contains(got, "· new conversation|› second||two") {
 		t.Fatalf("scrollback = %q, want the boundary before the second question", got)
+	}
+}
+
+func TestNewAloneStartsNoRun(t *testing.T) {
+	m := testModel(t)
+	if cmd := m.submit("/new"); cmd != nil || m.run.busy() {
+		t.Fatal("/new started a run")
+	}
+	if got := strings.Join(printed(m), "|"); got != "· new conversation" {
+		t.Fatalf("scrollback = %q, want only the boundary", got)
+	}
+}
+
+func TestUnknownCommandIsRefused(t *testing.T) {
+	m := testModel(t)
+	if cmd := m.submit("/ap"); cmd != nil || m.run.busy() {
+		t.Fatal("/ap started a run; it should be refused")
+	}
+	if got := strings.Join(printed(m), "|"); got != "✗ unknown command /ap" {
+		t.Fatalf("scrollback = %q, want the command refused", got)
+	}
+}
+
+func TestIsCommand(t *testing.T) {
+	for name, want := range map[string]bool{
+		"/ap":        true,
+		"/a":         true,
+		"/exti":      true,
+		"/aply":      true,
+		"/exitt":     true,
+		"/quiz":      true,
+		"/nwe":       true,
+		"/news":      true,
+		"/next":      false,
+		"/tmp":       false,
+		"/opt":       false,
+		"/etc/hosts": false,
+		"/":          false,
+		"what":       false,
+		"/reveiw":    true,
+	} {
+		if got := isCommand(name, []string{"/apply", "/exit", "/new", "/quit", "/review"}); got != want {
+			t.Errorf("isCommand(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// testCatalog writes a command and a skill under a .agents directory.
+func testCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), ".agents")
+	write := func(path, body string) {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("commands/review.md", "---\ndescription: review a change\n---\nReview $ARGUMENTS for bugs.\n")
+	write("skills/release/SKILL.md", "---\nname: release\ndescription: cut a release\n---\nTag it.\n")
+
+	return catalog.Load(dir)
+}
+
+// A command is echoed as typed and sent as its template.
+func TestCommandSendsItsTemplate(t *testing.T) {
+	p := &scriptProvider{steps: [][]openai.Chunk{{{Text: "Looks fine."}}}}
+	m := testModelWith(t, p)
+	m.opts.Catalog = testCatalog(t)
+	submitRun(t, m, "/review main.go")
+
+	if got := printed(m)[0]; got != "› /review main.go" {
+		t.Fatalf("question = %q, want it as typed", got)
+	}
+	if got := p.sent[0].Messages[0].Text; got != "Review main.go for bugs." {
+		t.Fatalf("sent %q, want the filled template", got)
+	}
+}
+
+// A skill is sent as its instructions, with the task after them.
+func TestSkillSendsItsInstructions(t *testing.T) {
+	p := &scriptProvider{steps: [][]openai.Chunk{{{Text: "Tagged."}}}}
+	m := testModelWith(t, p)
+	m.opts.Catalog = testCatalog(t)
+	submitRun(t, m, "/release v1.2")
+
+	got := p.sent[0].Messages[0].Text
+	if !strings.HasPrefix(got, "Skill: release\n") || !strings.Contains(got, "Tag it.") || !strings.HasSuffix(got, "Task: v1.2") {
+		t.Fatalf("sent %q, want the skill's instructions and task", got)
+	}
+}
+
+// A near miss of a custom name is refused like a built-in's.
+func TestNearMissOfACommandIsRefused(t *testing.T) {
+	m := testModel(t)
+	m.opts.Catalog = testCatalog(t)
+	if cmd := m.submit("/reveiw x"); cmd != nil {
+		t.Fatal("/reveiw started a run; it should be refused")
+	}
+}
+
+// The menu lists built-ins and the catalog, and tab completes the choice.
+func TestCommandMenuCompletes(t *testing.T) {
+	m := testModel(t)
+	m.opts.Catalog = testCatalog(t)
+	m.input.SetValue("/re")
+
+	// A skill is tagged, and the descriptions line up past the tag column.
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	release, review := lines[len(lines)-2], lines[len(lines)-1]
+	if !strings.Contains(release, "/release  skill  cut a release") || !strings.HasSuffix(review, "review a change") ||
+		strings.Contains(review, "skill") {
+		t.Fatalf("menu = %q, want the skill tagged and the command not", lines)
+	}
+	column := func(line, text string) int { return ansi.StringWidth(line[:strings.Index(line, text)]) }
+	if column(release, "cut") != column(review, "review a") {
+		t.Fatalf("menu = %q, want the descriptions in one column", lines)
+	}
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.handleKey(typeKey("tab"))
+	if got := m.input.Value(); got != "/review " {
+		t.Fatalf("prompt = %q, want the completed name", got)
+	}
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "/release") {
+		t.Fatalf("view = %q, want the menu closed once arguments start", view)
+	}
+
+	m.input.SetValue("/")
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "/apply") {
+		t.Fatalf("view = %q, want the built-ins listed", view)
+	}
+}
+
+// What a name cannot reach is noted once, as the prompt comes up.
+func TestShadowedEntriesAreNoted(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".agents")
+	for path, body := range map[string]string{
+		"commands/apply.md":      "my apply",
+		"commands/deploy.md":     "deploy command",
+		"skills/deploy/SKILL.md": "deploy skill",
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := newModel(t.Context(), Options{Catalog: catalog.Load(dir)})
+	m.start()
+
+	got := strings.Join(printed(m), "|")
+	want := "· /apply: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name"
+	if got != want {
+		t.Fatalf("notes = %q, want %q", got, want)
+	}
+}
+
+// A question may open with a path; only near misses of a command are refused.
+func TestPathQuestionIsAsked(t *testing.T) {
+	m := testModel(t)
+	if cmd := m.submit("/tmp is full, what do I delete"); cmd == nil || !m.run.busy() {
+		t.Fatal("a question opening with /tmp did not start a run")
+	}
+}
+
+func TestCommandArgumentsAreRefused(t *testing.T) {
+	for _, text := range []string{"/apply now", "/exit\nnow", "/quit please"} {
+		m := testModel(t)
+		if cmd := m.submit(text); cmd != nil || m.run.busy() {
+			t.Fatalf("%q did something; it should be refused", text)
+		}
+		name, _ := firstWord(text)
+		if got, want := strings.Join(printed(m), "|"), "✗ "+name+" takes no arguments"; got != want {
+			t.Fatalf("scrollback = %q, want %q", got, want)
+		}
 	}
 }
 

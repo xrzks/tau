@@ -397,8 +397,8 @@ func TestInsideRecognizesDocker(t *testing.T) {
 	}
 }
 
-func TestMainHelpDoesNotNeedSandboxExec(t *testing.T) {
-	for _, arg := range []string{"-h", "--help", "help"} {
+func TestMainHelpAndVersionDoNotNeedSandboxExec(t *testing.T) {
+	for _, arg := range []string{"-h", "--help", "help", "-v", "--version"} {
 		called := false
 		if code := mainOn(t, host{}, []string{arg}, io.Discard, io.Discard, func(got []string) int {
 			called = true

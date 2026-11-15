@@ -26,6 +26,8 @@ type Config struct {
 	Tools    tool.Tools
 	Model    string
 	System   string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
+	// Skills is the system prompt's list of the user's skills, or empty.
+	Skills string
 	// Cwd is the directory the model may read, or empty when it is hidden.
 	Cwd string
 	// Scratch is the one directory the model may write to directly.
@@ -56,6 +58,8 @@ type Agent struct {
 	// unsaved reports a transcript write that failed; the run carries on
 	// without one.
 	unsaved bool
+
+	steer steering
 }
 
 // New returns an agent.
@@ -108,6 +112,9 @@ func (a *Agent) Run(ctx context.Context, input string) error {
 // run is Run without the terminal event.
 func (a *Agent) run(ctx context.Context, input string) error {
 	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Review, time.Now())
+	if a.cfg.Skills != "" {
+		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
+	}
 
 	if input != "" {
 		a.append(openai.Message{Role: openai.RoleUser, Text: input})
@@ -144,12 +151,21 @@ func (a *Agent) run(ctx context.Context, input string) error {
 		a.appendAssistant(text, calls, usage)
 
 		if len(calls) == 0 {
-			return ctx.Err()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// The user wrote while the answer streamed, so the turn goes on.
+			if a.takeSteered() {
+				continue
+			}
+
+			return nil
 		}
 
 		if err := a.runCalls(ctx, calls); err != nil {
 			return err
 		}
+		a.takeSteered()
 	}
 }
 

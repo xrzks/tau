@@ -45,4 +45,22 @@ func TestRunReturnsTheUsageExitCode(t *testing.T) {
 	if !strings.Contains(stderr.String(), "flag provided but not defined") {
 		t.Fatalf("stderr = %q, want the flag error", stderr.String())
 	}
+	if !strings.Contains(stderr.String(), "(see tau --help)") {
+		t.Fatalf("stderr = %q, want a pointer to the help", stderr.String())
+	}
+}
+
+func TestStartPrintsTheVersion(t *testing.T) {
+	version = "v1.2.3"
+	t.Cleanup(func() { version = "" })
+	for _, arg := range []string{"-v", "--version"} {
+		var stdout, stderr bytes.Buffer
+		code := start([]string{arg}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("%s: exit = %d, want 0; stderr = %q", arg, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "v1.2.3") {
+			t.Fatalf("%s: stderr = %q, want the version", arg, stderr.String())
+		}
+	}
 }

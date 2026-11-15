@@ -125,7 +125,8 @@ func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
 // execute runs one parsed launch request. It is separate from Main so a test can
 // hand it the host it observed itself.
 func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int {
-	// Asking for help gets help, even where sandbox-exec is unavailable.
+	// Asking for help or the version gets an answer, even where sandbox-exec is
+	// unavailable.
 	if isHelp(opts.Args) {
 		return run(opts.Args)
 	}
@@ -219,7 +220,7 @@ func isHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "-h", "-help", "--help", "help":
+	case "-h", "-help", "--help", "help", "-v", "--version":
 		return true
 	}
 

@@ -52,6 +52,15 @@ var (
 	styleNoteMark = lipgloss.NewStyle().Foreground(colIris)
 	styleNoteText = lipgloss.NewStyle().Foreground(colSubtle)
 
+	// A tool call is chrome around the answer: its name stands out from what
+	// it was called with, and both stay quieter than the answer itself.
+	styleCallMark = lipgloss.NewStyle().Foreground(colFoam)
+	styleCallName = lipgloss.NewStyle().Foreground(colSubtle).Bold(true)
+	styleCallArgs = lipgloss.NewStyle().Foreground(colMuted)
+
+	// A menu tag, such as skill, sorts the rows without competing with them.
+	styleMenuTag = lipgloss.NewStyle().Foreground(colIris).Faint(true)
+
 	// The Markdown rule is the one piece glamour cannot draw to the full
 	// width, so renderMarkdown fills it in.
 	styleMdRule = lipgloss.NewStyle().Foreground(colOverlay)

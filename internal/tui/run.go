@@ -42,7 +42,6 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.status = "thinking"
 	m.spinner = 0
 	m.answer.Reset()
-	m.input.Blur()
 
 	ctx := m.run.begin(m.ctx)
 	a := m.agent
@@ -80,6 +79,7 @@ func (s sink) Call(c agent.Call) {
 		return
 	}
 	m.flushAnswer()
+	m.printCall(c)
 	m.status = c.Part.Name
 	if c.Summary != "" {
 		m.status += ": " + c.Summary
@@ -95,9 +95,23 @@ func (s sink) Notice(n agent.Notice) {
 	s.m.print(noteLine(n.Text))
 }
 
+// Steer prints a message sent during the run where the model reads it: after
+// the calls it answers, or after the answer it gave so far.
+func (s sink) Steer(text string) {
+	m := s.m
+	m.flushAnswer()
+	m.closeCalls()
+	m.printQuestion(text)
+	if len(m.steers) > 0 {
+		m.steers = m.steers[1:]
+	}
+	m.status = "thinking"
+}
+
 func (s sink) Done(err error) {
 	m := s.m
 	m.flushAnswer()
+	m.closeCalls()
 	switch {
 	case errors.Is(err, context.Canceled):
 		if !m.quitting {
@@ -114,6 +128,13 @@ func (s sink) Done(err error) {
 		m.review.clear()
 	}
 	m.input.Focus()
+	// What the run never read waits with the follow-ups, ahead of them. A run
+	// that did not finish sends none of it: it goes back to the prompt.
+	m.followUps = append(m.agent.Unsteer(), m.followUps...)
+	m.steers = nil
+	if err != nil {
+		m.restoreQueued()
+	}
 }
 
 // handleEvent applies one event. The end of a run is when the changes it left
@@ -121,7 +142,9 @@ func (s sink) Done(err error) {
 func (m *model) handleEvent(e agent.Event) tea.Cmd {
 	e.Present(sink{m: m})
 	if e.Kind == agent.EventDone {
-		return m.endOfTurn()
+		// The turn's review report goes out with the first follow-up.
+		cmd := m.endOfTurn()
+		return tea.Batch(cmd, m.sendFollowUp())
 	}
 
 	return nil

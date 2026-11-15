@@ -44,8 +44,10 @@ reported as a notice, and a run only fails when the retries do.
   answer on stdout is the model's Markdown as written.
 - Text the model writes before it calls a tool is printed ahead of the final
   answer, so nothing it said is lost; the system prompt asks it not to narrate.
-  Tool calls themselves leave no trace in the scrollback: the status line names
-  each one while it runs.
+  Each tool call is printed into the scrollback as it starts, as its name and
+  one-line summary cut to the terminal's width; consecutive calls form one
+  block, set off from the text around it by a blank line. Their results are
+  not shown.
 - `internal/agent` runs one step at a time: stream a generation, then run the
   tool calls. A run of consecutive calls that change nothing — `read`, `grep`,
   `glob`, `search` and `fetch` — executes at once, eight at a time, and their

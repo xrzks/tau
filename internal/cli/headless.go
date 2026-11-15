@@ -131,6 +131,9 @@ func (w *onceWriter) Notice(n agent.Notice) {
 	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", n.Text)
 }
 
+// Steer never happens: a one-shot answer has no prompt to write to.
+func (w *onceWriter) Steer(string) {}
+
 func (w *onceWriter) Done(err error) {
 	w.clearStatus()
 	// An interrupt is the user's own doing, so it gets no diagnostic.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/apply"
+	"github.com/xrzks/tau/internal/catalog"
 	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/openai"
@@ -29,10 +30,11 @@ import (
 // maxInputBytes bounds what piped input attaches to a question.
 const maxInputBytes = 1 << 20
 
-// Main runs tau and returns the process exit code.
-func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// Main runs tau and returns the process exit code. version is reported by
+// --version.
+func Main(version string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var cfg config
-	cmd := newCommand(&cfg, stderr, func(cfg config) int { return run(cfg, stdin, stdout, stderr) })
+	cmd := newCommand(version, &cfg, stderr, func(cfg config) int { return run(cfg, stdin, stdout, stderr) })
 	// Parsing and running are one step: the command's action resolves the
 	// configuration and starts the agent, after help and usage errors have
 	// taken their leave.
@@ -131,6 +133,25 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 		visible = ""
 	}
 
+	// A hidden launch directory hides its project's commands and skills too.
+	root := ""
+	if !hidden {
+		root = catalog.Root(cwd)
+	}
+	home, _ := os.UserHomeDir()
+	cat := catalog.Load(catalog.Dirs(home, root)...)
+
+	// Without a prompt, a question that starts with /name is expanded here.
+	if !interactive {
+		prompt, ok, err := cat.Expand(question)
+		if err != nil {
+			return fail(stderr, 2, err.Error())
+		}
+		if ok {
+			question = prompt
+		}
+	}
+
 	// A hidden launch directory leaves nothing to edit.
 	var changes *change.Set
 	review := ""
@@ -157,6 +178,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			Cwd:     visible,
 			Scratch: scratch,
 			Review:  review,
+			Skills:  cat.Section(),
 			Events:  events,
 			Session: session,
 		}, ask, changes, reviewer)
@@ -174,6 +196,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			History:         history,
 			First:           question,
 			Changes:         changes,
+			Catalog:         cat,
 			Applier:         applier,
 			Yes:             cfg.yes,
 		})

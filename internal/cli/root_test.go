@@ -20,7 +20,7 @@ import (
 func once(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := Main(args, strings.NewReader(stdin), &stdout, &stderr)
+	code := Main("test", args, strings.NewReader(stdin), &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
@@ -281,7 +281,7 @@ func TestMainOutputFailure(t *testing.T) {
 			writeErr := errors.New("output unavailable")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
 			var stderr bytes.Buffer
-			code := Main([]string{"--base-url", srv.URL, "hi"}, strings.NewReader(""), stdout, &stderr)
+			code := Main("test", []string{"--base-url", srv.URL, "hi"}, strings.NewReader(""), stdout, &stderr)
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stderr = %q", code, stderr.String())
 			}
@@ -340,5 +340,48 @@ func TestReadInputIsBounded(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "[tau: input cut at 1 MiB]") || len(got) > maxInputBytes+64 {
 		t.Fatalf("input = %d bytes ending %q, want it cut with a note", len(got), got[len(got)-30:])
+	}
+}
+
+// A one-shot question that starts with /name is sent as the command's
+// template, with piped input as its arguments, and the user's skills reach the
+// system prompt.
+func TestOneShotExpandsACommand(t *testing.T) {
+	cliEnv(t)
+	home := os.Getenv("HOME")
+	for path, body := range map[string]string{
+		"commands/explain.md":     "Explain this: $ARGUMENTS",
+		"skills/release/SKILL.md": "---\nname: release\ndescription: cut a release\n---\nTag it.\n",
+	} {
+		path = filepath.Join(home, ".agents", path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var system, question string
+	srv := sseServer(t, "ok", func(r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		system, question = body.Messages[0].Content, body.Messages[1].Content
+	})
+
+	code, _, stderr := once(t, "the diff", "--base-url", srv.URL, "/explain")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr = %q", code, stderr)
+	}
+	if want := "Explain this: <stdin>\nthe diff\n</stdin>"; question != want {
+		t.Fatalf("question = %q, want %q", question, want)
+	}
+	if !strings.Contains(system, "- release: cut a release\n  "+filepath.Join(home, ".agents", "skills", "release", "SKILL.md")) {
+		t.Fatalf("system prompt = %q, want the skill listed", system)
 	}
 }

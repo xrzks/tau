@@ -66,6 +66,7 @@ func (m *model) afterEdit(before string) tea.Cmd {
 	if m.input.Value() != before {
 		m.mentions.sel = 0
 		m.mentions.dismissed = ""
+		m.commands.sel = 0
 	}
 	switch {
 	case !ok:
@@ -163,19 +164,52 @@ func (m *model) mentionView() string {
 	if len(items) == 0 {
 		return ""
 	}
-	sel := clamp(m.mentions.sel, 0, len(items)-1)
+
+	rows := make([]menuRow, len(items))
+	for i, item := range items {
+		rows[i] = menuRow{name: item}
+	}
+
+	return menuView(rows, m.mentions.sel, m.width)
+}
+
+// menuRow is one choice in a completion menu: what it inserts, a short tag
+// that sets it apart from its neighbours, and what it does.
+type menuRow struct {
+	name, tag, description string
+}
+
+// menuView draws a completion menu: at most maxMentionRows rows around the
+// highlighted one, with the tags and descriptions of the rows shown lined up
+// in columns.
+func menuView(rows []menuRow, sel, width int) string {
+	sel = clamp(sel, 0, len(rows)-1)
 	start := max(0, sel-maxMentionRows+1)
-	end := min(len(items), start+maxMentionRows)
+	end := min(len(rows), start+maxMentionRows)
+
+	nameWidth, tagWidth := 0, 0
+	for _, r := range rows[start:end] {
+		nameWidth = max(nameWidth, ansi.StringWidth(r.name))
+		tagWidth = max(tagWidth, ansi.StringWidth(r.tag))
+	}
 
 	lines := make([]string, 0, end-start+1)
 	for i := start; i < end; i++ {
-		line := "  " + styleIndicator.Render(items[i])
+		r := rows[i]
+		line := "  " + styleIndicator.Render(r.name)
 		if i == sel {
-			line = styleQuestionMark.Render("› ") + styleQuestion.Render(items[i])
+			line = styleQuestionMark.Render("› ") + styleQuestion.Render(r.name)
 		}
-		lines = append(lines, ansi.Truncate(line, max(1, m.width), "…"))
+		if tagWidth > 0 || r.description != "" {
+			line += strings.Repeat(" ", nameWidth-ansi.StringWidth(r.name)+2)
+		}
+		if tagWidth > 0 {
+			line += styleMenuTag.Render(r.tag) + strings.Repeat(" ", tagWidth-ansi.StringWidth(r.tag)+2)
+		}
+		line += styleCallArgs.Render(r.description)
+		lines = append(lines, strings.TrimRight(ansi.Truncate(line, max(1, width), "…"), " "))
 	}
-	if more := len(items) - end; more > 0 {
+	if more := len(rows) - end; more > 0 {
 		lines = append(lines, styleIndicator.Render("  …"))
 	}
 

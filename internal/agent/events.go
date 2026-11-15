@@ -16,6 +16,9 @@ const (
 	// EventNotice carries a harness-facing note about a step, such as a
 	// response truncated by the provider's output limit.
 	EventNotice EventKind = "notice"
+	// EventSteer reports that a message the user sent during the run, carried
+	// in Text, was just added to the transcript.
+	EventSteer EventKind = "steer"
 	// EventDone is the last event a run emits, and it carries
 	// the terminal error in Err.
 	EventDone EventKind = "done"

@@ -39,12 +39,13 @@ type config struct {
 	yes bool
 }
 
-// newCommand builds the tau command. runner executes the resolved
-// configuration and returns the process exit code.
-func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Command {
+// newCommand builds the tau command. version is reported by --version, and
+// runner executes the resolved configuration and returns the process exit code.
+func newCommand(version string, cfg *config, stderr io.Writer, runner func(config) int) *cli.Command {
 	return &cli.Command{
-		Name:  "tau",
-		Usage: "ask DeepSeek a quick question from the terminal; requires DEEPSEEK_API_KEY",
+		Name:    "tau",
+		Usage:   "ask DeepSeek a quick question from the terminal; requires DEEPSEEK_API_KEY",
+		Version: version,
 		UsageText: "tau [flags] [question...]\n\n" +
 			"   Ask DeepSeek a quick question from the terminal; requires DEEPSEEK_API_KEY.\n" +
 			"   With a terminal, opens a prompt (sending the question first, if given)\n" +
@@ -72,7 +73,7 @@ func newCommand(cfg *config, stderr io.Writer, runner func(config) int) *cli.Com
 		// own banner is followed by the full help and then by Main's copy of
 		// the same error, and the help is a flag away.
 		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
-			_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "tau: %v (see tau --help)\n", err)
 
 			return cli.Exit("", 2)
 		},

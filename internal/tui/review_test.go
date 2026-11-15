@@ -21,12 +21,13 @@ func editModel(t *testing.T) (*model, string) {
 		t.Fatal(err)
 	}
 	set := change.NewSet(root, t.TempDir())
-	for name, data := range map[string]string{"a.txt": "new\n", "b.txt": "fresh\n"} {
-		path, err := set.Resolve(name)
+	// The panel lists changes in staging order, so stage them in a fixed one.
+	for _, c := range []struct{ name, data string }{{"a.txt", "new\n"}, {"b.txt", "fresh\n"}} {
+		path, err := set.Resolve(c.name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := set.Stage(path, []byte(data)); err != nil {
+		if err := set.Stage(path, []byte(c.data)); err != nil {
 			t.Fatal(err)
 		}
 	}

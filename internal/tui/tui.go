@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
@@ -18,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/apply"
+	"github.com/xrzks/tau/internal/catalog"
 	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/tool"
@@ -39,6 +42,8 @@ type Options struct {
 	First string
 	// Changes are the edits the model stages, or nil in a read-only session.
 	Changes *change.Set
+	// Catalog is the user's commands and skills, run as /name.
+	Catalog *catalog.Catalog
 	// Applier makes the changes the user approves.
 	Applier apply.Applier
 	// Yes applies staged changes without review.
@@ -78,6 +83,9 @@ type model struct {
 	run runner
 	// status names what the run is doing, for the status line.
 	status string
+	// inCalls is set while the last lines printed are tool calls, which
+	// closeCalls separates from what comes next.
+	inCalls bool
 	// answer is the text streamed since it was last printed.
 	answer strings.Builder
 	// live caches the rendered tail of answer.
@@ -86,9 +94,14 @@ type model struct {
 	ask      askPane
 	review   reviewPane
 	mentions mentionMenu
+	commands commandMenu
 	// report is what the user did with the last turn's changes, sent to the
 	// model ahead of the next question.
 	report string
+	// steers are the messages sent to the run in flight that the model has not
+	// read yet, and followUps the questions queued for after it, oldest first.
+	steers    []string
+	followUps []string
 
 	// events carries the agent's events to the program, and out carries what
 	// is printed into scrollback, each from its own goroutine and in order.
@@ -185,11 +198,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if !m.run.busy() {
-		return m, m.updateInput(msg)
-	}
 
-	return m, nil
+	return m, m.updateInput(msg)
 }
 
 // updateInput feeds one message to the prompt and keeps the @ menu in step
@@ -205,6 +215,9 @@ func (m *model) updateInput(msg tea.Msg) tea.Cmd {
 // start prints what the session starts with and sends the first question.
 func (m *model) start() tea.Cmd {
 	for _, n := range m.opts.Notices {
+		m.print(noteLine(n))
+	}
+	for _, n := range m.shadowNotes() {
 		m.print(noteLine(n))
 	}
 	if q, a := lastExchange(m.opts.History); q != "" {
@@ -226,17 +239,17 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.review.open {
 		return m.reviewKey(msg)
 	}
-	if !m.run.busy() && m.mentionKey(msg.String()) {
+	if m.mentionKey(msg.String()) || m.commandKey(msg.String()) {
 		return nil
 	}
 
 	switch msg.String() {
 	case "ctrl+c":
 		switch {
-		case m.run.busy():
-			m.run.interrupt()
 		case m.input.Value() != "":
 			m.input.Reset()
+		case m.run.busy():
+			m.run.interrupt()
 		default:
 			return m.quit()
 		}
@@ -263,56 +276,247 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 
 	case "enter":
+		text := m.takeInput()
 		if m.run.busy() {
+			m.steer(text)
 			return nil
 		}
-		text := m.input.Value()
-		m.input.Reset()
-		m.stopListing()
-		m.mentions.active = false
 		return m.submit(text)
-	}
 
-	if m.run.busy() {
-		return nil
+	case "tab":
+		if m.run.busy() {
+			m.queue(m.takeInput())
+			return nil
+		}
 	}
 
 	return m.updateInput(msg)
 }
 
-// submit runs one prompt: a command, or a question for the model.
+// takeInput empties the prompt and returns what it held.
+func (m *model) takeInput() string {
+	text := m.input.Value()
+	m.input.Reset()
+	m.stopListing()
+	m.mentions.active = false
+
+	return text
+}
+
+// steer sends text to the run in flight. The model reads it once the calls it
+// is making are answered, or straight after the answer it is giving. A /name
+// waits for the run to end instead: it stands for a prompt of its own.
+func (m *model) steer(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if name, _ := firstWord(text); isCommand(name, m.commandNames()) {
+		m.queue(text)
+		return
+	}
+	if m.opts.Changes != nil {
+		m.opts.Changes.Mention(text)
+	}
+	m.steers = append(m.steers, text)
+	m.agent.Steer(text)
+}
+
+// queue keeps text to submit once the run in flight ends.
+func (m *model) queue(text string) {
+	if text = strings.TrimSpace(text); text != "" {
+		m.followUps = append(m.followUps, text)
+	}
+}
+
+// sendFollowUp submits the oldest queued follow-up, and the next one whenever
+// a follow-up starts no run, such as a refused command. A follow-up that
+// opens the /apply panel hands the rest back to the prompt.
+func (m *model) sendFollowUp() tea.Cmd {
+	var cmds []tea.Cmd
+	for len(m.followUps) > 0 && !m.run.busy() && !m.quitting {
+		if m.review.open {
+			m.restoreQueued()
+			break
+		}
+		text := m.followUps[0]
+		m.followUps = m.followUps[1:]
+		cmds = append(cmds, m.submit(text))
+	}
+
+	return tea.Batch(cmds...)
+}
+
+// restoreQueued puts the follow-ups no run will send back in the prompt, ahead
+// of whatever is typed there, so nothing the user wrote is lost.
+func (m *model) restoreQueued() {
+	if len(m.followUps) == 0 {
+		return
+	}
+	parts := m.followUps
+	if typed := strings.TrimSpace(m.input.Value()); typed != "" {
+		parts = append(parts, typed)
+	}
+	m.input.SetValue(strings.Join(parts, "\n\n"))
+	m.followUps = nil
+}
+
+// submit runs one prompt: a built-in command, a command or skill from the
+// catalog, or a question for the model.
 func (m *model) submit(text string) tea.Cmd {
 	text = strings.TrimSpace(text)
+	name, rest := firstWord(text)
 	switch {
 	case text == "":
 		return nil
-	case text == "/exit" || text == "/quit":
+	case (name == "/exit" || name == "/quit" || name == "/apply") && rest != "":
+		m.print(errorLine(name + " takes no arguments"))
+
+		return nil
+	case name == "/exit" || name == "/quit":
 		return m.quit()
-	case text == "/apply":
+	case name == "/apply":
 		return m.openApply()
-	case text == "/new" || strings.HasPrefix(text, "/new "):
+	case name == "/new":
 		m.agent.Reset()
 		m.report = ""
 		m.print(noteLine("new conversation"))
-		text = strings.TrimSpace(strings.TrimPrefix(text, "/new"))
-		if text == "" {
+		if rest == "" {
 			return nil
 		}
+
+		return m.submit(rest)
+	}
+
+	// The scrollback shows what was typed; the model gets what /name stands
+	// for.
+	input := text
+	if prompt, ok, err := m.opts.Catalog.Expand(text); ok {
+		if err != nil {
+			m.print(errorLine(err.Error()))
+
+			return nil
+		}
+		input = prompt
+	} else if isCommand(name, m.commandNames()) {
+		m.print(errorLine("unknown command " + name))
+
+		return nil
 	}
 
 	m.printQuestion(text)
 	if m.opts.Changes != nil {
-		m.opts.Changes.Mention(text)
+		m.opts.Changes.Mention(input)
 	}
 	// What the user did with the last changes reaches the model with the
 	// question, not on screen: the scrollback already shows it.
-	input := text
 	if m.report != "" {
-		input = m.report + "\n\n" + text
+		input = m.report + "\n\n" + input
 		m.report = ""
 	}
 
 	return m.startRun(input)
+}
+
+// builtins are the slash words submit handles itself, ahead of the catalog.
+var builtins = []catalog.Entry{
+	{Name: "apply", Description: "review the staged edits and apply them"},
+	{Name: "exit", Description: "quit"},
+	{Name: "new", Description: "start a fresh conversation, optionally with a question"},
+	{Name: "quit", Description: "quit"},
+}
+
+// commandEntries are the built-ins, then the catalog's entries that they do
+// not shadow.
+func (m *model) commandEntries() []catalog.Entry {
+	entries := append([]catalog.Entry(nil), builtins...)
+	for _, e := range m.opts.Catalog.Entries() {
+		if !slices.ContainsFunc(builtins, func(b catalog.Entry) bool { return b.Name == e.Name }) {
+			entries = append(entries, e)
+		}
+	}
+
+	return entries
+}
+
+// shadowNotes say which of the user's entries /name cannot reach, so a name
+// that runs something else is not a surprise.
+func (m *model) shadowNotes() []string {
+	var notes []string
+	for _, e := range m.opts.Catalog.Entries() {
+		if slices.ContainsFunc(builtins, func(b catalog.Entry) bool { return b.Name == e.Name }) {
+			kind := "command"
+			if e.Kind == catalog.Skill {
+				kind = "skill"
+			}
+			notes = append(notes, fmt.Sprintf("/%s: the built-in hides your %s of the same name", e.Name, kind))
+		}
+	}
+	for _, name := range m.opts.Catalog.Hidden() {
+		notes = append(notes, fmt.Sprintf("/%s: the command hides the skill of the same name", name))
+	}
+
+	return notes
+}
+
+// commandNames are every /name submit runs.
+func (m *model) commandNames() []string {
+	var names []string
+	for _, e := range m.commandEntries() {
+		names = append(names, "/"+e.Name)
+	}
+
+	return names
+}
+
+// firstWord splits text at its first space or line break.
+func firstWord(text string) (word, rest string) {
+	i := strings.IndexFunc(text, unicode.IsSpace)
+	if i < 0 {
+		return text, ""
+	}
+
+	return text[:i], strings.TrimSpace(text[i:])
+}
+
+// isCommand reports whether name looks like a mistyped one of commands: the
+// start of one, like /ap, or one letter off, like /exti or /aply. Any other
+// slash word, such as /tmp or /etc/hosts, opens a question.
+func isCommand(name string, commands []string) bool {
+	if len(name) < 2 || name[0] != '/' {
+		return false
+	}
+	for _, c := range commands {
+		if strings.HasPrefix(c, name) || oneEdit(name, c) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// oneEdit reports whether a and b differ by at most one inserted, deleted,
+// replaced or swapped neighbouring byte.
+func oneEdit(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	if len(b)-len(a) > 1 {
+		return false
+	}
+	i := 0
+	for i < len(a) && a[i] == b[i] {
+		i++
+	}
+	if i == len(a) {
+		return true
+	}
+	if len(a) < len(b) {
+		return a[i:] == b[i+1:]
+	}
+
+	return a[i+1:] == b[i+1:] ||
+		i+1 < len(a) && a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
 }
 
 // quit leaves the prompt once everything queued for scrollback is printed.
@@ -358,14 +562,11 @@ func (m *model) View() tea.View {
 		return tea.NewView(m.ask.view())
 	case m.review.open:
 		return tea.NewView(m.reviewView())
-	case m.run.busy() && m.answer.Len() > 0:
-		return tea.NewView(m.live.tail(m.answer.String(), m.renderWidth(), max(1, m.height-1)))
 	case m.run.busy():
-		line := styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(m.status)
-		return tea.NewView(ansi.Truncate(line, max(1, m.width), "…"))
+		return tea.NewView(m.busyView())
 	}
 
-	if menu := m.mentionView(); menu != "" {
+	if menu := m.menuView(); menu != "" {
 		return tea.NewView(m.input.View() + "\n" + menu)
 	}
 	if line := m.stagedLine(); line != "" {
@@ -373,6 +574,53 @@ func (m *model) View() tea.View {
 	}
 
 	return tea.NewView(m.input.View())
+}
+
+// busyView is the status line, or the answer as it streams, over what waits
+// on the run and the prompt that steers it.
+func (m *model) busyView() string {
+	rows := m.queuedLines()
+	rows = append(rows, m.input.View())
+	if menu := m.menuView(); menu != "" {
+		rows = append(rows, menu)
+	}
+	bottom := strings.Join(rows, "\n")
+	if m.answer.Len() > 0 {
+		// A blank line keeps the answer apart from the prompt.
+		height := max(1, m.height-2-strings.Count(bottom, "\n")-1)
+		return m.live.tail(m.answer.String(), m.renderWidth(), height) + "\n\n" + bottom
+	}
+	line := styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(m.status)
+
+	return ansi.Truncate(line, max(1, m.width), "…") + "\n" + bottom
+}
+
+// menuView is the @ or / menu open under the prompt, or empty.
+func (m *model) menuView() string {
+	if menu := m.mentionView(); menu != "" {
+		return menu
+	}
+
+	return m.commandView()
+}
+
+// queuedLines list, one line each, the messages the model has yet to read and
+// then the questions that wait for the run to end.
+func (m *model) queuedLines() []string {
+	var lines []string
+	add := func(label, text string) {
+		first, _, _ := strings.Cut(text, "\n")
+		line := styleNoteMark.Render("↳ ") + styleIndicator.Render(label+": ") + styleNoteText.Render(first)
+		lines = append(lines, ansi.Truncate(line, max(1, m.width), "…"))
+	}
+	for _, text := range m.steers {
+		add("steering", text)
+	}
+	for _, text := range m.followUps {
+		add("queued", text)
+	}
+
+	return lines
 }
 
 // renderWidth is the width the answer is laid out in.
@@ -410,7 +658,27 @@ func (m *model) printAnswer(text string) {
 	if text == "" {
 		return
 	}
+	m.closeCalls()
 	m.print(append(renderMarkdown(text, m.renderWidth()), "")...)
+}
+
+// printCall records a tool call in the scrollback as it starts, so the steps
+// behind an answer stay visible above it. Consecutive calls print as one block.
+func (m *model) printCall(c agent.Call) {
+	line := styleCallMark.Render("● ") + styleCallName.Render(c.Part.Name)
+	if c.Summary != "" {
+		line += " " + styleCallArgs.Render(c.Summary)
+	}
+	m.print(ansi.Truncate(line, m.renderWidth(), "…"))
+	m.inCalls = true
+}
+
+// closeCalls ends a block of tool calls with a blank line.
+func (m *model) closeCalls() {
+	if m.inCalls {
+		m.print("")
+		m.inCalls = false
+	}
 }
 
 // noteLine is a quiet line about the session, not part of an answer.

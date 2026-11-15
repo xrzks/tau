@@ -2,7 +2,11 @@
 # companion binary or image to build beside it.
 build:
     mkdir -p bin
-    CGO_ENABLED=0 go build -trimpath -o bin/tau ./cmd/tau
+    CGO_ENABLED=0 go build -trimpath -o bin/tau .
+
+# Install tau into GOBIN (or $GOPATH/bin) with the standard Go install path.
+install:
+    go install .
 
 # Unit tests, plus a real Seatbelt probe when this machine can run one.
 test:

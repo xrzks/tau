@@ -14,7 +14,7 @@ import (
 // configuration instead of starting an agent.
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var parsed config
-	cmd := newCommand(&parsed, stderr, func(cfg config) int {
+	cmd := newCommand("test", &parsed, stderr, func(cfg config) int {
 		parsed = cfg
 
 		return 0
@@ -131,7 +131,7 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 			args := append(tc.args, "hi")
-			if code := Main(args, strings.NewReader(""), &stdout, &stderr); code != 2 {
+			if code := Main("test", args, strings.NewReader(""), &stdout, &stderr); code != 2 {
 				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
 			}
 			if !strings.HasPrefix(stderr.String(), "tau: "+tc.want) {
