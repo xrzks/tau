@@ -32,7 +32,27 @@ func Editable(dir string) bool {
 		home = real
 	}
 
-	return !Within(home, dir)
+	return !Within(home, dir) && !Holds(dir, home)
+}
+
+// Holds reports whether dir is path or one of its ancestors, compared by the
+// file each names rather than by spelling. On a case-insensitive volume
+// /users/me is $HOME as much as /Users/me is, and so is a firmlinked
+// spelling under /System/Volumes/Data; the shell keeps whichever was typed in
+// $PWD, and the sandbox profile matches it all the same.
+func Holds(dir, path string) bool {
+	want, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
+		if info, err := os.Stat(p); err == nil && os.SameFile(want, info) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
 }
 
 // StateDir is tau's state directory: the one the CLI writes to and the one the

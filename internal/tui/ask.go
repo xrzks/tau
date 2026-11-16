@@ -155,8 +155,31 @@ func newAskAnswers(questions []tool.Question, width int) *askAnswers {
 // before asking is printed first, so the form reads in context.
 func (m *model) startAsk(msg askMsg) tea.Cmd {
 	m.flushAnswer()
+	msg.questions = printableQuestions(msg.questions)
 
 	return m.ask.start(msg, m.askWidth(), m.height).Init()
+}
+
+// printableQuestions are the model's questions without control characters,
+// which the form would draw as they are. The model reads back the cleaned
+// options, which it can still recognise.
+func printableQuestions(questions []tool.Question) []tool.Question {
+	out := make([]tool.Question, len(questions))
+	for i, q := range questions {
+		q.Question = printable(q.Question)
+		q.Description = printable(q.Description)
+		q.Default = printable(q.Default)
+		if q.Options != nil {
+			options := make([]string, len(q.Options))
+			for j, o := range q.Options {
+				options[j] = printable(o)
+			}
+			q.Options = options
+		}
+		out[i] = q
+	}
+
+	return out
 }
 
 // fit sets each list's height for the width it now draws in.

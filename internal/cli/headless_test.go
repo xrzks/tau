@@ -68,6 +68,48 @@ func TestOnceSinkIsQuietOffATerminal(t *testing.T) {
 	}
 }
 
+// What the model says before a tool call is a paragraph of its own, not glued
+// to the first line of the answer.
+func TestOnceSinkSeparatesTextAroundCalls(t *testing.T) {
+	call := agent.Call{Part: openai.CallPart{Name: "read"}, Started: true}
+	for _, tc := range []struct {
+		before, want string
+	}{
+		{"Let me check the file.", "Let me check the file.\n\nIt exports Foo.\n"},
+		{"Let me check the file.\n", "Let me check the file.\n\nIt exports Foo.\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		sink, finish := onceSink(&stdout, &stderr)
+		sink(agent.Event{Kind: agent.EventText, Text: tc.before})
+		sink(agent.Event{Kind: agent.EventCall, Call: call})
+		sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call.Part}})
+		sink(agent.Event{Kind: agent.EventText, Text: "It exports "})
+		sink(agent.Event{Kind: agent.EventText, Text: "Foo."})
+		if err := finish(); err != nil {
+			t.Fatal(err)
+		}
+		if stdout.String() != tc.want {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
+		}
+	}
+}
+
+func TestOnceSinkDropsControlCharacters(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	sink, finish := onceSink(&stdout, &stderr)
+	sink(agent.Event{Kind: agent.EventText, Text: "a\x1b]52;c;eA==\x07b"})
+	sink(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: "bad\x1b[2Jnews"}})
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stdout.String(), "a]52;c;eA==b\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	if got, want := stderr.String(), "tau: bad[2Jnews\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
 // On a terminal, stderr carries one status line that names the step and is
 // erased before the answer is written.
 func TestOnceSinkStatusLineGivesWayToTheAnswer(t *testing.T) {

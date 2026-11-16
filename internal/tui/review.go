@@ -92,7 +92,7 @@ func (m *model) selectFile(i int) tea.Cmd {
 // already gives.
 func (m *model) diffRows(c change.Change) []string {
 	if c.Unreadable != "" {
-		return []string{styleIndicator.Render(c.Unreadable)}
+		return []string{styleIndicator.Render(printable(c.Unreadable))}
 	}
 	var rows []string
 	for _, line := range diffBody(m.opts.Changes.Diff(c)) {
@@ -118,9 +118,10 @@ func diffBody(diff string) []string {
 	return out
 }
 
-// styleDiffLine colours one diff line by what it does.
+// styleDiffLine colours one diff line by what it does. The line is a file's
+// content, so its control characters are dropped before it is styled.
 func styleDiffLine(line string) string {
-	line = strings.ReplaceAll(line, "\t", "    ")
+	line = printable(strings.ReplaceAll(line, "\t", "    "))
 	switch {
 	case strings.HasPrefix(line, "@@"):
 		return styleDiffHunk.Render(line)
@@ -266,7 +267,7 @@ func (m *model) keepAll() tea.Cmd {
 func (m *model) keepOne(path string) {
 	name := m.opts.Changes.Display(path)
 	m.opts.Changes.Keep(path)
-	m.print(styleApplied.Render("✓ ") + styleNoteText.Render("kept "+name))
+	m.print(styleApplied.Render("✓ ") + styleNoteText.Render("kept "+printable(name)))
 	m.review.verdicts = append(m.review.verdicts, "- "+name+": kept")
 }
 
@@ -384,7 +385,7 @@ func (m *model) reviewView() string {
 
 	if p.noting {
 		rows = append(rows,
-			styleAskLabel.Render("send back "+set.Display(p.paths[p.sel]))+"  "+styleIndicator.Render("enter send · esc back"),
+			styleAskLabel.Render("send back "+printable(set.Display(p.paths[p.sel])))+"  "+styleIndicator.Render("enter send · esc back"),
 			p.note.View())
 	} else {
 		rows = append(rows, styleIndicator.Render("y keep · n revert · r send back · a keep all · ↑↓ file · pgdn/pgup scroll · esc close"))
@@ -404,9 +405,11 @@ func (m *model) fileRow(path string, selected bool) string {
 	if !ok {
 		return ""
 	}
-	mark, name := "  ", styleNoteText.Render(set.Display(path))
+	// A file name is anything the model or a command chose to write.
+	display := printable(set.Display(path))
+	mark, name := "  ", styleNoteText.Render(display)
 	if selected {
-		mark, name = styleQuestionMark.Render("› "), styleQuestion.Render(set.Display(path))
+		mark, name = styleQuestionMark.Render("› "), styleQuestion.Render(display)
 	}
 	added, removed := change.Stat(c)
 

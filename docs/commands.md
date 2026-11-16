@@ -28,10 +28,12 @@ own; a command is not.
 When two share a name, the built-ins (`/changes`, `/exit`, `/new`, `/quit`) win, then
 commands, then skills, and a project's entry wins over your own. Each name
 something else hides is noted once when the prompt comes up, such as
-`· /review: the command hides the skill of the same name`; the model still sees
-a hidden skill. A near miss of any name, such as `/reveiw` for `/review`, is
-refused rather than sent; any other slash word, such as `/etc/hosts`, is a
-question.
+`· /review: the command hides the skill of the same name` or
+`· /review: the project's command hides your command of the same name`. The
+model still sees a skill a command hides, but not your skill that a project's
+skill replaces. A near miss of any name, such as `/reveiw` for `/review`, is
+refused rather than sent, and stays in the prompt for you to fix; any other
+slash word, such as `/etc/hosts`, is a question.
 
 A one-shot run expands `/name` too, so piped input becomes its arguments:
 

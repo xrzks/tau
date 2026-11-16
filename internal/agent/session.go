@@ -68,8 +68,36 @@ func OpenSession(path string) (*Session, []openai.Message, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := endLine(path); err != nil {
+		return nil, nil, err
+	}
 
 	return &Session{path: path}, messages, nil
+}
+
+// endLine ends a transcript that a crash cut off mid-record with a newline,
+// so the next record is appended on a line of its own instead of joining the
+// torn one, which loading skips.
+func endLine(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	_, err = f.Write([]byte{'\n'})
+
+	return err
 }
 
 // SessionCwd reads the working directory a transcript was recorded in, failing

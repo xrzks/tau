@@ -73,3 +73,34 @@ func (r *onceErrorReader) Read([]byte) (int, error) {
 	}
 	return 0, io.EOF
 }
+
+func TestSSECutFrameIsATransientReadError(t *testing.T) {
+	frame := callFrame(t, 0, "c0", "write", `{"path":"a","content":"long"}`)
+	body := "data: " + frame[:len(frame)/2]
+	reader := io.MultiReader(strings.NewReader(body), &onceErrorReader{err: io.ErrUnexpectedEOF})
+	_, calls, _, err := collectResult(t, newSSEStream(io.NopCloser(reader), false))
+	var transient *TransientError
+	if !errors.As(err, &transient) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("error = %v, want a transient read error", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("calls = %+v, want none", calls)
+	}
+}
+
+func TestSSEConnectionLostAfterFinishKeepsTheAnswer(t *testing.T) {
+	body := "data: " + textFrame(t, "complete answer") + "\n\ndata: " + finishFrame(t, "stop") + "\n\n"
+	reader := io.MultiReader(strings.NewReader(body), &onceErrorReader{err: io.ErrUnexpectedEOF})
+	text, _, _, err := collectResult(t, newSSEStream(io.NopCloser(reader), false))
+	if err != io.EOF || text != "complete answer" {
+		t.Fatalf("text = %q, error = %v; want the answer and io.EOF", text, err)
+	}
+}
+
+func TestSSETruncatedToolCallSaysSo(t *testing.T) {
+	body := "data: " + callFrame(t, 0, "c0", "write", `{"path":"a","con`) + "\n\ndata: " + finishFrame(t, "length") + "\n\ndata: [DONE]\n\n"
+	_, _, _, err := collectResult(t, newSSEStream(io.NopCloser(strings.NewReader(body)), false))
+	if err == nil || !strings.Contains(err.Error(), "truncated at the output limit") {
+		t.Fatalf("error = %v, want a truncation error", err)
+	}
+}

@@ -74,6 +74,10 @@ to undo them.
 | `--help`                     | `-h`  | show help                                                                          |
 | `--version`                  | `-v`  | print the version                                                                  |
 
+Options come before the question: its first word ends them, so
+`tau what does grep -c do` asks about `-c` rather than continuing a session.
+Put `--` in front of a question that starts with a dash: `tau -- -x means?`.
+
 Sandbox options come before any other option:
 
 | Flag           | Description                                                  |
@@ -121,6 +125,11 @@ tau -e high
 | `1`   | the run failed             |
 | `2`   | usage or environment error |
 | `130` | interrupted                |
+| `143` | terminated (`SIGTERM`)     |
+| `129` | the terminal hung up       |
+
+An interrupt, a termination or a hang-up cancels the run in flight and waits a
+few seconds for it to stop, so the commands it started end with it.
 
 ## Keys and commands
 
@@ -178,9 +187,12 @@ Only what you decide goes into the scrollback; the diffs do not.
 | `esc`, `q`       | close; the rest wait for the next `/changes`        |
 | `ctrl+c`         | close and interrupt the run                         |
 
-A file tau changed over several turns reverts to how it was before the first.
+A file tau changed over several turns reverts to how it was before the first,
+or, if you edited it between them, to how you left it.
 A revert refuses a file you edited after tau's turn, so your own change is not
-lost; a file you edit while a turn runs counts as tau's. The model hears what
+lost; a file you edit while a turn runs counts as tau's. It also refuses a file
+that was gitignored before the turn, of which tau has no copy, and a file that
+is now a directory with files in it. The model hears what
 you decided with your next question, or, when you sent a file back, as soon as
 the panel closes, and revises it then.
 
@@ -198,7 +210,8 @@ your tree: the model can try code, download and convert files, or draw a plot
 there, and point you at the absolute path of anything worth keeping. In a
 read-only session `bash` runs there. Scratch
 directories outlive their session; one untouched for 30 days, or left empty for
-an hour, is removed the next time tau starts.
+an hour, is removed the next time tau starts, unless its session is still
+running.
 
 ## Sandbox
 

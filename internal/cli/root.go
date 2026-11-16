@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -116,8 +117,18 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = session.Close() }()
 
+	// The lock keeps another tau from pruning this session's snapshots and
+	// scratch, and from continuing it at the same time. A lock that cannot be
+	// taken for any other reason costs only that protection.
+	lock, err := lockSession(fsutil.SnapshotRoot(), session.ID())
+	if errors.Is(err, errSessionInUse) {
+		return fail(stderr, 2, fmt.Sprintf("session %s is open in another tau: continue it there, or start a new one without -c", session.ID()))
+	}
+	// Deferred ahead of the snapshots' removal, so it is released after it.
+	defer lock.release()
+
 	scratch := fsutil.ScratchDir(session.ID())
-	pruneScratch(fsutil.ScratchRoot(), session.ID(), time.Now())
+	pruneScratch(fsutil.ScratchRoot(), fsutil.SnapshotRoot(), session.ID(), time.Now())
 	pruneSnapshots(fsutil.SnapshotRoot(), time.Now())
 	if hidden {
 		// tau starts in its state directory when the launch directory is
@@ -195,6 +206,11 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			Changes:         changes,
 			Catalog:         cat,
 		})
+		// A signal ended the prompt; like an interrupt, it gets no diagnostic.
+		var stopped *tui.SignalError
+		if errors.As(err, &stopped) {
+			return signalStatus(stopped.Signal)
+		}
 		if err != nil {
 			return fail(stderr, 1, err.Error())
 		}
@@ -206,12 +222,12 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "tau: %s\n", n)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, caught, stop := notifySignals(context.Background())
 	defer stop()
 
 	sink, finish := onceSink(stdout, stderr)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
-	err := makeAgent(sink, nil).Run(ctx, question)
+	err = makeAgent(sink, nil).Run(ctx, question)
 	outputErr := finish()
 	if outputErr != nil {
 		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
@@ -219,7 +235,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	reportChanges(changes, stderr)
 	switch {
 	case errors.Is(err, context.Canceled):
-		return 130
+		return signalStatus(caught())
 	case err != nil || outputErr != nil:
 		return 1
 	default:
@@ -281,6 +297,55 @@ func isTerminal(stream any) bool {
 	f, ok := stream.(*os.File)
 
 	return ok && term.IsTerminal(f.Fd())
+}
+
+// notifySignals returns a context that tui.StopSignals cancel, and a function
+// that reports which of them did, or nil. A signal cancels the run instead of
+// killing tau, so the commands it started are killed with it and what it
+// changed is still reported.
+func notifySignals(parent context.Context) (context.Context, func() os.Signal, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, tui.StopSignals...)
+
+	var (
+		mu     sync.Mutex
+		caught os.Signal
+	)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case sig := <-signals:
+			mu.Lock()
+			caught = sig
+			mu.Unlock()
+			cancel()
+		case <-done:
+		}
+	}()
+	stop := func() {
+		signal.Stop(signals)
+		close(done)
+		cancel()
+	}
+
+	return ctx, func() os.Signal {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return caught
+	}, stop
+}
+
+// signalStatus is the exit status for a run a signal ended: 128 plus the
+// signal's number, as a shell reports it, so an interrupt is 130 and a
+// termination 143.
+func signalStatus(sig os.Signal) int {
+	if s, ok := sig.(syscall.Signal); ok {
+		return 128 + int(s)
+	}
+
+	return 128 + int(syscall.SIGINT)
 }
 
 func fail(stderr io.Writer, code int, msg string) int {

@@ -39,6 +39,10 @@ directory (the launch directory, also under `--no-cwd`) and appends to it; it
 works both at the prompt and for a one-shot answer. The prompt prints that
 session's last question and answer before it opens, so a follow-up has its
 context on screen. Model and reasoning effort come from the new invocation.
+A session still open in another tau is not continued: the two would write one
+transcript and share one set of snapshots, so tau says so and exits with
+status 2. A running session holds a lock, `snapshots/<id>.lock` in the state
+directory, which also keeps another tau from pruning its snapshots and scratch.
 Transcripts written by another version of tau are skipped. A line that does not
 parse, such as one cut short by a crash, is skipped, and a call that never got
 a result is closed with an interrupted one.

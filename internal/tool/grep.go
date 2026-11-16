@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -123,16 +124,21 @@ func (g Grep) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	argv = append(argv, "--regexp", a.Pattern)
 
 	var b strings.Builder
-	matches := 0
+	matches, more := 0, false
+	prefix := rgPrefix(a.Path)
 	stderr, err := runRg(ctx, g.binary(), argv, a.Path, func(line []byte) bool {
-		row, ok := grepRow(line)
+		row, ok := grepRow(line, prefix)
 		if !ok {
 			return true
+		}
+		if matches == limit {
+			more = true
+			return false
 		}
 		b.WriteString(row)
 		matches++
 
-		return matches < limit
+		return true
 	})
 	if err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("grep: %w", err)
@@ -144,7 +150,7 @@ func (g Grep) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, fmt.Errorf("grep: %s", stderr)
 	case matches == 0:
 		return openai.ToolOutput{Text: "[tau: no matches]\n"}, nil
-	case matches >= limit:
+	case more:
 		_, _ = fmt.Fprintf(&b, "[tau: stopped at %d matches; narrow the pattern, path or glob, or raise limit]\n", limit)
 	}
 	if stderr != "" {
@@ -174,6 +180,11 @@ type rgText struct {
 }
 
 func (t rgText) String() string {
+	return strings.ToValidUTF8(t.raw(), "�")
+}
+
+// raw is the string's bytes as ripgrep read them, so byte offsets into it hold.
+func (t rgText) raw() string {
 	if t.Bytes == "" {
 		return t.Text
 	}
@@ -182,23 +193,25 @@ func (t rgText) String() string {
 		return ""
 	}
 
-	return strings.ToValidUTF8(string(raw), "�")
+	return string(raw)
 }
 
 // grepRow renders one match record, and reports false for every other record.
-func grepRow(record []byte) (string, bool) {
+// The file is named with prefix, as rgName does.
+func grepRow(record []byte, prefix string) (string, bool) {
 	var m rgMatch
 	if err := json.Unmarshal(record, &m); err != nil || m.Type != "match" {
 		return "", false
 	}
-	line := strings.TrimRight(m.Data.Lines.String(), "\r\n")
+	raw := strings.TrimRight(m.Data.Lines.raw(), "\r\n")
 	col := 1
 	if len(m.Data.Submatches) > 0 {
-		start := min(m.Data.Submatches[0].Start, len(line))
-		col = utf8.RuneCountInString(line[:start]) + 1
+		start := min(m.Data.Submatches[0].Start, len(raw))
+		col = utf8.RuneCountInString(raw[:start]) + 1
 	}
+	line := strings.ToValidUTF8(raw, "�")
 
-	return fmt.Sprintf("%s:%d:%d: %s\n", m.Data.Path.String(), m.Data.LineNumber, col, text.Clip(line, grepLineChars)), true
+	return fmt.Sprintf("%s:%d:%d: %s\n", rgName(prefix, m.Data.Path.String()), m.Data.LineNumber, col, text.Clip(line, grepLineChars)), true
 }
 
 // Glob lists the files whose path matches a glob, using ripgrep's file walk.
@@ -256,13 +269,18 @@ func (g Glob) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	limit := clampLimit(a.Limit, defaultGlobPaths, maxGlobPaths)
 
 	var b strings.Builder
-	paths := 0
+	paths, more := 0, false
+	prefix := rgPrefix(a.Path)
 	stderr, err := runRg(ctx, Grep(g).binary(), []string{"--files", "--sort", "path", "--glob", a.Pattern}, a.Path, func(line []byte) bool {
-		b.Write(line)
+		if paths == limit {
+			more = true
+			return false
+		}
+		b.WriteString(rgName(prefix, string(line)))
 		b.WriteByte('\n')
 		paths++
 
-		return paths < limit
+		return true
 	})
 	if err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("glob: %w", err)
@@ -273,7 +291,7 @@ func (g Glob) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, fmt.Errorf("glob: %s", stderr)
 	case paths == 0:
 		return openai.ToolOutput{Text: "[tau: no files match]\n"}, nil
-	case paths >= limit:
+	case more:
 		_, _ = fmt.Fprintf(&b, "[tau: stopped at %d paths; narrow the pattern or path, or raise limit]\n", limit)
 	}
 	if stderr != "" {
@@ -292,11 +310,39 @@ func clampLimit(n, def, max int) int {
 	return min(n, max)
 }
 
+// rgDir reports whether path names a directory, which ripgrep is run inside: a
+// glob with a slash is matched against the path ripgrep prints, so it is only
+// relative to path when ripgrep starts there.
+func rgDir(path string) bool {
+	info, err := os.Stat(expandHome(path))
+
+	return path != "" && err == nil && info.IsDir()
+}
+
+// rgPrefix is what names the files ripgrep prints the way the model gave the
+// search path: path itself when ripgrep runs inside it, else nothing.
+func rgPrefix(path string) string {
+	if !rgDir(path) {
+		return ""
+	}
+
+	return path
+}
+
+// rgName joins a printed file name to its rgPrefix.
+func rgName(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+
+	return filepath.Join(prefix, name)
+}
+
 // runRg runs ripgrep and hands each stdout line to row until row returns false,
 // which stops the search. It returns what ripgrep printed on stderr, trimmed:
 // exit 1 means nothing matched and exit 2 a partial failure, so the exit code
-// alone is not an error. A path is searched as given, so rows name files the
-// way the model does.
+// alone is not an error. A directory is searched from inside, and rgPrefix names
+// its rows back the way the model gave it.
 func runRg(ctx context.Context, rg string, argv []string, path string, row func([]byte) bool) (string, error) {
 	if rg == "" {
 		return "", errors.New("rg is not installed")
@@ -307,10 +353,15 @@ func runRg(ctx context.Context, rg string, argv []string, path string, row func(
 	// --no-config keeps a user's RIPGREP_CONFIG_PATH from changing the output
 	// this parses.
 	argv = append([]string{"--no-config"}, argv...)
-	if path != "" {
-		argv = append(argv, "--", path)
+	dir := ""
+	switch {
+	case rgDir(path):
+		dir = expandHome(path)
+	case path != "":
+		argv = append(argv, "--", expandHome(path))
 	}
 	cmd := exec.CommandContext(ctx, rg, argv...)
+	cmd.Dir = dir
 	cmd.Env = childEnv(os.Environ())
 	errBuf := text.NewBuffer(1024, 1024)
 	cmd.Stderr = errBuf

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/sandbox"
@@ -329,6 +332,31 @@ func TestWithInput(t *testing.T) {
 	} {
 		if got := withInput(tc.question, tc.input); got != tc.want {
 			t.Errorf("withInput(%q, %q) = %q, want %q", tc.question, tc.input, got, tc.want)
+		}
+	}
+}
+
+// A termination or a hang-up cancels the run like an interrupt does, and the
+// exit status names the signal the way a shell would.
+func TestSignalsCancelTheRunAndSetTheStatus(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		ctx, caught, stop := notifySignals(context.Background())
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%v did not cancel the run", sig)
+		}
+		if got := caught(); got != sig {
+			t.Fatalf("caught %v, want %v", got, sig)
+		}
+		stop()
+	}
+	for sig, want := range map[os.Signal]int{syscall.SIGINT: 130, syscall.SIGTERM: 143, syscall.SIGHUP: 129, nil: 130} {
+		if got := signalStatus(sig); got != want {
+			t.Errorf("signalStatus(%v) = %d, want %d", sig, got, want)
 		}
 	}
 }

@@ -120,3 +120,30 @@ func TestInterruptLeavesSteeredTextQueued(t *testing.T) {
 		t.Fatalf("Unsteer = %q, want the queued message", got)
 	}
 }
+
+// A message steered into the last step's calls has no request left to carry
+// it, so it stays queued for the front end instead of being recorded unread.
+func TestSteerAtTheStepLimitStaysQueued(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []openai.Chunk{{Call: call("c1", "steer", `{}`)}}},
+	}}
+	var a *Agent
+	steerer := &fakeTool{name: "steer", run: func(context.Context, json.RawMessage) (openai.ToolOutput, error) {
+		a.Steer("too late")
+
+		return openai.ToolOutput{Text: "a"}, nil
+	}}
+	a, _ = newTestAgent(t, p, []tool.Tool{steerer}, 1)
+
+	if err := a.Run(context.Background(), "go"); !errors.Is(err, ErrStepLimit) {
+		t.Fatalf("Run error = %v, want ErrStepLimit", err)
+	}
+	for _, m := range a.messages {
+		if m.Role == openai.RoleUser && m.Text == "too late" {
+			t.Fatal("the steered message was recorded without being sent")
+		}
+	}
+	if got := a.Unsteer(); !slices.Equal(got, []string{"too late"}) {
+		t.Fatalf("Unsteer = %q, want the queued message", got)
+	}
+}

@@ -115,6 +115,13 @@ printf temp > /tmp/tau-integration-probe
 rm /tmp/tau-integration-probe
 printf temp > "$(mktemp)"
 mkdir -p "$home/.cache/tau-probe" "$home/Library/Caches/tau-probe" "$home/go/pkg/mod/tau-probe"
+# A cache root stays where it is, and a missing one or its parent cannot be
+# made a link, which the next launch would follow.
+blocked mv "$home/.cache" "$state/moved-cache"
+blocked rm -r "$home/go/pkg/mod"
+blocked ln -s "$home" "$home/.npm"
+blocked ln -s "$home" "$home/.cargo"
+mkdir -p "$home/.cargo/registry/tau-probe"
 # Everything else is not: the home directory, the programs in it and the root.
 blocked sh -c 'printf changed >> "$1"' probe "$home/home-file"
 blocked rm "$home/home-file"

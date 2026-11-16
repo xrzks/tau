@@ -182,8 +182,10 @@ func (a *Agent) run(ctx context.Context, input string) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// The user wrote while the answer streamed, so the turn goes on.
-			if a.takeSteered() {
+			// The user wrote while the answer streamed, so the turn goes on. At the
+			// step limit no request would carry the message, so it stays pending and
+			// the front end gets it back.
+			if steps < a.maxSteps && a.takeSteered() {
 				continue
 			}
 
@@ -193,7 +195,9 @@ func (a *Agent) run(ctx context.Context, input string) error {
 		if err := a.runCalls(ctx, calls); err != nil {
 			return err
 		}
-		a.takeSteered()
+		if steps < a.maxSteps {
+			a.takeSteered()
+		}
 	}
 }
 
@@ -482,10 +486,11 @@ func withNote(content, note string) string {
 	return strings.TrimSuffix(content, "\n") + "\n" + note
 }
 
-// closeCalls appends synthetic error results for every call in calls.
+// closeCalls appends synthetic error results for every call in calls. The
+// calls never ran, so they are not announced as started: a front end prints
+// the announcement as a step that happened.
 func (a *Agent) closeCalls(calls []openai.CallPart, reason string, interrupted bool) {
 	for _, call := range calls {
-		a.startCall(call)
 		a.emit(Event{Kind: EventCall, Call: Call{Part: call}})
 		a.appendResult(call, openai.ToolOutput{Text: reason}, true, interrupted)
 	}

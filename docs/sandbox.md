@@ -49,7 +49,9 @@ Everything is read-only except:
 
 tau can be started anywhere, `$HOME` included, but a launch directory that is
 `$HOME` or a directory above it stays read-only: making it writable would open
-all of `$HOME`. `-ro` reaches the launcher too: it reads tau's flags exactly as
+all of `$HOME`. That holds however the directory is spelled: on a
+case-insensitive volume `/users/you` is `$HOME` too, and so is its path under
+`/System/Volumes/Data`. `-ro` reaches the launcher too: it reads tau's flags exactly as
 tau will, before it applies the profile, so a read-only session's launch
 directory is closed by the profile and not only by withholding tools. Git still
 reads `.git` (`status`, `log`, `diff`), and `GIT_OPTIONAL_LOCKS=0` stops it from
@@ -61,8 +63,13 @@ The caches are the host's own, not copies: a module downloaded or a package buil
 in one place is found by the other. Only caches are writable. The programs next
 to them (`~/go/bin`, `~/.cargo/bin`) are not, nor is `~/.zshrc`, `~/.ssh`,
 `~/.gitconfig` or the rest of `$HOME`. The parents of a cache that a fresh machine
-does not have yet (`~/go` above `~/go/pkg/mod`) can be created but not moved or
-removed.
+does not have yet (`~/go` above `~/go/pkg/mod`) can be created as directories,
+not as links, and cannot be moved or removed. Nor can the writable paths
+themselves be moved, removed or replaced by a link, though everything in them
+can: each launch resolves them again, and a link left in one's place would send
+the next session's writes wherever it points. `go clean -modcache` and the like
+therefore empty a cache but leave its directory. A cache that resolves to
+`$HOME` or above it stays read-only.
 
 ## What can be read
 
@@ -86,7 +93,10 @@ Before and after every turn tau records the launch directory in a git
 repository under its state directory (`snapshots/<session-id>`), with the launch
 directory as its work tree. It honours the project's `.gitignore` and
 `.git/info/exclude`, never writes the project's own `.git`, and runs with hooks,
-signing, line-ending conversion and automatic gc off. A revert is a
+signing and automatic gc off. The project's `.gitattributes` do not apply to
+it, so no line-ending conversion, filter or keyword expansion changes the bytes
+a revert writes back. A launch directory that holds the state directory, such as
+`~/.local`, leaves the state out of its snapshots. A revert is a
 `git checkout` from that repository, made by tau inside the profile like any
 other write. The repository is deleted when the session ends, and a leftover
 one untouched for a day is removed at the next start.
@@ -124,8 +134,16 @@ anything.
   signalling other processes or reaching the keychain. If you want that, this is
   not the tool.
 - The shared caches and `/tmp` are writable by anything, so a command can fill
-  them or corrupt a cache entry. Go and the package managers check what they
-  read from their caches, so that costs a rebuild, not a wrong build.
+  them or change what is in them. Not every tool checks what it reads back: npm
+  verifies its cache, but Go trusts the extracted modules in `$GOMODCACHE` and
+  the build results in `$GOCACHE` (`go mod verify` and `go clean -cache` are the
+  checks), and Cargo trusts the sources it unpacked under
+  `~/.cargo/registry/src`. A command that edits one changes what the host's
+  next build of a project using it compiles, outside the sandbox.
+- `.git` and `.env*` are protected by their path. A directory that holds one,
+  below the launch directory, can still be moved out to `/tmp`, where its `.git`
+  or `.env` is writable, and moved back, or removed there. Only the launch
+  directory's own `.git` and `.env*` cannot be reached this way.
 - `sandbox-exec` is deprecated by Apple, though macOS's own tools still use it;
   a future release could remove it.
 - Programs that are setuid (`ps`, `top`) cannot run under it.
@@ -153,8 +171,9 @@ throwaway home and launch directory under `/Users/Shared`, outside the writable
 temporary folder. It checks that the launch directory is written but its `.git`
 directories and `.env*` files at any depth are not, that a read-only session
 writes none of it, that the state directory with its scratch directories,
-`/tmp` and the shared caches are writable, and that the home directory, its
-programs and the rest of the host are not. Under `--no-cwd` it checks that the launch directory's files
+`/tmp` and the shared caches are writable, that a cache cannot be moved or
+replaced by a link, and that the home directory, its programs and the rest of
+the host are not. Under `--no-cwd` it checks that the launch directory's files
 and listing cannot be read while its metadata can, and that a launch from
 `$HOME` keeps the caches usable. Update the profile
 golden with `go test ./internal/sandbox -run TestPlan$ -update`.

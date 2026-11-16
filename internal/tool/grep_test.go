@@ -140,3 +140,38 @@ func TestGlobListsMatchingFiles(t *testing.T) {
 		t.Fatalf("glob = %q, %v", got, err)
 	}
 }
+
+func TestGrepAtExactlyTheLimitIsComplete(t *testing.T) {
+	rgTree(t, map[string]string{"a.txt": "x\nx\nx\n"})
+
+	got, err := runJSON(t, Grep{}, map[string]any{"pattern": "x", "limit": 3, "literal": true})
+	if err != nil || strings.Contains(got, "stopped") || strings.Count(got, "a.txt:") != 3 {
+		t.Fatalf("grep = %q, %v; want all three rows and no limit note", got, err)
+	}
+}
+
+func TestGlobWithASlashIsRelativeToPath(t *testing.T) {
+	rgTree(t, map[string]string{"proj/src/a.ts": "a\n", "proj/src/b.go": "b\n", "proj/lib/c.ts": "c\n"})
+	abs, err := filepath.Abs("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := runJSON(t, Glob{}, map[string]any{"pattern": "src/**/*.ts", "path": abs})
+	if want := filepath.Join(abs, "src", "a.ts") + "\n"; err != nil || got != want {
+		t.Fatalf("glob = %q, %v; want %q", got, err, want)
+	}
+	got, err = runJSON(t, Grep{}, map[string]any{"pattern": "^", "glob": "src/*.ts", "path": "proj"})
+	if err != nil || got != "proj/src/a.ts:1:1: a\n" {
+		t.Fatalf("grep = %q, %v", got, err)
+	}
+}
+
+func TestGrepColumnCountsInvalidBytes(t *testing.T) {
+	rgTree(t, map[string]string{"latin1.txt": "caf\xe9 needle\n"})
+
+	got, err := runJSON(t, Grep{}, map[string]any{"pattern": "needle", "path": "latin1.txt"})
+	if err != nil || !strings.HasPrefix(got, "latin1.txt:1:6: ") {
+		t.Fatalf("grep = %q, %v; want column 6", got, err)
+	}
+}

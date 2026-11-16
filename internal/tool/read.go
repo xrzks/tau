@@ -89,7 +89,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return openai.ToolOutput{}, fmt.Errorf("read: limit must not be negative")
 	}
 
-	data, err := readFileBounded(a.Path)
+	data, err := readFileBounded(expandHome(a.Path))
 	if err != nil {
 		return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
 	}

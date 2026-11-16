@@ -7,6 +7,7 @@ import (
 	"charm.land/glamour/v2"
 	md "charm.land/glamour/v2/ansi"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // mdRuleMark stands in for a horizontal rule until the width is known: the
@@ -44,8 +45,16 @@ func markdownRenderer(width int) (*glamour.TermRenderer, error) {
 	return r, nil
 }
 
+// printable drops the control characters from text the model, a file or a
+// server wrote, before it is styled: an escape sequence in it would drive the
+// terminal. Only the input is cleaned, so the styling added afterwards stands.
+var printable = text.Printable
+
 func renderMarkdown(text string, width int) []string {
 	width = max(1, width)
+	// The rule marker is a control character too, so one in the text cannot
+	// pass for a rule.
+	text = printable(text)
 
 	r, err := markdownRenderer(width)
 	if err != nil {

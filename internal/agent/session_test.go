@@ -202,3 +202,27 @@ func TestTranscriptWriteFailureIsAnnouncedOnce(t *testing.T) {
 		t.Fatalf("notices = %q, want one", notices)
 	}
 }
+
+func TestOpenSessionAfterATornLineKeepsTheNextRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	torn := `{"v":3,"model":"m","cwd":"/w"}` + "\n" + `{"role":"user","text":"q1"}` + "\n" + `{"role":"assistant","te`
+	if err := os.WriteFile(path, []byte(torn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if err := s.recordMessage(openai.Message{Role: openai.RoleUser, Text: "q2"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	_, history, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if last := history[len(history)-1]; last.Text != "q2" {
+		t.Fatalf("history ends with %+v, want q2", last)
+	}
+}

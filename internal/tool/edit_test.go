@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -159,5 +160,58 @@ func TestReadOnlyWritesScratchOnly(t *testing.T) {
 	}
 	if _, err := call(t, w, map[string]any{"path": filepath.Join(t.TempDir(), "b.txt"), "content": "x"}); err == nil {
 		t.Fatal("a read-only session wrote outside scratch")
+	}
+}
+
+func TestEditRefusesEnvAndDisguisedGitPaths(t *testing.T) {
+	f, root, _ := editSession(t)
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, ".git"), filepath.Join(root, "g")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{".env", "sub/.env.local", ".GIT/config", "g/hooks/pre-commit"} {
+		if _, err := call(t, Write{f}, map[string]any{"path": path, "content": "x"}); err == nil {
+			t.Errorf("write %s was allowed", path)
+		}
+	}
+	if _, err := call(t, Write{f}, map[string]any{"path": "environment.go", "content": "x"}); err != nil {
+		t.Errorf("write environment.go: %v", err)
+	}
+}
+
+func TestWriteKeepsMixedLineEndings(t *testing.T) {
+	f, root, _ := editSession(t)
+	path := filepath.Join(root, "mixed.txt")
+	writeFile(t, path, "one\r\ntwo\nthree\n")
+	if _, err := call(t, Write{f}, map[string]any{"path": path, "content": "one\r\ntwo\nTHREE\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "one\r\ntwo\nTHREE\n" {
+		t.Fatalf("file = %q; a mixed file is written as given", got)
+	}
+}
+
+func TestWriteRefusesAFIFO(t *testing.T) {
+	f, root, _ := editSession(t)
+	path := filepath.Join(root, "pipe")
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Skip(err)
+	}
+	if _, err := call(t, Write{f}, map[string]any{"path": "pipe", "content": "x"}); err == nil {
+		t.Fatal("write opened a FIFO")
+	}
+}
+
+func TestWriteAcceptsTheResolvedLaunchDirectory(t *testing.T) {
+	_, real, scratch := editSession(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	f := files{root: link, scratch: scratch}
+	if _, err := call(t, Write{f}, map[string]any{"path": filepath.Join(real, "x"), "content": "x"}); err != nil {
+		t.Fatalf("write through the resolved path: %v", err)
 	}
 }

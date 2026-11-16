@@ -29,11 +29,7 @@ func (f files) resolve(name, path string) (string, error) {
 	if path == "" {
 		return "", required(name, "path")
 	}
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, path[1:])
-		}
-	}
+	path = expandHome(path)
 	if !filepath.IsAbs(path) {
 		base := f.root
 		if base == "" {
@@ -44,12 +40,14 @@ func (f files) resolve(name, path string) (string, error) {
 	path = filepath.Clean(path)
 
 	// A symlink must not carry a write somewhere else, so the path is checked as
-	// written and as it resolves.
+	// it resolves. The launch directory may be reached through a symlink of its
+	// own (/tmp is /private/tmp), so the path as written need not be below it.
+	real := realPath(path)
 	within := func(dir string) bool {
-		return dir != "" && fsutil.Within(path, dir) && fsutil.Within(realPath(path), realPath(dir))
+		return dir != "" && fsutil.Within(real, realPath(dir))
 	}
 	switch {
-	case f.scratch != "" && path == filepath.Clean(f.scratch):
+	case f.scratch != "" && (path == filepath.Clean(f.scratch) || real == realPath(f.scratch)):
 		return "", fmt.Errorf("%s: %s is the scratch directory itself", name, path)
 	case within(f.scratch):
 		return path, nil
@@ -57,26 +55,46 @@ func (f files) resolve(name, path string) (string, error) {
 		return "", fmt.Errorf("%s: %s is outside the scratch directory %s; this session is read-only", name, path, f.scratch)
 	case !within(f.root):
 		return "", fmt.Errorf("%s: %s is outside %s; only the launch directory and scratch can be written", name, path, f.root)
-	case inGitDir(path, f.root):
+	case inGitDir(path, f.root) || inGitDir(real, realPath(f.root)):
 		return "", fmt.Errorf("%s: %s is in a .git directory, which tau does not write", name, path)
+	case isEnvFile(path) || isEnvFile(real):
+		return "", fmt.Errorf("%s: %s is a .env file, which tau does not write", name, path)
 	}
 
 	return path, nil
 }
 
+// expandHome turns a leading ~ into the home directory.
+func expandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[1:])
+		}
+	}
+
+	return path
+}
+
 // inGitDir reports whether path is a .git directory below root or inside one.
+// The name is compared without case, as APFS resolves it.
 func inGitDir(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return false
 	}
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		if part == ".git" {
+		if strings.EqualFold(part, ".git") {
 			return true
 		}
 	}
 
 	return false
+}
+
+// isEnvFile reports whether path names a .env* file, which the sandbox keeps
+// closed too.
+func isEnvFile(path string) bool {
+	return len(filepath.Base(path)) >= 4 && strings.EqualFold(filepath.Base(path)[:4], ".env")
 }
 
 // realPath resolves the symlinks in path as far as it exists.
@@ -101,6 +119,11 @@ func writeText(path string, old []byte, existed bool, data []byte) (string, erro
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
+	}
+	// Opening a FIFO or a device for writing can block for good, so only a
+	// regular file is overwritten.
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	// An existing file keeps its permissions: WriteFile only applies the mode
 	// to a file it creates.
@@ -176,8 +199,12 @@ func (e Edit) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, e
 	}
 
 	content := string(data)
-	old, replacement := matchEndings(content, a.Old), matchEndings(content, *a.New)
+	old, replacement := a.Old, *a.New
 	n := strings.Count(content, old)
+	if n == 0 {
+		old, replacement = matchEndings(content, old), matchEndings(content, replacement)
+		n = strings.Count(content, old)
+	}
 	switch {
 	case n == 0:
 		return openai.ToolOutput{}, fmt.Errorf("edit: old was not found in %s%s; read the file and copy the text exactly", a.Path, whitespaceHint(content, old))
@@ -193,9 +220,11 @@ func (e Edit) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, e
 }
 
 // matchEndings gives s the file's line endings, so text the model wrote with
-// \n matches and fits a file that uses \r\n.
+// \n matches and fits a file that uses \r\n throughout. A file that mixes the
+// two is left to the text as written.
 func matchEndings(content, s string) string {
-	if !strings.Contains(content, "\r\n") || strings.Contains(s, "\r\n") {
+	crlf := strings.Count(content, "\r\n")
+	if crlf == 0 || crlf != strings.Count(content, "\n") || strings.Contains(s, "\r\n") {
 		return s
 	}
 

@@ -27,8 +27,15 @@ func (p *launch) profile() string {
 	rule("(deny file-write*)")
 	rule("(allow file-write* %s %s %s)",
 		subpaths(p.Writable), literals(devices), `(regex #"^/dev/ttys[0-9]+$")`)
+	// The next launch resolves these paths again, outside the profile. A
+	// writable root removed and put back as a link, or a missing parent
+	// created as one, would point that launch's writes wherever the link
+	// does: at $HOME, or at a directory on PATH. So the roots stay where they
+	// are, and the parents can only be made as directories.
+	rule("(deny file-write-unlink %s)", literals(p.Writable))
+	rule("(deny file-write-create (require-all (vnode-type SYMLINK) (require-any %s)))", literals(p.Writable))
 	if len(p.Creatable) > 0 {
-		rule("(allow file-write-create %s)", literals(p.Creatable))
+		rule("(allow file-write-create (require-all (vnode-type DIRECTORY) (require-any %s)))", literals(p.Creatable))
 	}
 	if p.Project != "" {
 		root := regexQuote(p.Project)

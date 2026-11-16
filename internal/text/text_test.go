@@ -35,11 +35,62 @@ func TestBytesKeepsLineBoundaries(t *testing.T) {
 	if want := "line1\nline2\n"; cut.Head != want {
 		t.Fatalf("head = %q, want %q", cut.Head, want)
 	}
-	if want := "line5\n"; cut.Tail != want {
+	// The tail budget starts exactly at line4, so line4 is whole and stays.
+	if want := "line4\nline5\n"; cut.Tail != want {
 		t.Fatalf("tail = %q, want %q", cut.Tail, want)
 	}
-	if want := "line3\nline4\n"; cut.Elided != want {
+	if want := "line3\n"; cut.Elided != want {
 		t.Fatalf("elided = %q, want %q", cut.Elided, want)
+	}
+
+	// A tail that starts mid-line drops the partial line.
+	if got, want := Bytes(s, 12, 14).Tail, "line4\nline5\n"; got != want {
+		t.Fatalf("mid-line tail = %q, want %q", got, want)
+	}
+}
+
+// A last line longer than the tail budget is all the tail can show: dropping
+// it as partial would hide the end of the output, where errors are.
+func TestTailKeepsALongLastLine(t *testing.T) {
+	s := strings.Repeat("a", 100) + "ERROR: the real failure\n"
+	if got := Bytes(s, 20, 60).Tail; !strings.HasSuffix(got, "ERROR: the real failure\n") || len(got) != 60 {
+		t.Fatalf("Bytes tail = %q, want the last 60 bytes", got)
+	}
+
+	b := NewBuffer(20, 60)
+	if _, err := b.Write([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	cut, dropped := b.Cut()
+	if !strings.HasSuffix(cut.Tail, "ERROR: the real failure\n") || len(cut.Tail) != 60 {
+		t.Fatalf("Buffer tail = %q, want the last 60 bytes", cut.Tail)
+	}
+	if want := len(s) - len(cut.Head) - 60; dropped != want {
+		t.Fatalf("dropped = %d, want %d", dropped, want)
+	}
+}
+
+func TestBufferTailAtALineStartKeepsItsFirstLine(t *testing.T) {
+	b := NewBuffer(5, 10)
+	if _, err := b.Write([]byte("head\nmiddle\nlast line\n")); err != nil {
+		t.Fatal(err)
+	}
+	cut, _ := b.Cut()
+	if want := "last line\n"; cut.Tail != want {
+		t.Fatalf("tail = %q, want %q", cut.Tail, want)
+	}
+}
+
+func TestPrintableDropsControlCharacters(t *testing.T) {
+	in := "a\x1b]52;c;SGVsbG8=\x07b\r\n\tc\u009b31md\x7f"
+	if got, want := Printable(in), "a]52;c;SGVsbG8=b\n\tc31md"; got != want {
+		t.Fatalf("Printable = %q, want %q", got, want)
+	}
+	if got := OneLine("echo \x1b[2J hi"); got != "echo [2J hi" {
+		t.Fatalf("OneLine = %q, want the escape dropped", got)
+	}
+	if s := "plain é 日\n"; Printable(s) != s {
+		t.Fatal("Printable changed text without control characters")
 	}
 }
 

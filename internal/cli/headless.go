@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/text"
 )
 
 // onceWriter is the sink for a one-shot answer: the answer on stdout, and on
@@ -29,7 +30,10 @@ type onceWriter struct {
 	// wrote and newline track the answer, so finish can terminate a line that
 	// did not end in one.
 	wrote, newline bool
-	outputErr      error
+	// parted reports a tool call since the answer text last written, so the
+	// next text starts a paragraph of its own.
+	parted    bool
+	outputErr error
 }
 
 var _ agent.Sink = (*onceWriter)(nil)
@@ -71,11 +75,13 @@ func terminalWidth(stream io.Writer) int {
 
 // status replaces the status line. Once the answer has started, the answer is
 // what the user watches, so the status line stays away.
-func (w *onceWriter) status(text string) {
+func (w *onceWriter) status(line string) {
 	if w.width == 0 || w.wrote {
 		return
 	}
-	_, _ = fmt.Fprint(w.stderr, "\r"+ansi.EraseEntireLine+ansi.Truncate("· "+text, w.width-1, "…"))
+	// The line names the model's calls, so it is cleaned like its answer.
+	line = text.Printable(line)
+	_, _ = fmt.Fprint(w.stderr, "\r"+ansi.EraseEntireLine+ansi.Truncate("· "+line, w.width-1, "…"))
 	w.shown = true
 }
 
@@ -99,13 +105,26 @@ func (w *onceWriter) write(text string) {
 	}
 }
 
-func (w *onceWriter) Text(text string) {
-	if text == "" {
+// Text writes answer text. Stdout may be a terminal too, so the model's control
+// characters are dropped on the way.
+func (w *onceWriter) Text(chunk string) {
+	chunk = text.Printable(chunk)
+	if chunk == "" {
 		return
 	}
 	w.clearStatus()
-	w.write(text)
-	w.wrote, w.newline = true, strings.HasSuffix(text, "\n")
+	if w.parted {
+		// What the model said before a tool call is a paragraph of its own,
+		// as it is at the prompt, not the start of the answer's first line.
+		w.parted = false
+		if w.newline {
+			w.write("\n")
+		} else {
+			w.write("\n\n")
+		}
+	}
+	w.write(chunk)
+	w.wrote, w.newline = true, strings.HasSuffix(chunk, "\n")
 }
 
 func (w *onceWriter) Call(c agent.Call) {
@@ -114,11 +133,14 @@ func (w *onceWriter) Call(c agent.Call) {
 
 		return
 	}
-	text := c.Part.Name
-	if c.Summary != "" {
-		text += ": " + c.Summary
+	if w.wrote {
+		w.parted = true
 	}
-	w.status(text)
+	line := c.Part.Name
+	if c.Summary != "" {
+		line += ": " + c.Summary
+	}
+	w.status(line)
 }
 
 func (w *onceWriter) Notice(n agent.Notice) {
@@ -128,7 +150,7 @@ func (w *onceWriter) Notice(n agent.Notice) {
 		return
 	}
 	w.clearStatus()
-	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", n.Text)
+	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", text.Printable(n.Text))
 }
 
 // Steer never happens: a one-shot answer has no prompt to write to.
@@ -138,6 +160,6 @@ func (w *onceWriter) Done(err error) {
 	w.clearStatus()
 	// An interrupt is the user's own doing, so it gets no diagnostic.
 	if err != nil && !errors.Is(err, context.Canceled) {
-		_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", agent.ErrorText(err))
+		_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", text.Printable(agent.ErrorText(err)))
 	}
 }

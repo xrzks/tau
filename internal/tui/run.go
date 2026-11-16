@@ -41,12 +41,13 @@ func (r *runner) end() {
 func (m *model) startRun(input string) tea.Cmd {
 	m.status = "thinking"
 	m.spinner = 0
+	m.runs++
 	m.answer.Reset()
 
 	ctx := m.run.begin(m.ctx)
 	a := m.agent
 
-	return tea.Batch(spinnerTick(), func() tea.Msg {
+	return tea.Batch(spinnerTick(m.runs), func() tea.Msg {
 		// The run's Done event is the completion: it travels through the same
 		// pump as every other event, so it cannot overtake one.
 		_ = a.Run(ctx, input)
@@ -80,15 +81,15 @@ func (s sink) Call(c agent.Call) {
 	}
 	m.flushAnswer()
 	m.printCall(c)
-	m.status = c.Part.Name
+	m.status = printable(c.Part.Name)
 	if c.Summary != "" {
-		m.status += ": " + c.Summary
+		m.status += ": " + printable(c.Summary)
 	}
 }
 
 func (s sink) Notice(n agent.Notice) {
 	if n.Kind == agent.NoticeRetry {
-		s.m.status = "retrying: " + n.Text
+		s.m.status = "retrying: " + printable(n.Text)
 
 		return
 	}
@@ -131,6 +132,10 @@ func (s sink) Done(err error) {
 	m.steers = nil
 	if err != nil {
 		m.restoreQueued()
+	}
+	// A quit waited for this run to finish; now it can leave.
+	if m.quitting {
+		m.out.quit()
 	}
 }
 

@@ -125,3 +125,38 @@ func TestContinueWithoutASession(t *testing.T) {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr)
 	}
 }
+
+// A session open in another tau is not continued alongside it: the two would
+// share its transcript and snapshots.
+func TestContinueRefusesASessionInUse(t *testing.T) {
+	cliEnv(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSession(t, "20261028T120000.000-1", cwd, `{"role":"user","text":"earlier"}`)
+	lock, err := lockSession(fsutil.SnapshotRoot(), "20261028T120000.000-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.release()
+
+	code, stdout, stderr := once(t, "", "-c", "again")
+	if code != 2 || !strings.Contains(stderr, "is open in another tau") || stdout != "" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q; want the session refused", code, stdout, stderr)
+	}
+}
+
+// A session that ends cleanly takes its lock with it.
+func TestSessionLockIsReleasedAtExit(t *testing.T) {
+	srv := sseServer(t, "ok", nil)
+	cliEnv(t)
+
+	if code, _, stderr := once(t, "", "--base-url", srv.URL, "hi"); code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr)
+	}
+	locks, _ := filepath.Glob(filepath.Join(fsutil.SnapshotRoot(), "*"+lockSuffix))
+	if len(locks) != 0 {
+		t.Fatalf("locks left behind: %q", locks)
+	}
+}

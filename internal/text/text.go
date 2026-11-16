@@ -12,9 +12,42 @@ import (
 const Ellipsis = "…"
 
 // OneLine joins the words of s with single spaces and clips it to 120 bytes, so
-// a call's summary stays one readable row.
+// a call's summary stays one readable row. The summary is the model's text on
+// its way to a terminal, so control characters are dropped first.
 func OneLine(s string) string {
-	return Clip(strings.Join(strings.Fields(s), " "), 120)
+	return Clip(strings.Join(strings.Fields(Printable(s)), " "), 120)
+}
+
+// Printable drops the control characters from s except line feeds and tabs. The
+// model's text reaches the terminal, and an escape sequence in it, such as one
+// copied from a fetched page, would otherwise drive the terminal: write the
+// clipboard, retitle the window or move the cursor under the prompt. A carriage
+// return goes too, so a CRLF line ends like any other.
+func Printable(s string) string {
+	if strings.IndexFunc(s, isControl) < 0 {
+		return s
+	}
+
+	return strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return -1
+		}
+
+		return r
+	}, s)
+}
+
+// isControl reports a C0 or C1 control character, or DEL, other than a line
+// feed or a tab.
+func isControl(r rune) bool {
+	switch {
+	case r == '\n' || r == '\t':
+		return false
+	case r < 0x20 || r == 0x7f:
+		return true
+	}
+
+	return r >= 0x80 && r <= 0x9f
 }
 
 // Clip cuts s to at most n bytes without splitting a rune, ending a cut with
@@ -86,9 +119,8 @@ func headTail(s string, head, tail int) (string, string) {
 		headEnd = i + 1
 	}
 	tailStart := runeCutSuffix(s, tail)
-	if i := strings.IndexByte(s[tailStart:], '\n'); i >= 0 {
-		tailStart += i + 1
-	}
+	atLineStart := tailStart == 0 || s[tailStart-1] == '\n'
+	tailStart = len(s) - len(lineTail(s[tailStart:], atLineStart))
 	if tailStart < headEnd {
 		tailStart = headEnd
 	}
@@ -97,7 +129,8 @@ func headTail(s string, head, tail int) (string, string) {
 }
 
 // lineEnds cuts an already gathered head and tail to whole lines and runes.
-func lineEnds(head, tail string) (string, string) {
+// atLineStart reports that the tail begins a line, so its first line is whole.
+func lineEnds(head, tail string, atLineStart bool) (string, string) {
 	for len(head) > 0 {
 		if r, size := utf8.DecodeLastRuneInString(head); r != utf8.RuneError || size > 1 {
 			break
@@ -107,14 +140,26 @@ func lineEnds(head, tail string) (string, string) {
 	if i := strings.LastIndexByte(head, '\n'); i >= 0 {
 		head = head[:i+1]
 	}
+
+	return head, lineTail(tail, atLineStart)
+}
+
+// lineTail drops the partial line a tail starts with, unless it starts a line
+// already or that line is all there is: the end of a long single-line output,
+// often the error, is worth more than a clean edge.
+func lineTail(tail string, atLineStart bool) string {
 	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 		tail = tail[1:]
+		atLineStart = false
 	}
-	if i := strings.IndexByte(tail, '\n'); i >= 0 {
+	if atLineStart {
+		return tail
+	}
+	if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
 		tail = tail[i+1:]
 	}
 
-	return head, tail
+	return tail
 }
 
 // runeCutPrefix returns the largest index <= max that does not split a rune.
@@ -174,15 +219,18 @@ func (b *Buffer) Write(p []byte) (int, error) {
 		b.head = append(b.head, p[:take]...)
 		p = p[take:]
 	}
-	if len(p) >= b.tailMax {
+	// The tail keeps one byte more than its budget: the byte before the kept
+	// tail tells Cut whether the tail starts a line.
+	keep := b.tailMax + 1
+	if len(p) >= keep {
 		// The tail holds only the newest bytes, so a write at least as long
 		// as the budget replaces it whole.
-		b.tail = append(b.tail[:0], p[len(p)-b.tailMax:]...)
+		b.tail = append(b.tail[:0], p[len(p)-keep:]...)
 
 		return n, nil
 	}
 	b.tail = append(b.tail, p...)
-	if over := len(b.tail) - b.tailMax; over > 0 {
+	if over := len(b.tail) - keep; over > 0 {
 		b.tail = append(b.tail[:0], b.tail[over:]...)
 	}
 
@@ -196,10 +244,12 @@ func (b *Buffer) Cut() (Cut, int) {
 	defer b.mu.Unlock()
 
 	head, tail := string(b.head), string(b.tail)
-	if dropped := b.total - len(head) - len(tail); dropped <= 0 {
+	if b.total-len(head) <= b.tailMax {
 		return Cut{Head: head, Tail: tail}, 0
 	}
-	head, tail = lineEnds(head, tail)
+	// The stream overflowed, so the tail holds the extra byte before it.
+	atLineStart := tail[0] == '\n'
+	head, tail = lineEnds(head, tail[1:], atLineStart)
 
 	return Cut{Head: head, Tail: tail}, b.total - len(head) - len(tail)
 }

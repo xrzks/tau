@@ -42,8 +42,13 @@ reported as a notice, and a run only fails when the retries do.
   emphasis, inline and fenced code, lists, quotes, rules, tables, links and
   images, with HTML reduced to its text. Questions stay literal. A one-shot
   answer on stdout is the model's Markdown as written.
+- Control characters other than line feeds and tabs are dropped from what the
+  model writes, tool summaries, notices and the diffs `/changes` shows, at the
+  prompt and on stdout alike: an escape sequence in them, such as one picked up
+  from a fetched page, would otherwise drive your terminal.
 - Text the model writes before it calls a tool is printed ahead of the final
-  answer, so nothing it said is lost; the system prompt asks it not to narrate.
+  answer, as a paragraph of its own, so nothing it said is lost; the system
+  prompt asks it not to narrate.
   Each tool call is printed into the scrollback as it starts, as its name and
   one-line summary cut to the terminal's width; consecutive calls form one
   block, set off from the text around it by a blank line. Their results are
@@ -63,12 +68,13 @@ reported as a notice, and a run only fails when the retries do.
   `write` write files directly, under the launch directory or in scratch; a
   relative path is relative to the launch directory, or to scratch in a
   read-only session, where they refuse anything outside scratch. `edit` gives
-  text written with `\n` the `\r\n` endings of a file that uses them, and so
-  does `write`.
+  text written with `\n` the `\r\n` endings of a file that uses them
+  throughout, and so does `write`; a file that mixes the two is written as
+  given. Neither writes a `.env*` file or anything in a `.git` directory.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
   out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
-  to one second up to ten minutes. A stream that goes silent for 90 s fails the
-  run. `ask` is the one call without a deadline: it ends when you answer,
+  to one second up to ten minutes. A stream that goes silent for 90 s is dropped
+  and, if no answer has shown yet, asked again like any dropped connection. `ask` is the one call without a deadline: it ends when you answer,
   dismiss it with esc, or cancel the run. Only the prompt offers it — a one-shot
   answer has no prompt to draw a form in, so piped runs never see the tool.
 - Incoming model streams are capped at 1 MiB per SSE line (including line

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,9 @@ type pending struct {
 	// sum is the file as the last turn left it, so a revert can tell that the
 	// user has changed it since.
 	sum [sha256.Size]byte
+	// ignored says the file was gitignored when base was taken, so its absence
+	// from base does not mean it was absent from the disk.
+	ignored bool
 	// change is the change as Get last read it, or nil.
 	change *Change
 }
@@ -77,8 +81,14 @@ type Set struct {
 	// the project's own excludes and .env files.
 	exclude string
 
-	mu      sync.Mutex
-	turn    string
+	mu   sync.Mutex
+	turn string
+	// last is the snapshot the previous turn ended with, so the next can tell
+	// what the user changed in between.
+	last string
+	// ignored are the gitignored paths in the tree when the turn began, as git
+	// lists them: a directory that is ignored whole ends in a slash.
+	ignored []string
 	order   []string
 	pending map[string]pending
 	// nested are the git repositories inside the tree, which the snapshots
@@ -122,7 +132,24 @@ func (s *Set) setup() {
 	if data, err := os.ReadFile(filepath.Join(s.root, ".git", "info", "exclude")); err == nil {
 		s.exclude = string(data) + "\n" + s.exclude
 	}
+	// A launch directory that holds tau's state, such as ~/.local, would
+	// otherwise snapshot the snapshots themselves, and the transcripts with
+	// them, and list them as every turn's changes.
+	for _, dir := range []string{s.gitDir, fsutil.StateDir()} {
+		if rel, ok := below(s.root, dir); ok {
+			s.exclude += "/" + escapeGlob(rel) + "/\n"
+		}
+	}
 	if err := s.writeExclude(nil); err != nil {
+		s.initErr = err
+		return
+	}
+	// The project's .gitattributes may convert line endings, run filters or
+	// expand keywords between the disk and a snapshot, so a revert would not
+	// write back the bytes that were there. Attributes in the repository's own
+	// info/attributes take precedence over every .gitattributes in the tree.
+	if err := os.WriteFile(filepath.Join(s.gitDir, "info", "attributes"),
+		[]byte("* -text -eol -crlf -filter -ident -working-tree-encoding\n"), 0o600); err != nil {
 		s.initErr = err
 		return
 	}
@@ -153,8 +180,16 @@ func (s *Set) Begin() error {
 	if err != nil {
 		return fmt.Errorf("changes in this turn are not tracked: %w", err)
 	}
+	// A file the snapshot leaves out because it is ignored still exists. If
+	// the turn un-ignores and edits it, it would look new, and a revert would
+	// delete it; this list is how the revert knows better.
+	out, err := s.git(ctx, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil {
+		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+	}
 	s.mu.Lock()
 	s.turn = commit
+	s.ignored = strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	untold := s.nested[s.told:]
 	s.told = len(s.nested)
 	s.mu.Unlock()
@@ -186,6 +221,23 @@ func (s *Set) End() error {
 	if err != nil {
 		return fmt.Errorf("changes in this turn are not tracked: %w", err)
 	}
+	s.mu.Lock()
+	last := s.last
+	s.last = end
+	s.mu.Unlock()
+	// What changed between the last turn's end and this one's start is the
+	// user's. A pending file among it no longer reverts to before tau's first
+	// turn: that would undo the user's edit along with tau's.
+	between := map[string]bool{}
+	if last != "" && last != start {
+		changed, err := s.git(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", last, start)
+		if err != nil {
+			return fmt.Errorf("changes in this turn are not tracked: %w", err)
+		}
+		for _, rel := range strings.Split(string(changed), "\x00") {
+			between[rel] = true
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,8 +248,11 @@ func (s *Set) End() error {
 		path := filepath.Join(s.root, filepath.FromSlash(rel))
 		p, ok := s.pending[path]
 		if !ok {
-			p.base = start
 			s.order = append(s.order, path)
+		}
+		if !ok || between[rel] {
+			p.base = start
+			p.ignored = s.wasIgnored(rel)
 		}
 		p.sum = sumDisk(path)
 		p.change = nil
@@ -307,15 +362,23 @@ func (s *Set) Revert(path string) error {
 	if !ok {
 		return fmt.Errorf("%s has no pending change", path)
 	}
+	// Putting a file back where a directory now is would take the directory
+	// with it, and whatever is in it that no snapshot holds.
+	if entries, err := os.ReadDir(path); err == nil && len(entries) > 0 {
+		return errors.New("is a directory with files in it now, so it is left as it is")
+	}
 	if sumDisk(path) != p.sum {
 		return errors.New("changed after tau's turn, so it is left as it is")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
 	defer cancel()
-	_, existed, err := s.baseContent(ctx, p.base, path)
+	existed, _, err := s.blob(ctx, p.base, path)
 	if err != nil {
 		return err
+	}
+	if !existed && p.ignored {
+		return errors.New("was gitignored before the turn, so tau has no copy of it and leaves it as it is")
 	}
 	if existed {
 		_, err = s.git(ctx, "checkout", p.base, "--", s.rel(path))
@@ -328,6 +391,21 @@ func (s *Set) Revert(path string) error {
 	s.Keep(path)
 
 	return nil
+}
+
+// wasIgnored reports whether rel was gitignored when the turn began, itself or
+// through an ignored directory. The caller holds s.mu.
+func (s *Set) wasIgnored(rel string) bool {
+	for _, ignored := range s.ignored {
+		if ignored == "" {
+			continue
+		}
+		if ignored == rel || strings.HasSuffix(ignored, "/") && strings.HasPrefix(rel, ignored) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *Set) drop(path string) {
@@ -387,9 +465,8 @@ func (s *Set) excludeNested(ctx context.Context) error {
 func (s *Set) writeExclude(nested []string) error {
 	var b strings.Builder
 	b.WriteString(s.exclude)
-	escape := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, ` `, `\ `)
 	for _, dir := range nested {
-		b.WriteString("/" + escape.Replace(dir) + "/\n")
+		b.WriteString("/" + escapeGlob(dir) + "/\n")
 	}
 	if err := os.MkdirAll(filepath.Join(s.gitDir, "info"), 0o700); err != nil {
 		return err
@@ -398,15 +475,67 @@ func (s *Set) writeExclude(nested []string) error {
 	return os.WriteFile(filepath.Join(s.gitDir, "info", "exclude"), []byte(b.String()), 0o600)
 }
 
-// baseContent is path's content in a snapshot, and whether it was there.
-func (s *Set) baseContent(ctx context.Context, commit, path string) ([]byte, bool, error) {
-	out, err := s.git(ctx, "ls-tree", "-z", commit, "--", s.rel(path))
+// escapeGlob quotes a path for an exclude pattern, so it matches only itself.
+func escapeGlob(path string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, ` `, `\ `).Replace(path)
+}
+
+// below is dir relative to root, in git's spelling, when dir is inside root.
+// The two are compared by the files they name, so a launch directory spelled
+// in another case, or through a link, still finds the state directory in it.
+func below(root, dir string) (string, bool) {
+	want, err := os.Stat(root)
+	if err != nil {
+		return "", false
+	}
+	for p := filepath.Clean(dir); p != filepath.Dir(p); p = filepath.Dir(p) {
+		if info, err := os.Stat(p); err == nil && os.SameFile(want, info) {
+			if p == filepath.Clean(dir) {
+				return "", false
+			}
+			rel, err := filepath.Rel(p, dir)
+			return filepath.ToSlash(rel), err == nil
+		}
+	}
+
+	return "", false
+}
+
+// errTooLarge is a snapshot's file that is not read into memory.
+var errTooLarge = errors.New("too large to show")
+
+// blob reports whether path is a file in a snapshot, and its size there. A
+// directory at that path is not one: its files are changes of their own.
+func (s *Set) blob(ctx context.Context, commit, path string) (bool, int64, error) {
+	out, err := s.git(ctx, "ls-tree", "-l", "-z", commit, "--", s.rel(path))
 	if err != nil || len(out) == 0 {
+		return false, 0, err
+	}
+	// <mode> SP <type> SP <object> SP <size> TAB <path>
+	meta, _, _ := strings.Cut(string(out), "\t")
+	fields := strings.Fields(meta)
+	if len(fields) != 4 || fields[1] != "blob" {
+		return false, 0, nil
+	}
+	size, err := strconv.ParseInt(fields[3], 10, 64)
+
+	return err == nil, size, err
+}
+
+// baseContent is path's content in a snapshot, and whether it was there. A
+// file over the size limit is reported but not read: a turn that rewrote a
+// large file would otherwise load it whole at every turn's end.
+func (s *Set) baseContent(ctx context.Context, commit, path string) ([]byte, bool, error) {
+	exists, size, err := s.blob(ctx, commit, path)
+	if err != nil || !exists {
 		return nil, false, err
 	}
-	data, err := s.git(ctx, "cat-file", "-p", commit+":"+s.rel(path))
+	if size > fsutil.MaxFileBytes {
+		return nil, true, errTooLarge
+	}
+	data, err := s.git(ctx, "cat-file", "blob", commit+":"+s.rel(path))
 
-	return data, err == nil, err
+	return data, true, err
 }
 
 // rel is path relative to the root, in git's spelling.
@@ -496,7 +625,16 @@ func sumDisk(path string) [sha256.Size]byte {
 		// Too large to read whole: the size and time stand in for it.
 		return sha256.Sum256(fmt.Appendf(nil, "%d %d", info.Size(), info.ModTime().UnixNano()))
 	}
+	// The kind leads, so a link whose target spells a file's bytes, or a
+	// directory where a file was, does not pass for the file the turn left.
+	kind := byte(1)
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		kind = 2
+	case info.IsDir():
+		kind = 3
+	}
 	data, _ := readLink(path)
 
-	return sha256.Sum256(append([]byte{1}, data...))
+	return sha256.Sum256(append([]byte{kind}, data...))
 }

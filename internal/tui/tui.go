@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -58,13 +60,36 @@ const spinnerInterval = 100 * time.Millisecond
 // fallbackWidth is used before the terminal has reported its size.
 const fallbackWidth = 80
 
-type spinnerTickMsg struct{}
+// spinnerTickMsg advances the spinner of one run. Each run starts its own
+// ticks, so ticks left from an earlier run carry its number and stop instead
+// of doubling the pace.
+type spinnerTickMsg struct{ run int }
 
 // eventMsg carries one loop event.
 type eventMsg struct{ event agent.Event }
 
 // startMsg sends the question tau was started with.
 type startMsg struct{ text string }
+
+// signalMsg carries a signal that ends tau.
+type signalMsg struct{ signal os.Signal }
+
+// quitNowMsg ends the wait for an interrupted run to finish.
+type quitNowMsg struct{}
+
+// quitGrace bounds how long quitting waits for the run in flight to finish
+// once it is cancelled: long enough for its commands to be killed and its
+// turn recorded, short enough that a stuck one does not keep tau open.
+const quitGrace = 5 * time.Second
+
+// StopSignals end tau early: an interrupt sent by another process, since the
+// terminal's ctrl+c is a key, a termination, and the terminal going away.
+var StopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
+// SignalError is what Run returns when one of StopSignals ended it.
+type SignalError struct{ Signal os.Signal }
+
+func (e *SignalError) Error() string { return "stopped by " + e.Signal.String() }
 
 type model struct {
 	ctx  context.Context
@@ -106,7 +131,11 @@ type model struct {
 
 	started  bool
 	quitting bool
-	spinner  int
+	// signal is the signal that ended tau, if one did.
+	signal  os.Signal
+	spinner int
+	// runs counts the runs started, so the spinner follows the latest only.
+	runs int
 }
 
 func newModel(ctx context.Context, opts Options) *model {
@@ -170,11 +199,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleEvent(msg.event)
 
 	case spinnerTickMsg:
-		if !m.run.busy() {
+		if !m.run.busy() || msg.run != m.runs {
 			return m, nil
 		}
 		m.spinner = (m.spinner + 1) % len(spinnerFrames)
-		return m, spinnerTick()
+		return m, spinnerTick(msg.run)
+
+	case signalMsg:
+		m.signal = msg.signal
+		return m, m.quit()
+
+	case quitNowMsg:
+		m.out.quit()
+		return m, nil
 
 	case tea.KeyPressMsg:
 		return m, m.handleKey(msg)
@@ -320,8 +357,9 @@ func (m *model) queue(text string) {
 }
 
 // sendFollowUp submits the oldest queued follow-up, and the next one whenever
-// a follow-up starts no run, such as a refused command. A follow-up that
-// opens the /changes panel hands the rest back to the prompt.
+// a follow-up starts no run, such as a refused command, which waits in the
+// prompt to be fixed. A follow-up that opens the /changes panel hands the rest
+// back to the prompt.
 func (m *model) sendFollowUp() tea.Cmd {
 	var cmds []tea.Cmd
 	for len(m.followUps) > 0 && !m.run.busy() && !m.quitting {
@@ -360,9 +398,7 @@ func (m *model) submit(text string) tea.Cmd {
 	case text == "":
 		return nil
 	case (name == "/exit" || name == "/quit" || name == "/changes") && rest != "":
-		m.print(errorLine(name + " takes no arguments"))
-
-		return nil
+		return m.refuse(name+" takes no arguments", text)
 	case name == "/exit" || name == "/quit":
 		return m.quit()
 	case name == "/changes":
@@ -383,15 +419,11 @@ func (m *model) submit(text string) tea.Cmd {
 	input := text
 	if prompt, ok, err := m.opts.Catalog.Expand(text); ok {
 		if err != nil {
-			m.print(errorLine(err.Error()))
-
-			return nil
+			return m.refuse(err.Error(), text)
 		}
 		input = prompt
 	} else if isCommand(name, m.commandNames()) {
-		m.print(errorLine("unknown command " + name))
-
-		return nil
+		return m.refuse("unknown command "+name, text)
 	}
 
 	m.printQuestion(text)
@@ -403,6 +435,19 @@ func (m *model) submit(text string) tea.Cmd {
 	}
 
 	return m.startRun(input)
+}
+
+// refuse reports why text was not sent and puts it back in the prompt, ahead
+// of whatever is typed there: a near miss is usually a typo in front of a
+// question worth keeping, so it is fixed rather than typed again.
+func (m *model) refuse(reason, text string) tea.Cmd {
+	m.print(errorLine(reason))
+	if typed := strings.TrimSpace(m.input.Value()); typed != "" {
+		text += "\n\n" + typed
+	}
+	m.input.SetValue(text)
+
+	return nil
 }
 
 // builtins are the slash words submit handles itself, ahead of the catalog.
@@ -441,6 +486,13 @@ func (m *model) shadowNotes() []string {
 	}
 	for _, name := range m.opts.Catalog.Hidden() {
 		notes = append(notes, fmt.Sprintf("/%s: the command hides the skill of the same name", name))
+	}
+	for _, e := range m.opts.Catalog.Overridden() {
+		kind := "command"
+		if e.Kind == catalog.Skill {
+			kind = "skill"
+		}
+		notes = append(notes, fmt.Sprintf("/%s: the project's %s hides your %s of the same name", e.Name, kind, kind))
 	}
 
 	return notes
@@ -506,13 +558,20 @@ func oneEdit(a, b string) bool {
 		i+1 < len(a) && a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
 }
 
-// quit leaves the prompt once everything queued for scrollback is printed.
+// quit leaves the prompt once everything queued for scrollback is printed. A
+// run in flight is cancelled first and given quitGrace to finish: leaving at
+// once would let its commands outlive tau and cut its transcript short. Its
+// Done event, or the grace running out, quits the printer.
 func (m *model) quit() tea.Cmd {
 	m.quitting = true
-	m.run.interrupt()
-	m.out.quit()
+	if !m.run.busy() {
+		m.out.quit()
 
-	return nil
+		return nil
+	}
+	m.run.interrupt()
+
+	return tea.Tick(quitGrace, func(time.Time) tea.Msg { return quitNowMsg{} })
 }
 
 // cycleThinking moves to the next thinking level, passes it to the agent and
@@ -622,7 +681,7 @@ func (m *model) print(lines ...string) {
 // printQuestion echoes a question into the scrollback the way it was typed,
 // followed by a blank line that separates it from the answer.
 func (m *model) printQuestion(text string) {
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(printable(text), "\n")
 	for i, line := range lines {
 		mark := "  "
 		if i == 0 {
@@ -647,9 +706,11 @@ func (m *model) printAnswer(text string) {
 // printCall records a tool call in the scrollback as it starts, so the steps
 // behind an answer stay visible above it. Consecutive calls print as one block.
 func (m *model) printCall(c agent.Call) {
-	line := styleCallMark.Render("● ") + styleCallName.Render(c.Part.Name)
+	// The name and summary are the model's words, so they are cleaned like its
+	// answer.
+	line := styleCallMark.Render("● ") + styleCallName.Render(printable(c.Part.Name))
 	if c.Summary != "" {
-		line += " " + styleCallArgs.Render(c.Summary)
+		line += " " + styleCallArgs.Render(printable(c.Summary))
 	}
 	m.print(ansi.Truncate(line, m.renderWidth(), "…"))
 	m.inCalls = true
@@ -665,12 +726,12 @@ func (m *model) closeCalls() {
 
 // noteLine is a quiet line about the session, not part of an answer.
 func noteLine(text string) string {
-	return styleNoteMark.Render("· ") + styleNoteText.Render(text)
+	return styleNoteMark.Render("· ") + styleNoteText.Render(printable(text))
 }
 
 // errorLine reports a run that failed.
 func errorLine(text string) string {
-	return styleNoticeMark.Render("✗ ") + styleNoticeText.Render(text)
+	return styleNoticeMark.Render("✗ ") + styleNoticeText.Render(printable(text))
 }
 
 // lastExchange is the last question in a conversation and the answer the model
@@ -694,8 +755,8 @@ func lastExchange(history []openai.Message) (string, string) {
 	return "", ""
 }
 
-func spinnerTick() tea.Cmd {
-	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{} })
+func spinnerTick(run int) tea.Cmd {
+	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{run: run} })
 }
 
 // Run starts the prompt and returns when the user leaves it.
@@ -704,15 +765,32 @@ func Run(opts Options) error {
 	defer cancel()
 
 	m := newModel(ctx, opts)
-	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())))
+	// tau handles the signals itself: bubbletea's handler would leave at once,
+	// with the run and its commands still going.
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())), tea.WithoutSignalHandler())
 	m.agent = opts.NewAgent(m.events.push, asker(p))
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, StopSignals...)
+	defer signal.Stop(signals)
 
 	done := make(chan struct{})
 	defer close(done)
 	go m.events.run(done, func(e agent.Event) { p.Send(eventMsg{event: e}) })
 	go m.out.run(done, p.Println, p.Quit)
+	go func() {
+		select {
+		case sig := <-signals:
+			p.Send(signalMsg{signal: sig})
+		case <-done:
+		}
+	}()
 
 	_, err := p.Run()
+	// The model is only touched by the event loop, which has ended.
+	if m.signal != nil {
+		return &SignalError{Signal: m.signal}
+	}
 	if errors.Is(err, tea.ErrProgramKilled) {
 		return nil
 	}

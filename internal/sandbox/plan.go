@@ -37,7 +37,8 @@ type launch struct {
 	Project string
 	// Creatable are directories tau may create but not otherwise change: the
 	// parents of a shared cache that a fresh machine does not have yet, such as
-	// ~/go above ~/go/pkg/mod. Moving or removing them stays refused.
+	// ~/go above ~/go/pkg/mod. They can be made as directories only, never as
+	// links, and moving or removing them stays refused.
 	Creatable []string
 	// Hidden are the subpaths whose contents cannot be read: the launch
 	// directory under --no-cwd. Names and metadata stay visible, so a tool that
@@ -156,12 +157,7 @@ func (p *launch) hideWorkDir() error {
 // writable whether or not they exist yet. Only caches are here: ~/go/bin and the
 // like, which hold programs, are not.
 func sharedDirs(home string) []string {
-	dirs := []string{
-		"/private/tmp",
-		"/private/var/tmp",
-		// The user's temporary and cache folders, which TMPDIR and the system
-		// frameworks resolve into.
-		"/private/var/folders",
+	caches := []string{
 		filepath.Join(home, "Library", "Caches"),
 		filepath.Join(home, ".cache"),
 		filepath.Join(home, ".npm"),
@@ -176,15 +172,26 @@ func sharedDirs(home string) []string {
 		goModCache(home),
 	}
 	if vp := os.Getenv("VP_HOME"); vp != "" {
-		dirs = append(dirs, vp)
+		caches = append(caches, vp)
 	}
 	if cache := os.Getenv("GOCACHE"); cache != "" {
-		dirs = append(dirs, cache)
+		caches = append(caches, cache)
 	}
 
-	var out []string
-	for _, dir := range dirs {
-		out = append(out, resolved(dir))
+	out := []string{
+		"/private/tmp",
+		"/private/var/tmp",
+		// The user's temporary and cache folders, which TMPDIR and the system
+		// frameworks resolve into.
+		"/private/var/folders",
+	}
+	for _, dir := range caches {
+		// A cache that resolves to $HOME or above it, through a link or a
+		// variable set wrong, would open what the launch directory is refused
+		// for.
+		if real := resolved(dir); !fsutil.Holds(real, home) {
+			out = append(out, real)
+		}
 	}
 
 	return out

@@ -42,6 +42,9 @@ type Catalog struct {
 	skills []Entry
 	// hidden are the skills a command of the same name shadows, sorted.
 	hidden []string
+	// overridden are the entries a later directory's entry of the same name
+	// and kind replaced, sorted by name.
+	overridden []Entry
 }
 
 // Dirs are the directories a catalog is read from, in rising precedence: the
@@ -80,18 +83,29 @@ func Root(cwd string) string {
 // an earlier one's entry of the same name. Missing directories and unreadable
 // or unnamed entries are skipped.
 func Load(dirs ...string) *Catalog {
+	c := &Catalog{}
 	commands := map[string]Entry{}
 	skills := map[string]Entry{}
-	for _, dir := range dirs {
+	// from is the directory each kept entry came from, by path.
+	from := map[string]int{}
+	// add keeps e, noting the entry of an earlier directory it replaces: a
+	// project's /review that silently runs instead of your own is a surprise.
+	add := func(entries map[string]Entry, e Entry, dir int) {
+		if old, ok := entries[e.Name]; ok && from[old.Path] != dir {
+			c.overridden = append(c.overridden, old)
+		}
+		entries[e.Name] = e
+		from[e.Path] = dir
+	}
+	for i, dir := range dirs {
 		for _, e := range loadCommands(filepath.Join(dir, "commands")) {
-			commands[e.Name] = e
+			add(commands, e, i)
 		}
 		for _, e := range loadSkills(filepath.Join(dir, "skills")) {
-			skills[e.Name] = e
+			add(skills, e, i)
 		}
 	}
 
-	c := &Catalog{}
 	for name, e := range skills {
 		c.skills = append(c.skills, e)
 		if _, shadowed := commands[name]; shadowed {
@@ -106,6 +120,10 @@ func Load(dirs ...string) *Catalog {
 	sortByName(c.entries)
 	sortByName(c.skills)
 	sort.Strings(c.hidden)
+	sort.Slice(c.overridden, func(i, j int) bool {
+		a, b := c.overridden[i], c.overridden[j]
+		return a.Name < b.Name || a.Name == b.Name && a.Kind < b.Kind
+	})
 
 	return c
 }
@@ -192,6 +210,17 @@ func (c *Catalog) Hidden() []string {
 	}
 
 	return c.hidden
+}
+
+// Overridden are the entries a later directory replaced with one of the same
+// name and kind: your own commands and skills a project's take the place of.
+// Neither /name nor the model reaches them.
+func (c *Catalog) Overridden() []Entry {
+	if c == nil {
+		return nil
+	}
+
+	return c.overridden
 }
 
 // Lookup finds the entry /name runs.

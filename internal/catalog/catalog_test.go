@@ -69,6 +69,22 @@ func TestLoadPrecedence(t *testing.T) {
 	if !strings.Contains(c.Section(), "- deploy\n") {
 		t.Fatalf("section = %q, want the shadowed skill listed", c.Section())
 	}
+	over := c.Overridden()
+	if len(over) != 1 || over[0].Name != "review" || over[0].Kind != Command || !strings.HasPrefix(over[0].Path, user) {
+		t.Fatalf("overridden = %+v, want the user's review command", over)
+	}
+}
+
+// Two skills of one directory that claim the same name are not a project
+// overriding the user: nothing is noted.
+func TestOverriddenOnlyAcrossDirectories(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "skills", "a", "SKILL.md"), "---\nname: same\n---\nA.\n")
+	write(t, filepath.Join(dir, "skills", "b", "SKILL.md"), "---\nname: same\n---\nB.\n")
+
+	if got := Load(dir).Overridden(); len(got) != 0 {
+		t.Fatalf("overridden = %+v, want none", got)
+	}
 }
 
 func TestExpandFillsTheTemplate(t *testing.T) {

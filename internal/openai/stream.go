@@ -73,24 +73,21 @@ func (s *sseStream) Recv() (Chunk, error) {
 		}
 
 		frame, err := s.nextData()
-		if err == io.EOF {
-			if s.finishReason == "" {
-				s.err = &TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
-			} else {
-				s.pending, s.err = s.finalize()
-			}
+		switch {
+		case err == nil && strings.TrimSpace(frame) == "[DONE]":
+			s.pending, s.err = s.finalize()
 			continue
-		}
-		if err != nil {
+		case err != nil && err != errSSELineLimit && s.finishReason != "":
+			// The answer is complete once a finish reason arrived: only usage and
+			// [DONE] can follow, and a connection lost waiting for them must not
+			// throw away what the model said.
+			s.pending, s.err = s.finalize()
+			continue
+		case err == io.EOF:
+			s.err = &TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
+			continue
+		case err != nil:
 			s.err = readError(err)
-			continue
-		}
-		if strings.TrimSpace(frame) == "[DONE]" {
-			if s.readErr != nil && s.readErr != io.EOF {
-				s.err = readError(s.readErr)
-			} else {
-				s.pending, s.err = s.finalize()
-			}
 			continue
 		}
 
@@ -172,7 +169,11 @@ func (s *sseStream) nextData() (string, error) {
 			}
 		}
 		if err != nil {
-			if hasData {
+			// A clean end of stream dispatches the event it ends, as servers that
+			// skip the final blank line expect. Any other error may have cut the
+			// event short, so it is the error that is reported, and the agent can
+			// tell a dropped connection from a bad frame.
+			if hasData && err == io.EOF {
 				return data.String(), nil
 			}
 
@@ -316,6 +317,10 @@ func (s *sseStream) finalize() ([]Chunk, error) {
 			args = "{}"
 		}
 		if !json.Valid([]byte(args)) || strings.TrimSpace(args)[0] != '{' {
+			if s.finishReason == "length" {
+				return nil, fmt.Errorf("provider: response truncated at the output limit inside tool call index %d (%s); ask for smaller steps, such as several shorter writes", index, acc.name)
+			}
+
 			return nil, fmt.Errorf("provider: invalid arguments for tool call index %d (%s): expected a JSON object", index, acc.name)
 		}
 		chunks = append(chunks, Chunk{

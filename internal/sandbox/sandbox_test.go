@@ -513,6 +513,69 @@ func TestPlanSharesTempAndCachesWithTheHost(t *testing.T) {
 	}
 }
 
+// $HOME spelled in another case is still $HOME on a case-insensitive volume,
+// and the profile matches it all the same, so it stays read-only.
+func TestPlanKeepsHomeReadOnlyInAnyCase(t *testing.T) {
+	f := newFixture(t)
+	other := filepath.Join(f.base, strings.ToUpper(filepath.Base(f.home)))
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this volume is case-sensitive")
+	}
+	t.Chdir(other)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Project != "" || has(p.Writable, other) {
+		t.Fatalf("writable = %v, project = %q, want $HOME left read-only", p.Writable, p.Project)
+	}
+}
+
+// A cache that resolves to $HOME, such as one a session replaced with a link
+// before the profile kept it in place, or a variable naming the root, does not
+// open the home directory.
+func TestPlanRefusesACacheThatHoldsHome(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Symlink(f.home, filepath.Join(f.home, ".npm")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOCACHE", "/")
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{f.home, "/"} {
+		if has(p.Writable, path) {
+			t.Errorf("writable = %v, want %s left out", p.Writable, path)
+		}
+	}
+}
+
+// The next launch resolves the writable roots again, so the profile keeps them
+// from being removed or replaced by links, and lets a missing parent be made as
+// a directory only.
+func TestPlanKeepsWritableRootsInPlace(t *testing.T) {
+	f := newFixture(t)
+	p, err := newLaunch(Options{}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, parents := literals(p.Writable), literals(p.Creatable)
+	profile := p.profile()
+	for _, want := range []string{
+		"(deny file-write-unlink " + roots + ")",
+		"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any " + roots + ")))",
+		"(allow file-write-create (require-all (vnode-type DIRECTORY) (require-any " + parents + ")))",
+	} {
+		if !strings.Contains(profile, want+"\n") {
+			t.Errorf("profile lacks %s:\n%s", want, profile)
+		}
+	}
+	if strings.Contains(profile, "(allow file-write-create (literal") {
+		t.Errorf("profile lets a parent be created as anything:\n%s", profile)
+	}
+}
+
 func TestPlanFollowsGoCacheSettings(t *testing.T) {
 	f := newFixture(t)
 	mod := filepath.Join(f.base, "mod cache")

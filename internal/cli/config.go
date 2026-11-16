@@ -50,6 +50,10 @@ func ReadOnly(args []string) bool {
 	return readOnly
 }
 
+// questionStart is the number of positional arguments after which flag parsing
+// stops: the first word of the question ends the options.
+var questionStart = 1
+
 // newCommand builds the tau command. version is reported by --version, and
 // runner executes the resolved configuration and returns the process exit code.
 func newCommand(version string, cfg *config, stderr io.Writer, runner func(config) int) *cli.Command {
@@ -65,6 +69,7 @@ func newCommand(version string, cfg *config, stderr io.Writer, runner func(confi
 			"   tau reads and writes the current directory, except its .git and .env\n" +
 			"   files, and its own scratch directory. After each turn you keep or revert\n" +
 			"   each file it changed (/changes).\n" +
+			"   flags come before the question; -- ends them for one that starts with -\n" +
 			"   sandbox flags, before any other flag: --no-cwd, --no-sandbox, --dry-run",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "continue", Aliases: []string{"c"}, Destination: &cfg.continueSession, Usage: "continue the newest session in this directory"},
@@ -73,8 +78,11 @@ func newCommand(version string, cfg *config, stderr io.Writer, runner func(confi
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 		},
-		Writer:    stderr,
-		ErrWriter: stderr,
+		// Flags come before the question: a question is free text, and its
+		// words, such as the -c in "what does grep -c do", are not options.
+		StopOnNthArg: &questionStart,
+		Writer:       stderr,
+		ErrWriter:    stderr,
 		// The exit code belongs to Main, so the command must not print and
 		// exit on its own.
 		ExitErrHandler: func(context.Context, *cli.Command, error) {},

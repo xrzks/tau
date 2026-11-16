@@ -54,6 +54,16 @@ func TestConfigResolution(t *testing.T) {
 			want: config{question: "what is a monad?", continueSession: true, model: defaultModel, effort: "high"},
 		},
 		{
+			name: "dash-words in a question stay in it",
+			args: []string{"what", "does", "grep", "-c", "do", "-e", "--help"},
+			want: config{question: "what does grep -c do -e --help", model: defaultModel, effort: defaultReasoningEffort},
+		},
+		{
+			name: "a question after -- may start with a dash",
+			args: []string{"-ro", "--", "-x", "means?"},
+			want: config{question: "-x means?", model: defaultModel, effort: defaultReasoningEffort, readOnly: true},
+		},
+		{
 			name: "editing flags",
 			args: []string{"-ro"},
 			want: config{model: defaultModel, effort: defaultReasoningEffort, readOnly: true},
@@ -97,7 +107,8 @@ func TestReadOnlyParsesLikeTau(t *testing.T) {
 		{nil, false},
 		{[]string{"-ro"}, true},
 		{[]string{"-e", "high", "--read-only", "hi"}, true},
-		{[]string{"explain", "-ro"}, true},
+		// The question ends the options, so a dash-word in it is text.
+		{[]string{"explain", "-ro"}, false},
 		{[]string{"--", "explain", "-ro"}, false},
 		{[]string{"--bogus", "-ro"}, false},
 	} {

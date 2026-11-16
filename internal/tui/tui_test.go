@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -198,6 +199,53 @@ func TestQuestionStaysLiteral(t *testing.T) {
 	}
 }
 
+// The model's text reaches the terminal without its escape sequences, while
+// the styling tau adds around it stays.
+func TestModelTextLosesControlCharacters(t *testing.T) {
+	const osc = "\x1b]52;c;eA==\x07"
+	m := testModel(t,
+		[]openai.Chunk{{Call: &openai.CallPart{ID: "c1", Name: "bash" + osc, Args: []byte(`{}`)}}},
+		[]openai.Chunk{{Text: "It is **42**." + osc}},
+	)
+	submitRun(t, m, "what?"+osc)
+	m.printCall(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "echo " + osc, Started: true})
+	m.print(noteLine("notice " + osc))
+
+	m.out.mu.Lock()
+	raw := strings.Join(m.out.pending, "\n")
+	m.out.mu.Unlock()
+	if strings.Contains(raw, "\x1b]52") {
+		t.Fatalf("scrollback carries the model's escape sequence: %q", raw)
+	}
+	if !strings.Contains(raw, "\x1b[") {
+		t.Fatal("scrollback lost tau's own styling")
+	}
+	if got := strings.Join(printed(m), "|"); !strings.Contains(got, "It is 42.]52;c;eA==") {
+		t.Fatalf("scrollback = %q, want the answer with the escape dropped", got)
+	}
+
+	if got := styleDiffLine("+x" + osc); strings.Contains(got, "\x1b]52") {
+		t.Fatalf("diff line = %q, want the escape dropped", got)
+	}
+}
+
+// A run that starts while the last one's tick is still on its way keeps one
+// spinner: the old tick stops rather than run alongside the new one.
+func TestSpinnerTicksFollowTheLatestRun(t *testing.T) {
+	m := testModel(t)
+	m.startRun("one")
+	old := m.runs
+	m.handleEvent(agent.Event{Kind: agent.EventDone})
+	m.startRun("two")
+
+	if _, cmd := m.Update(spinnerTickMsg{run: old}); cmd != nil {
+		t.Fatal("a tick of the finished run scheduled another")
+	}
+	if _, cmd := m.Update(spinnerTickMsg{run: m.runs}); cmd == nil {
+		t.Fatal("the running run's tick stopped")
+	}
+}
+
 func TestStatusLineNamesTheStep(t *testing.T) {
 	m := testModel(t)
 	m.run.begin(t.Context())
@@ -251,6 +299,27 @@ func TestUnknownCommandIsRefused(t *testing.T) {
 	}
 	if got := strings.Join(printed(m), "|"); got != "✗ unknown command /chang" {
 		t.Fatalf("scrollback = %q, want the command refused", got)
+	}
+}
+
+// A refused prompt goes back where it was typed, so a typo in front of a long
+// question costs a fix, not the question.
+func TestRefusedPromptComesBack(t *testing.T) {
+	m := testModel(t)
+	m.input.SetValue("/nwe what is\nthe capital of France?")
+	m.handleKey(typeKey("enter"))
+	if m.run.busy() {
+		t.Fatal("a near miss started a run")
+	}
+	if got, want := m.input.Value(), "/nwe what is\nthe capital of France?"; got != want {
+		t.Fatalf("prompt = %q, want the refused text back", got)
+	}
+
+	// A refused follow-up comes back ahead of what is typed meanwhile.
+	m.input.SetValue("draft")
+	m.submit("/exit now")
+	if got, want := m.input.Value(), "/exit now\n\ndraft"; got != want {
+		t.Fatalf("prompt = %q, want %q", got, want)
 	}
 }
 
@@ -369,12 +438,16 @@ func TestCommandMenuCompletes(t *testing.T) {
 // What a name cannot reach is noted once, as the prompt comes up.
 func TestShadowedEntriesAreNoted(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".agents")
+	project := filepath.Join(t.TempDir(), ".agents")
 	for path, body := range map[string]string{
-		"commands/changes.md":    "my changes",
-		"commands/deploy.md":     "deploy command",
-		"skills/deploy/SKILL.md": "deploy skill",
+		filepath.Join(dir, "commands/changes.md"):         "my changes",
+		filepath.Join(dir, "commands/deploy.md"):          "deploy command",
+		filepath.Join(dir, "skills/deploy/SKILL.md"):      "deploy skill",
+		filepath.Join(dir, "commands/review.md"):          "my review",
+		filepath.Join(project, "commands/review.md"):      "project review",
+		filepath.Join(dir, "skills/release/SKILL.md"):     "my release",
+		filepath.Join(project, "skills/release/SKILL.md"): "project release",
 	} {
-		path = filepath.Join(dir, path)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -382,11 +455,12 @@ func TestShadowedEntriesAreNoted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := newModel(t.Context(), Options{Catalog: catalog.Load(dir)})
+	m := newModel(t.Context(), Options{Catalog: catalog.Load(dir, project)})
 	m.start()
 
 	got := strings.Join(printed(m), "|")
-	want := "· /changes: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name"
+	want := "· /changes: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name" +
+		"|· /release: the project's skill hides your skill of the same name|· /review: the project's command hides your command of the same name"
 	if got != want {
 		t.Fatalf("notes = %q, want %q", got, want)
 	}
@@ -467,6 +541,50 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 
 // The printer keeps the order lines were queued in and quits only once what
 // was queued before the quit is out.
+// A signal during a run cancels it and waits for it to finish before leaving,
+// so its commands are killed and its transcript completed first.
+func TestSignalWaitsForTheRunToFinish(t *testing.T) {
+	m := testModel(t)
+	m.startRun("hi")
+
+	_, cmd := m.Update(signalMsg{signal: syscall.SIGTERM})
+	if cmd == nil || !m.quitting || m.signal != syscall.SIGTERM {
+		t.Fatalf("cmd = %v, quitting = %v, signal = %v; want a wait for the run", cmd != nil, m.quitting, m.signal)
+	}
+	if m.run.cancel == nil {
+		t.Fatal("the run was dropped before it finished")
+	}
+	if quitAt(m) >= 0 {
+		t.Fatal("the printer quit before the run finished")
+	}
+
+	m.handleEvent(agent.Event{Kind: agent.EventDone, Err: context.Canceled})
+	if quitAt(m) < 0 {
+		t.Fatal("the run finished but tau stays")
+	}
+	if m.run.busy() {
+		t.Fatal("a follow-up started while quitting")
+	}
+}
+
+// A run that does not finish in time is left behind.
+func TestQuitGivesUpOnAStuckRun(t *testing.T) {
+	m := testModel(t)
+	m.startRun("hi")
+	m.Update(signalMsg{signal: syscall.SIGHUP})
+	m.Update(quitNowMsg{})
+	if quitAt(m) < 0 {
+		t.Fatal("the grace ran out but tau stays")
+	}
+}
+
+func quitAt(m *model) int {
+	m.out.mu.Lock()
+	defer m.out.mu.Unlock()
+
+	return m.out.quitAt
+}
+
 func TestPrinterQuitsAfterWhatWasQueued(t *testing.T) {
 	p := newPrinter()
 	p.push("a")

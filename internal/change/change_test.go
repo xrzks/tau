@@ -1,6 +1,7 @@
 package change
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,5 +250,152 @@ func TestEnvFilesAreNotSnapshotted(t *testing.T) {
 	}
 	if strings.Contains(string(out), ".env\n") || strings.Contains(string(out), ".env.local") {
 		t.Fatalf("snapshot holds .env files:\n%s", out)
+	}
+}
+
+// A file that was gitignored before the turn is not in the snapshot, but it
+// existed: un-ignoring and editing it does not make a revert delete it.
+func TestRevertLeavesAFileThatWasIgnored(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "local.conf")
+	put(t, filepath.Join(root, ".gitignore"), "local.conf\n")
+	put(t, path, "precious\n")
+	turn(t, s, func() {
+		put(t, filepath.Join(root, ".gitignore"), "\n")
+		put(t, path, "precious\nedited\n")
+	})
+	if err := s.Revert(path); err == nil {
+		t.Fatal("revert deleted a file that existed before the turn")
+	}
+	if get(t, path) != "precious\nedited\n" {
+		t.Fatalf("file = %q", get(t, path))
+	}
+
+	// A file new to the tree is tau's, and goes.
+	added := filepath.Join(root, "fresh.txt")
+	turn(t, s, func() { put(t, added, "new\n") })
+	if err := s.Revert(added); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(added); !os.IsNotExist(err) {
+		t.Fatal("revert left the added file")
+	}
+}
+
+// A file the turn replaced with a directory is not put back over files that
+// were added to the directory since, which no snapshot holds.
+func TestRevertLeavesADirectoryWithFiles(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "foo")
+	put(t, path, "file\n")
+	turn(t, s, func() {
+		_ = os.Remove(path)
+		put(t, filepath.Join(path, "a"), "tau\n")
+	})
+	put(t, filepath.Join(path, "user.txt"), "user work\n")
+	if err := s.Revert(path); err == nil {
+		t.Fatal("revert replaced a directory holding the user's file")
+	}
+	if get(t, filepath.Join(path, "user.txt")) != "user work\n" {
+		t.Fatal("the user's file was lost")
+	}
+
+	// Emptied, the directory gives way to the file again.
+	_ = os.Remove(filepath.Join(path, "user.txt"))
+	if err := s.Revert(filepath.Join(path, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revert(path); err != nil {
+		t.Fatal(err)
+	}
+	if get(t, path) != "file\n" {
+		t.Fatalf("file = %q", get(t, path))
+	}
+}
+
+// The user's edit between two turns that both change a file is kept by a
+// revert, which goes back to how the user left the file, not to before the
+// first turn.
+func TestRevertKeepsAnEditBetweenTurns(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "f.txt")
+	put(t, path, "v0\n")
+	turn(t, s, func() { put(t, path, "tau\n") })
+	put(t, path, "tau\nuser\n")
+	turn(t, s, func() { put(t, path, "tau\nuser\ntau again\n") })
+
+	if err := s.Revert(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(t, path); got != "tau\nuser\n" {
+		t.Fatalf("file = %q, want the user's edit kept", got)
+	}
+}
+
+// The project's .gitattributes do not reach the snapshots, so a revert writes
+// back the bytes that were on disk.
+func TestRevertIgnoresGitattributes(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "a.txt")
+	put(t, filepath.Join(root, ".gitattributes"), "* text eol=crlf\n")
+	put(t, path, "lf\n")
+	turn(t, s, func() { put(t, path, "changed\n") })
+
+	if c, _ := s.Get(path); string(c.Old) != "lf\n" {
+		t.Fatalf("old = %q", c.Old)
+	}
+	if err := s.Revert(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(t, path); got != "lf\n" {
+		t.Fatalf("file = %q, want the original bytes", got)
+	}
+}
+
+// A launch directory that holds tau's state, such as ~/.local, leaves the state
+// and the snapshots out of the snapshots.
+func TestStateInTheTreeIsLeftOut(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	s := New(root, filepath.Join(root, "state", "tau", "snapshots", "id"))
+	s.init.Do(s.setup)
+	path := filepath.Join(root, "a.txt")
+	put(t, path, "a\n")
+	turn(t, s, func() {
+		put(t, path, "b\n")
+		put(t, filepath.Join(root, "state", "tau", "sessions", "s.jsonl"), "{}\n")
+	})
+	if got, want := kinds(s), "M a.txt"; got != want {
+		t.Fatalf("pending = %q, want %q", got, want)
+	}
+}
+
+// A file over the size limit is listed, but its snapshot is not read into
+// memory, and it still reverts.
+func TestLargeFileIsNotRead(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "big.dat")
+	big := strings.Repeat("x", 9<<20)
+	put(t, path, big)
+	turn(t, s, func() { put(t, path, big+"y") })
+
+	s.mu.Lock()
+	base := s.pending[path].base
+	s.mu.Unlock()
+	if data, existed, err := s.baseContent(t.Context(), base, path); data != nil || !existed || !errors.Is(err, errTooLarge) {
+		t.Fatalf("baseContent = %d bytes, %t, %v; want nothing read", len(data), existed, err)
+	}
+	c, ok := s.Get(path)
+	if !ok || c.Unreadable != errTooLarge.Error() || c.Old != nil || !c.Existed {
+		t.Fatalf("change = {Existed: %t, Unreadable: %q, len(Old): %d}", c.Existed, c.Unreadable, len(c.Old))
+	}
+	if err := s.Revert(path); err != nil {
+		t.Fatal(err)
+	}
+	if get(t, path) != big {
+		t.Fatal("revert did not restore the large file")
 	}
 }

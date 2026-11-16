@@ -56,9 +56,14 @@ func (Bash) Name() string { return "bash" }
 
 // Schema implements Tool.
 func (r Bash) Schema() openai.Schema {
+	where := "the working directory"
+	if r.dir != "" {
+		where = r.dir
+	}
+
 	return openai.Schema{
 		Name:        r.Name(),
-		Description: "Run one shell command in the scratch directory. Non-interactive, no rc files, stdin is /dev/null. Returns stdout and stderr.",
+		Description: "Run one shell command in " + where + ". Non-interactive, no rc files, stdin is /dev/null. Returns stdout and stderr.",
 		Params: json.RawMessage(`{
   "type": "object",
   "properties": {

@@ -71,8 +71,11 @@ func (w Write) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, 
 	data := []byte(*a.Content)
 	old, err := readFileBounded(path)
 	existed := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return openai.ToolOutput{}, fmt.Errorf("write: %w", err)
+	}
 	// A file that uses \r\n keeps it.
-	if existed && bytes.Contains(old, []byte("\r\n")) {
+	if existed {
 		data = []byte(matchEndings(string(old), string(data)))
 	}
 	if existed && bytes.Equal(old, data) {
