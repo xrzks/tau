@@ -2,6 +2,7 @@ package change
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -182,5 +183,71 @@ func TestBinaryChangeIsListedWithoutContent(t *testing.T) {
 	c, ok := s.Get(path)
 	if !ok || c.Unreadable == "" || c.New != nil {
 		t.Fatalf("change = %+v", c)
+	}
+}
+
+// A repository nested in the tree is left out of the snapshots, with or without
+// a commit, and the next turn says so once; the rest is still tracked.
+func TestNestedRepositoriesAreLeftOut(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	put(t, filepath.Join(root, "top.txt"), "a\n")
+	put(t, filepath.Join(root, "empty repo/x.txt"), "x\n")
+	put(t, filepath.Join(root, "deep/committed/y.txt"), "y\n")
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(filepath.Join(root, "empty repo"), "init", "-q")
+	git(filepath.Join(root, "deep/committed"), "init", "-q")
+	git(filepath.Join(root, "deep/committed"), "add", "y.txt")
+	git(filepath.Join(root, "deep/committed"), "commit", "-qm", "y")
+
+	s := New(root, filepath.Join(t.TempDir(), "snap"))
+	s.init.Do(s.setup)
+	err := s.Begin()
+	if err == nil || !strings.Contains(err.Error(), "deep/committed, empty repo") {
+		t.Fatalf("first Begin = %v, want the nested repositories named", err)
+	}
+	put(t, filepath.Join(root, "top.txt"), "b\n")
+	put(t, filepath.Join(root, "deep/committed/y.txt"), "z\n")
+	if err := s.End(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := kinds(s), "M top.txt"; got != want {
+		t.Fatalf("pending = %q, want %q", got, want)
+	}
+	if err := s.Begin(); err != nil {
+		t.Fatalf("second Begin = %v, want the nested repositories told once", err)
+	}
+}
+
+// .env files never enter a snapshot, so no secret is copied out of the tree.
+func TestEnvFilesAreNotSnapshotted(t *testing.T) {
+	s, root := newSet(t)
+	put(t, filepath.Join(root, ".env"), "SECRET=1\n")
+	put(t, filepath.Join(root, "web/.env.local"), "SECRET=1\n")
+	put(t, filepath.Join(root, ".envs/dev.txt"), "tracked\n")
+
+	turn(t, s, func() {
+		put(t, filepath.Join(root, ".env"), "SECRET=2\n")
+		put(t, filepath.Join(root, ".envs/dev.txt"), "changed\n")
+	})
+
+	if got, want := kinds(s), "M .envs/dev.txt"; got != want {
+		t.Fatalf("pending = %q, want %q", got, want)
+	}
+	out, err := s.git(t.Context(), "ls-files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), ".env\n") || strings.Contains(string(out), ".env.local") {
+		t.Fatalf("snapshot holds .env files:\n%s", out)
 	}
 }

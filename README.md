@@ -158,7 +158,10 @@ your way back, and tau cannot commit.
 Before and after every turn tau snapshots the launch directory into a git
 repository of its own (in its state directory, never your `.git`), and the files
 that differ are the turn's changes. Gitignored files are not snapshotted, so a
-rebuilt `dist/` or `node_modules/` is not listed. Nothing opens when the turn
+rebuilt `dist/` or `node_modules/` is not listed, and neither are `.env*` files
+or git repositories nested in the directory: tau says once which nested
+repositories it leaves out, and edits inside them are yours to undo with their
+own git. Nothing opens when the turn
 ends: a line under the prompt counts the changes
 (`● 2 changed files · /changes to keep or revert`). `/changes` opens a panel in
 the prompt's place that lists the files with the selected one's diff under it.

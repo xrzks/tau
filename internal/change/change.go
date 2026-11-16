@@ -73,11 +73,18 @@ type Set struct {
 
 	init    sync.Once
 	initErr error
+	// exclude is what the snapshots leave out besides the gitignored files:
+	// the project's own excludes and .env files.
+	exclude string
 
 	mu      sync.Mutex
 	turn    string
 	order   []string
 	pending map[string]pending
+	// nested are the git repositories inside the tree, which the snapshots
+	// leave out, and told how many of them the user has heard about.
+	nested []string
+	told   int
 }
 
 // New returns the set for edits under root, snapshotted into a repository at
@@ -108,10 +115,16 @@ func (s *Set) setup() {
 			return
 		}
 	}
-	// The project's own excludes apply to its snapshots too.
+	// The project's own excludes apply to its snapshots too. .env files, which
+	// tau cannot write, are left out so that no snapshot copies a secret; a
+	// directory named like one is not.
+	s.exclude = ".env*\n!.env*/\n"
 	if data, err := os.ReadFile(filepath.Join(s.root, ".git", "info", "exclude")); err == nil {
-		_ = os.MkdirAll(filepath.Join(s.gitDir, "info"), 0o700)
-		_ = os.WriteFile(filepath.Join(s.gitDir, "info", "exclude"), data, 0o600)
+		s.exclude = string(data) + "\n" + s.exclude
+	}
+	if err := s.writeExclude(nil); err != nil {
+		s.initErr = err
+		return
 	}
 	out, err := s.git(ctx, "ls-files", "-z", "--others", "--cached", "--exclude-standard")
 	if err != nil {
@@ -127,8 +140,8 @@ func (s *Set) setup() {
 	}
 }
 
-// Begin snapshots the tree before a turn. An error means the turn's changes
-// cannot be listed or reverted.
+// Begin snapshots the tree before a turn. An error means the turn's changes,
+// or some of them, cannot be listed or reverted.
 func (s *Set) Begin() error {
 	s.init.Do(s.setup)
 	if s.initErr != nil {
@@ -142,7 +155,12 @@ func (s *Set) Begin() error {
 	}
 	s.mu.Lock()
 	s.turn = commit
+	untold := s.nested[s.told:]
+	s.told = len(s.nested)
 	s.mu.Unlock()
+	if len(untold) > 0 {
+		return fmt.Errorf("/changes does not list edits inside nested git repositories: %s", strings.Join(untold, ", "))
+	}
 
 	return nil
 }
@@ -324,6 +342,9 @@ func (s *Set) drop(path string) {
 
 // snapshot records the tree as a commit and returns its hash.
 func (s *Set) snapshot(ctx context.Context) (string, error) {
+	if err := s.excludeNested(ctx); err != nil {
+		return "", err
+	}
 	if _, err := s.git(ctx, "add", "-A"); err != nil {
 		return "", err
 	}
@@ -333,6 +354,48 @@ func (s *Set) snapshot(ctx context.Context) (string, error) {
 	out, err := s.git(ctx, "rev-parse", "HEAD")
 
 	return strings.TrimSpace(string(out)), err
+}
+
+// excludeNested leaves the git repositories new in the tree out of the
+// snapshots. git would record each as its commit, which misses edits to its
+// files, and refuses one with nothing committed, failing the whole snapshot.
+// They are the untracked entries git lists as directories.
+func (s *Set) excludeNested(ctx context.Context) error {
+	out, err := s.git(ctx, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	var found []string
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if dir, ok := strings.CutSuffix(rel, "/"); ok {
+			found = append(found, dir)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	s.nested = append(s.nested, found...)
+	nested := append([]string(nil), s.nested...)
+	s.mu.Unlock()
+
+	return s.writeExclude(nested)
+}
+
+// writeExclude writes the snapshot repository's excludes: the fixed ones and
+// each nested repository, anchored at the root.
+func (s *Set) writeExclude(nested []string) error {
+	var b strings.Builder
+	b.WriteString(s.exclude)
+	escape := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, ` `, `\ `)
+	for _, dir := range nested {
+		b.WriteString("/" + escape.Replace(dir) + "/\n")
+	}
+	if err := os.MkdirAll(filepath.Join(s.gitDir, "info"), 0o700); err != nil {
+		return err
+	}
+
+	return os.WriteFile(filepath.Join(s.gitDir, "info", "exclude"), []byte(b.String()), 0o600)
 }
 
 // baseContent is path's content in a snapshot, and whether it was there.
