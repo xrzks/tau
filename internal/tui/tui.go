@@ -1,6 +1,7 @@
-// Package tui is tau's inline front end: a prompt under the shell line, one
-// status line while a run works, and the question and its answer printed into
-// the terminal's scrollback, where they stay after tau exits.
+// Package tui is tau's full-screen front end: the conversation in a view that
+// scrolls, over a status line while a run works, the prompt and a footer. It
+// takes the alternate screen, so the terminal is left as it was when tau exits;
+// the conversation lives on in the session, which -c resumes.
 package tui
 
 import (
@@ -57,6 +58,12 @@ var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 const spinnerInterval = 100 * time.Millisecond
 
+// The prompt's placeholder says what typing does: ask, or steer the run.
+const (
+	idlePlaceholder = "ask anything · / for commands · @ for files"
+	busyPlaceholder = "steer the run, or tab to queue a follow-up"
+)
+
 // fallbackWidth is used before the terminal has reported its size.
 const fallbackWidth = 80
 
@@ -109,8 +116,12 @@ type model struct {
 	inCalls bool
 	// answer is the text streamed since it was last printed.
 	answer strings.Builder
-	// live caches the rendered tail of answer.
+	// live caches the rendered answer as it streams.
 	live liveRender
+	// log is the conversation on screen.
+	log transcript
+	// runStarted is when the run in flight began.
+	runStarted time.Time
 
 	ask      askPane
 	review   reviewPane
@@ -124,10 +135,9 @@ type model struct {
 	steers    []string
 	followUps []string
 
-	// events carries the agent's events to the program, and out carries what
-	// is printed into scrollback, each from its own goroutine and in order.
+	// events carries the agent's events to the program from its own
+	// goroutine, in order.
 	events *eventPump
-	out    *printer
 
 	started  bool
 	quitting bool
@@ -153,6 +163,7 @@ func newModel(ctx context.Context, opts Options) *model {
 
 		return "  "
 	})
+	in.Placeholder = idlePlaceholder
 	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	in.Focus()
 
@@ -162,7 +173,6 @@ func newModel(ctx context.Context, opts Options) *model {
 		input:  in,
 		effort: opts.ReasoningEffort,
 		events: newEventPump(),
-		out:    newPrinter(),
 	}
 }
 
@@ -173,9 +183,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.input.SetWidth(max(1, m.width))
+		m.input.SetWidth(inputWidth(m.width))
 		if m.ask.open {
-			m.ask.resize(m.askWidth(), m.height)
+			m.ask.resize(m.askWidth(), m.askHeight())
 		}
 		if !m.started {
 			// The first size is the first moment anything can be laid out, so
@@ -210,7 +220,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.quit()
 
 	case quitNowMsg:
-		m.out.quit()
+		return m, tea.Quit
+
+	case tea.MouseWheelMsg:
+		m.mouse(msg)
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -274,6 +287,14 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 
 	switch msg.String() {
+	case "pgup":
+		m.scrollBy(-max(1, m.viewportHeight()-2))
+		return nil
+
+	case "pgdown":
+		m.scrollBy(max(1, m.viewportHeight()-2))
+		return nil
+
 	case "ctrl+c":
 		switch {
 		case m.input.Value() != "":
@@ -414,7 +435,7 @@ func (m *model) submit(text string) tea.Cmd {
 		return m.submit(rest)
 	}
 
-	// The scrollback shows what was typed; the model gets what /name stands
+	// The transcript shows what was typed; the model gets what /name stands
 	// for.
 	input := text
 	if prompt, ok, err := m.opts.Catalog.Expand(text); ok {
@@ -428,7 +449,7 @@ func (m *model) submit(text string) tea.Cmd {
 
 	m.printQuestion(text)
 	// What the user did with the last changes reaches the model with the
-	// question, not on screen: the scrollback already shows it.
+	// question, not on screen: the transcript already shows it.
 	if m.report != "" {
 		input = m.report + "\n\n" + input
 		m.report = ""
@@ -558,24 +579,21 @@ func oneEdit(a, b string) bool {
 		i+1 < len(a) && a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
 }
 
-// quit leaves the prompt once everything queued for scrollback is printed. A
-// run in flight is cancelled first and given quitGrace to finish: leaving at
-// once would let its commands outlive tau and cut its transcript short. Its
-// Done event, or the grace running out, quits the printer.
+// quit leaves the screen. A run in flight is cancelled first and given
+// quitGrace to finish: leaving at once would let its commands outlive tau and
+// cut its transcript short. Its Done event, or the grace running out, quits.
 func (m *model) quit() tea.Cmd {
 	m.quitting = true
 	if !m.run.busy() {
-		m.out.quit()
-
-		return nil
+		return tea.Quit
 	}
 	m.run.interrupt()
 
 	return tea.Tick(quitGrace, func(time.Time) tea.Msg { return quitNowMsg{} })
 }
 
-// cycleThinking moves to the next thinking level, passes it to the agent and
-// says so: nothing on screen shows the level otherwise.
+// cycleThinking moves to the next thinking level and passes it to the agent.
+// The footer shows the level.
 func (m *model) cycleThinking() {
 	next := thinkingLevels[0]
 	for i, level := range thinkingLevels {
@@ -587,53 +605,20 @@ func (m *model) cycleThinking() {
 	}
 	m.effort = next
 	m.agent.SetReasoningEffort(next)
-	m.print(noteLine("thinking: " + next))
 }
 
-// View draws the live region under the scrollback: the form, the /changes
-// panel, the status line, the answer as it streams, or the prompt, with a
-// reminder under it while changes wait for review.
+// View draws the screen.
 func (m *model) View() tea.View {
-	switch {
-	case m.quitting:
-		// Whatever is drawn last stays on screen, and the scrollback above it
-		// already says everything.
-		return tea.NewView("")
-	case m.ask.open:
-		return tea.NewView(m.ask.view())
-	case m.review.open:
-		return tea.NewView(m.reviewView())
-	case m.run.busy():
-		return tea.NewView(m.busyView())
+	content := ""
+	if !m.quitting {
+		content = m.screen()
 	}
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = "tau"
 
-	if menu := m.menuView(); menu != "" {
-		return tea.NewView(m.input.View() + "\n" + menu)
-	}
-	if line := m.pendingLine(); line != "" {
-		return tea.NewView(m.input.View() + "\n" + line)
-	}
-
-	return tea.NewView(m.input.View())
-}
-
-// busyView is the status line, or the answer as it streams, over what waits
-// on the run and the prompt that steers it.
-func (m *model) busyView() string {
-	rows := m.queuedLines()
-	rows = append(rows, m.input.View())
-	if menu := m.menuView(); menu != "" {
-		rows = append(rows, menu)
-	}
-	bottom := strings.Join(rows, "\n")
-	if m.answer.Len() > 0 {
-		// A blank line keeps the answer apart from the prompt.
-		height := max(1, m.height-2-strings.Count(bottom, "\n")-1)
-		return m.live.tail(m.answer.String(), m.renderWidth(), height) + "\n\n" + bottom
-	}
-	line := styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(m.status)
-
-	return ansi.Truncate(line, max(1, m.width), "…") + "\n" + bottom
+	return v
 }
 
 // menuView is the @ or / menu open under the prompt, or empty.
@@ -651,7 +636,7 @@ func (m *model) queuedLines() []string {
 	var lines []string
 	add := func(label, text string) {
 		first, _, _ := strings.Cut(text, "\n")
-		line := styleNoteMark.Render("↳ ") + styleIndicator.Render(label+": ") + styleNoteText.Render(first)
+		line := strings.Repeat(" ", gutter) + styleNoteMark.Render("↳ ") + styleIndicator.Render(label+": ") + styleNoteText.Render(first)
 		lines = append(lines, ansi.Truncate(line, max(1, m.width), "…"))
 	}
 	for _, text := range m.steers {
@@ -664,21 +649,22 @@ func (m *model) queuedLines() []string {
 	return lines
 }
 
-// renderWidth is the width the answer is laid out in.
+// renderWidth is the width the transcript is laid out in, inside its gutters.
 func (m *model) renderWidth() int {
 	if m.width <= 0 {
 		return fallbackWidth
 	}
 
-	return m.width
+	return max(1, m.width-2*gutter)
 }
 
-// print queues lines for the scrollback.
+// print adds lines to the transcript, wrapped to its width.
 func (m *model) print(lines ...string) {
-	m.out.push(strings.Join(lines, "\n"))
+	lines = strings.Split(strings.Join(lines, "\n"), "\n")
+	m.printFunc(func(width int) []string { return wrapLines(lines, width) })
 }
 
-// printQuestion echoes a question into the scrollback the way it was typed,
+// printQuestion echoes a question into the transcript the way it was typed,
 // followed by a blank line that separates it from the answer.
 func (m *model) printQuestion(text string) {
 	lines := strings.Split(printable(text), "\n")
@@ -692,7 +678,7 @@ func (m *model) printQuestion(text string) {
 	m.print(append(lines, "")...)
 }
 
-// printAnswer renders Markdown into the scrollback, followed by a blank line
+// printAnswer renders Markdown into the transcript, followed by a blank line
 // that separates it from the next question.
 func (m *model) printAnswer(text string) {
 	text = strings.TrimSpace(text)
@@ -700,10 +686,10 @@ func (m *model) printAnswer(text string) {
 		return
 	}
 	m.closeCalls()
-	m.print(append(renderMarkdown(text, m.renderWidth()), "")...)
+	m.printFunc(func(width int) []string { return append(renderMarkdown(text, width), "") })
 }
 
-// printCall records a tool call in the scrollback as it starts, so the steps
+// printCall records a tool call in the transcript as it starts, so the steps
 // behind an answer stay visible above it. Consecutive calls print as one block.
 func (m *model) printCall(c agent.Call) {
 	// The name and summary are the model's words, so they are cleaned like its
@@ -712,7 +698,7 @@ func (m *model) printCall(c agent.Call) {
 	if c.Summary != "" {
 		line += " " + styleCallArgs.Render(printable(c.Summary))
 	}
-	m.print(ansi.Truncate(line, m.renderWidth(), "…"))
+	m.printFunc(func(width int) []string { return []string{ansi.Truncate(line, width, "…")} })
 	m.inCalls = true
 }
 
@@ -777,7 +763,6 @@ func Run(opts Options) error {
 	done := make(chan struct{})
 	defer close(done)
 	go m.events.run(done, func(e agent.Event) { p.Send(eventMsg{event: e}) })
-	go m.out.run(done, p.Println, p.Quit)
 	go func() {
 		select {
 		case sig := <-signals:

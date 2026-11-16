@@ -17,7 +17,7 @@ at startup.
 ## Running one
 
 `/name args` runs the command or skill called `name`; the rest of the line is
-its arguments. The scrollback shows what you typed, and the model gets what it
+its arguments. The conversation shows what you typed, and the model gets what it
 stands for. Typing `/` opens a menu of the built-ins, commands and skills, with
 their descriptions: the names that start with what you typed, then those that
 contain it. `tab` takes the highlighted name, `enter` takes it too unless the

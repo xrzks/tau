@@ -3,7 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
-	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
@@ -43,6 +43,9 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.spinner = 0
 	m.runs++
 	m.answer.Reset()
+	m.runStarted = time.Now()
+	m.input.Placeholder = busyPlaceholder
+	m.log.follow()
 
 	ctx := m.run.begin(m.ctx)
 	a := m.agent
@@ -122,6 +125,8 @@ func (s sink) Done(err error) {
 		m.print(errorLine(agent.ErrorText(err)), "")
 	}
 	m.run.end()
+	m.runStarted = time.Time{}
+	m.input.Placeholder = idlePlaceholder
 	// A cancelled run ends the asker's wait without an answer, so its pane is
 	// dropped here rather than by its finish.
 	m.ask.clear()
@@ -133,43 +138,37 @@ func (s sink) Done(err error) {
 	if err != nil {
 		m.restoreQueued()
 	}
-	// A quit waited for this run to finish; now it can leave.
-	if m.quitting {
-		m.out.quit()
-	}
 }
 
-// handleEvent applies one event. A run's end sends the next follow-up.
+// handleEvent applies one event. A run's end sends the next follow-up, or
+// leaves when a quit waited for it.
 func (m *model) handleEvent(e agent.Event) tea.Cmd {
 	e.Present(sink{m: m})
 	if e.Kind == agent.EventDone {
+		if m.quitting {
+			return tea.Quit
+		}
 		return m.sendFollowUp()
 	}
 
 	return nil
 }
 
-// liveRender keeps the rendered tail of the answer while it streams, so a frame
-// that brings no new text does not render the Markdown again.
+// liveRender keeps the rendered answer while it streams, so a frame that
+// brings no new text does not render the Markdown again.
 type liveRender struct {
-	text   string
-	width  int
-	height int
-	out    string
+	text  string
+	width int
+	out   []string
 }
 
-// tail renders text and keeps its last height rows: the live region cannot be
-// taller than the terminal, and the whole answer is printed once it is done.
-func (l *liveRender) tail(text string, width, height int) string {
-	if text == l.text && width == l.width && height == l.height {
+// render lays text out at width.
+func (l *liveRender) render(text string, width int) []string {
+	if text == l.text && width == l.width {
 		return l.out
 	}
-	lines := renderMarkdown(text, width)
-	if len(lines) > height {
-		lines = lines[len(lines)-height:]
-	}
-	l.text, l.width, l.height = text, width, height
-	l.out = strings.Join(lines, "\n")
+	l.text, l.width = text, width
+	l.out = renderMarkdown(text, width)
 
 	return l.out
 }

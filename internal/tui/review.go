@@ -21,7 +21,7 @@ const (
 
 // reviewPane is the panel /changes opens: the changed files in a list, the
 // selected file's diff under it, and keys that decide each file. It lives in
-// the prompt's place, so only what became of each file reaches the scrollback.
+// the transcript's place, so only what became of each file reaches it.
 type reviewPane struct {
 	open bool
 	// paths are the files still to decide, in the order they were changed.
@@ -324,14 +324,9 @@ func (m *model) pendingLine() string {
 	return ansi.Truncate(line, max(1, m.width), "…")
 }
 
-// panelHeight is the rows the panel may take: the terminal less the line that
-// keeps the scrollback in view.
+// panelHeight is the rows the panel may take: the whole screen.
 func (m *model) panelHeight() int {
-	if m.height <= 0 {
-		return fallbackHeight
-	}
-
-	return m.height - 1
+	return m.screenHeight()
 }
 
 // shownFiles is how many rows the file list takes.

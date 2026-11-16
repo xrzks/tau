@@ -3,8 +3,7 @@
 Tau uses DeepSeek, with `deepseek-flash` as the default model and `low`
 reasoning effort, because a quick question wants a quick answer. Raise it with
 `-e high` or `-e max`, or with ctrl+t at the prompt, which cycles the level
-(`low`, `high`, `max`) for the next question and notes the new level in the
-scrollback. `DEEPSEEK_API_KEY` is the only API credential setting; there are no
+(`low`, `high`, `max`) for the next question; the footer shows the level. `DEEPSEEK_API_KEY` is the only API credential setting; there are no
 provider-specific fallbacks. Use `--model` / `TAU_MODEL` to select a DeepSeek
 model.
 
@@ -49,7 +48,7 @@ reported as a notice, and a run only fails when the retries do.
 - Text the model writes before it calls a tool is printed ahead of the final
   answer, as a paragraph of its own, so nothing it said is lost; the system
   prompt asks it not to narrate.
-  Each tool call is printed into the scrollback as it starts, as its name and
+  Each tool call is added to the conversation as it starts, as its name and
   one-line summary cut to the terminal's width; consecutive calls form one
   block, set off from the text around it by a blank line. Their results are
   not shown.

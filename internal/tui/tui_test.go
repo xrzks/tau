@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 
@@ -91,16 +92,11 @@ func testModelWith(t *testing.T, p *scriptProvider) *model {
 	return m
 }
 
-// printed is everything queued for the scrollback, without styling.
+// printed is the transcript, without styling.
 func printed(m *model) []string {
-	m.out.mu.Lock()
-	defer m.out.mu.Unlock()
-
 	var out []string
-	for _, block := range m.out.pending {
-		for _, line := range strings.Split(block, "\n") {
-			out = append(out, strings.TrimRight(ansi.Strip(line), " "))
-		}
+	for _, line := range m.log.rows(m.renderWidth()) {
+		out = append(out, strings.TrimRight(ansi.Strip(line), " "))
 	}
 
 	return out
@@ -139,8 +135,8 @@ func TestQuestionAndAnswerReachTheScrollbackInOrder(t *testing.T) {
 	if got != want {
 		t.Fatalf("scrollback =\n%q\nwant\n%q", got, want)
 	}
-	if got := ansi.Strip(m.View().Content); strings.TrimSpace(got) != "›" {
-		t.Fatalf("view = %q, want the bare prompt", got)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "› "+idlePlaceholder) || strings.Contains(got, spinnerFrames[0]) {
+		t.Fatalf("view = %q, want an idle prompt", got)
 	}
 	if m.input.Value() != "" || !m.input.Focused() {
 		t.Fatalf("prompt = %q (focused %v), want it empty and ready", m.input.Value(), m.input.Focused())
@@ -211,9 +207,7 @@ func TestModelTextLosesControlCharacters(t *testing.T) {
 	m.printCall(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "echo " + osc, Started: true})
 	m.print(noteLine("notice " + osc))
 
-	m.out.mu.Lock()
-	raw := strings.Join(m.out.pending, "\n")
-	m.out.mu.Unlock()
+	raw := strings.Join(m.log.rows(m.renderWidth()), "\n")
 	if strings.Contains(raw, "\x1b]52") {
 		t.Fatalf("scrollback carries the model's escape sequence: %q", raw)
 	}
@@ -255,10 +249,12 @@ func TestStatusLineNamesTheStep(t *testing.T) {
 		t.Fatalf("view = %q, want the call on the status line", got)
 	}
 
-	// Once the answer streams, the status line gives way to it.
+	// Once the call is answered and the answer streams, it shows in the
+	// transcript and the status line says the model is writing.
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}}})
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "go1.27"})
-	if got := ansi.Strip(m.View().Content); strings.Contains(got, "bash") || !strings.Contains(got, "go1.27") {
-		t.Fatalf("view = %q, want the streamed answer only", got)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "go1.27") || !strings.Contains(got, "writing") {
+		t.Fatalf("view = %q, want the streamed answer and the status", got)
 	}
 }
 
@@ -411,7 +407,11 @@ func TestCommandMenuCompletes(t *testing.T) {
 
 	// A skill is tagged, and the descriptions line up past the tag column.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	release, review := lines[len(lines)-2], lines[len(lines)-1]
+	box := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "╭") })
+	if box < 2 {
+		t.Fatalf("view = %q, want the menu over the prompt", lines)
+	}
+	release, review := lines[box-2], lines[box-1]
 	if !strings.Contains(release, "/release  skill  cut a release") || !strings.HasSuffix(review, "review a change") ||
 		strings.Contains(review, "skill") {
 		t.Fatalf("menu = %q, want the skill tagged and the command not", lines)
@@ -513,8 +513,9 @@ func TestCtrlTCyclesTheEffort(t *testing.T) {
 			t.Fatalf("effort = %q, want %q", m.effort, want)
 		}
 	}
-	if got := strings.Join(printed(m), "|"); got != "· thinking: high|· thinking: max|· thinking: low" {
-		t.Fatalf("scrollback = %q, want each change noted", got)
+	m.handleKey(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "test-model · high") {
+		t.Fatalf("view = %q, want the level in the footer", got)
 	}
 }
 
@@ -554,12 +555,8 @@ func TestSignalWaitsForTheRunToFinish(t *testing.T) {
 	if m.run.cancel == nil {
 		t.Fatal("the run was dropped before it finished")
 	}
-	if quitAt(m) >= 0 {
-		t.Fatal("the printer quit before the run finished")
-	}
 
-	m.handleEvent(agent.Event{Kind: agent.EventDone, Err: context.Canceled})
-	if quitAt(m) < 0 {
+	if !isQuit(m.handleEvent(agent.Event{Kind: agent.EventDone, Err: context.Canceled})) {
 		t.Fatal("the run finished but tau stays")
 	}
 	if m.run.busy() {
@@ -572,41 +569,56 @@ func TestQuitGivesUpOnAStuckRun(t *testing.T) {
 	m := testModel(t)
 	m.startRun("hi")
 	m.Update(signalMsg{signal: syscall.SIGHUP})
-	m.Update(quitNowMsg{})
-	if quitAt(m) < 0 {
+	if _, cmd := m.Update(quitNowMsg{}); !isQuit(cmd) {
 		t.Fatal("the grace ran out but tau stays")
 	}
 }
 
-func quitAt(m *model) int {
-	m.out.mu.Lock()
-	defer m.out.mu.Unlock()
+// isQuit reports whether cmd ends the program.
+func isQuit(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	_, ok := cmd().(tea.QuitMsg)
 
-	return m.out.quitAt
+	return ok
 }
 
-func TestPrinterQuitsAfterWhatWasQueued(t *testing.T) {
-	p := newPrinter()
-	p.push("a")
-	p.push("b")
-	p.quit()
-	p.push("c")
+// The screen fills the terminal exactly, whatever the transcript holds.
+func TestScreenFillsTheTerminal(t *testing.T) {
+	m := testModel(t)
+	for _, n := range []int{0, 5, 50} {
+		for i := range n {
+			m.print(fmt.Sprintf("line %d", i))
+		}
+		if rows := strings.Count(m.View().Content, "\n") + 1; rows != 20 {
+			t.Fatalf("%d lines: screen has %d rows, want 20", n, rows)
+		}
+	}
+}
 
-	var (
-		mu  sync.Mutex
-		got []string
-	)
-	quit := make(chan struct{})
-	go p.run(make(chan struct{}), func(args ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		got = append(got, args[0].(string))
-	}, func() { close(quit) })
-	<-quit
-
-	mu.Lock()
-	defer mu.Unlock()
-	if strings.Join(got, ",") != "a,b" {
-		t.Fatalf("printed %q, want a and b only", got)
+// Scrolling up holds the view while new rows arrive, and scrolling back down
+// follows the end again.
+func TestScrollHoldsTheViewUntilItReachesTheEnd(t *testing.T) {
+	m := testModel(t)
+	for i := range 50 {
+		m.print(fmt.Sprintf("line %d", i))
+	}
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if !m.log.scrolled {
+		t.Fatal("pgup did not scroll")
+	}
+	before := ansi.Strip(m.View().Content)
+	m.print("new line")
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "new line") || !strings.Contains(got, "scrolled up") {
+		t.Fatalf("view = %q, want it held where it was", got)
+	} else if got != before {
+		t.Fatalf("view moved from\n%q\nto\n%q", before, got)
+	}
+	for range 10 {
+		m.handleKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	if m.log.scrolled || !strings.Contains(ansi.Strip(m.View().Content), "new line") {
+		t.Fatal("pgdn to the end did not follow it again")
 	}
 }

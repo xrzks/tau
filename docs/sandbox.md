@@ -16,7 +16,7 @@ its own executable, renders a profile for this launch and runs
 one-shot answer, so the pane stays named after tau. A missing `sandbox-exec` (anywhere but
 macOS) is an error, never a reason to run unconfined. `--no-sandbox` is the one
 deliberate way out; it applies to that invocation only, and the session records
-it and says so once — in the scrollback at the prompt, on stderr for a one-shot
+it and says so once — in the conversation at the prompt, on stderr for a one-shot
 answer.
 
 A tau that is already inside a boundary it did not launch has none of its own,

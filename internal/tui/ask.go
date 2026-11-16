@@ -151,13 +151,13 @@ func newAskAnswers(questions []tool.Question, width int) *askAnswers {
 	}
 }
 
-// startAsk builds the form and takes over the live region. What the model said
+// startAsk builds the form and takes the prompt's place. What the model said
 // before asking is printed first, so the form reads in context.
 func (m *model) startAsk(msg askMsg) tea.Cmd {
 	m.flushAnswer()
 	msg.questions = printableQuestions(msg.questions)
 
-	return m.ask.start(msg, m.askWidth(), m.height).Init()
+	return m.ask.start(msg, m.askWidth(), m.askHeight()).Init()
 }
 
 // printableQuestions are the model's questions without control characters,
@@ -344,7 +344,7 @@ func (m *model) askKey(msg tea.KeyPressMsg) tea.Cmd {
 // updateAsk feeds one message to the form and finishes it when huh reports an
 // outcome.
 func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
-	cmd, reply := m.ask.update(msg, m.askWidth(), m.height)
+	cmd, reply := m.ask.update(msg, m.askWidth(), m.askHeight())
 	if reply != nil {
 		m.finishAsk(*reply)
 	}
@@ -352,8 +352,8 @@ func (m *model) updateAsk(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// finishAsk prints the answers into the scrollback, hands the outcome back to
-// the run goroutine and gives the live region back to the status line.
+// finishAsk adds the answers to the transcript, hands the outcome back to
+// the run goroutine and gives the prompt back.
 func (m *model) finishAsk(reply askReply) {
 	if reply.err == nil {
 		for i, q := range m.ask.questions {
@@ -460,7 +460,7 @@ func (p *askPane) label() string {
 	return label
 }
 
-// view is the form as the live region draws it.
+// view is the form as the bottom panel draws it.
 func (p *askPane) view() string {
 	return p.label() + "\n" + p.form.View()
 }

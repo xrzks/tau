@@ -39,7 +39,7 @@ var (
 // Styles set a foreground but no background, so the terminal's own background
 // shows through instead of the theme's base.
 var (
-	// A question is echoed into the scrollback brighter than the answer's
+	// A question is echoed into the transcript brighter than the answer's
 	// chrome, so the eye finds where each exchange starts.
 	styleQuestionMark = lipgloss.NewStyle().Foreground(colIris).Bold(true)
 	styleQuestion     = lipgloss.NewStyle().Foreground(colText).Bold(true)

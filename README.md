@@ -2,8 +2,8 @@
 
 `tau` is a terminal assistant for quick questions and small edits, built for
 DeepSeek. Start it, ask something, and it works for a moment — thinks, runs a
-command, reads a file, looks something up — then answers. The question and the
-answer stay in your terminal's scrollback like the output of any other command.
+command, reads a file, looks something up — then answers, in a full-screen view
+you leave with `ctrl+c` or `/exit`.
 
 tau can **read and write** the directory you start it in, except its `.git`
 directories and `.env` files, so it can make small **edits** — replace `x` with
@@ -38,14 +38,21 @@ Set `DEEPSEEK_API_KEY` to your DeepSeek API key.
 tau [sandbox options] [options] [question...]
 ```
 
-With a terminal on both stdin and stdout, tau opens its prompt inline, under
-your shell line: no full-screen takeover. A question given as arguments is sent
-first. Each tool call is printed into the scrollback as it starts
-(`● bash uname -a`, `● fetch go.dev/doc`), so you see the steps behind an
-answer, and a status line under them says what is running, then gives way to
-the answer as it streams. The finished answer is printed into the scrollback as
-rendered Markdown, and the prompt comes back for a follow-up in the same
-conversation.
+With a terminal on both stdin and stdout, tau takes over the window: the
+conversation fills the screen, the prompt sits in a box at the bottom, and a
+footer gives the changed files waiting for review, the model and its thinking
+level. A question given as arguments is sent first. Each
+tool call is added to the conversation as it starts (`● bash uname -a`,
+`● fetch go.dev/doc`), so you see the steps behind an answer; a status line over
+the prompt says what is running and for how long, and the answer streams into
+the conversation as rendered Markdown. The prompt stays for a follow-up in the
+same conversation. The mouse wheel, `pgup` and `pgdn` scroll the conversation;
+while you are scrolled up, new output does not move the view, and scrolling back
+to the end or sending a message follows it again. Hold `option` (or `shift`,
+depending on the terminal) to select text with the mouse.
+
+tau leaves the screen as it found it when it exits. The conversation is kept in
+its session: `tau -c` brings it back.
 
 The prompt stays open while tau works. `enter` steers the run: the model reads
 your message as soon as the tool calls it is making are answered, or right
@@ -141,7 +148,8 @@ few seconds for it to stop, so the commands it started end with it.
 | `esc`                                | interrupt the run, else clear the prompt                                                           |
 | `ctrl+c`                             | clear the prompt, else interrupt the run, else quit                                                |
 | `ctrl+d`                             | quit, on an empty prompt                                                                           |
-| `ctrl+t`                             | cycle the thinking level for the next question, and say so                                         |
+| `ctrl+t`                             | cycle the thinking level for the next question, shown in the footer                                |
+| `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
 | `/new [question]`                    | start a fresh conversation, optionally with a question                                             |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
 | `/exit`, `/quit`                     | quit                                                                                               |
@@ -149,7 +157,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `@path`                              | name a file; a menu completes it (`tab` takes the choice)                                          |
 
 While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
-and `ctrl+c` interrupts the run. Your answers are echoed into the scrollback.
+and `ctrl+c` interrupts the run. Your answers are echoed into the conversation.
 
 `@` completes the launch directory's files fuzzily (`@revgo` finds
 `internal/tui/review.go`); `@~/`, `@/` and `@../` walk directories instead, one
@@ -171,10 +179,11 @@ rebuilt `dist/` or `node_modules/` is not listed, and neither are `.env*` files
 or git repositories nested in the directory: tau says once which nested
 repositories it leaves out, and edits inside them are yours to undo with their
 own git. Nothing opens when the turn
-ends: a line under the prompt counts the changes
-(`● 2 changed files · /changes to keep or revert`). `/changes` opens a panel in
-the prompt's place that lists the files with the selected one's diff under it.
-Only what you decide goes into the scrollback; the diffs do not.
+ends: the footer counts the changes
+(`● 2 changed files · /changes to keep or revert`). `/changes` opens a panel over
+the whole screen that lists the files with the selected one's diff under it; the
+mouse wheel scrolls the diff. Only what you decide goes into the conversation;
+the diffs do not.
 
 | Key              | Effect                                              |
 | ---------------- | --------------------------------------------------- |
@@ -276,7 +285,7 @@ version into a local build, use `go build -ldflags "-X main.version=v1.0.0" .`.
 The root `main.go` is a thin entry point that hands the arguments to
 `internal/sandbox`, which applies the Seatbelt profile and runs a second copy of
 tau as its child. `internal/cli` defines the command and flags using
-`urfave/cli/v3` and wires the agent to the inline prompt in `internal/tui` or to
+`urfave/cli/v3` and wires the agent to the full-screen prompt in `internal/tui` or to
 a one-shot answer on stdout. `internal/agent` owns the run loop and session
 transcripts, `internal/openai` the DeepSeek transport, and `internal/tool` the
 tools. `internal/change` snapshots each turn and keeps or reverts the files it
