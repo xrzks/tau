@@ -121,12 +121,9 @@ func (s sink) Done(err error) {
 		m.print(errorLine(agent.ErrorText(err)), "")
 	}
 	m.run.end()
-	// A cancelled run ends the asker's and the reviewer's wait without an
-	// answer, so their panes are dropped here rather than by their finish.
+	// A cancelled run ends the asker's wait without an answer, so its pane is
+	// dropped here rather than by its finish.
 	m.ask.clear()
-	if m.review.reply != nil {
-		m.review.clear()
-	}
 	m.input.Focus()
 	// What the run never read waits with the follow-ups, ahead of them. A run
 	// that did not finish sends none of it: it goes back to the prompt.
@@ -137,14 +134,11 @@ func (s sink) Done(err error) {
 	}
 }
 
-// handleEvent applies one event. The end of a run is when the changes it left
-// staged are put to the user.
+// handleEvent applies one event. A run's end sends the next follow-up.
 func (m *model) handleEvent(e agent.Event) tea.Cmd {
 	e.Present(sink{m: m})
 	if e.Kind == agent.EventDone {
-		// The turn's review report goes out with the first follow-up.
-		cmd := m.endOfTurn()
-		return tea.Batch(cmd, m.sendFollowUp())
+		return m.sendFollowUp()
 	}
 
 	return nil

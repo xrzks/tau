@@ -19,7 +19,6 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/apply"
 	"github.com/xrzks/tau/internal/catalog"
 	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/openai"
@@ -28,7 +27,7 @@ import (
 
 // Options wires the front end to the agent factory.
 type Options struct {
-	NewAgent func(agent.Events, tool.Asker, tool.Reviewer) *agent.Agent
+	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	Model    string
 	// ReasoningEffort is the thinking level ctrl+t cycles from.
 	ReasoningEffort string
@@ -40,14 +39,11 @@ type Options struct {
 	History []openai.Message
 	// First is a question to send as soon as the prompt is up.
 	First string
-	// Changes are the edits the model stages, or nil in a read-only session.
+	// Changes are the files the model changed that the user has not kept or
+	// reverted yet, or nil in a read-only session.
 	Changes *change.Set
 	// Catalog is the user's commands and skills, run as /name.
 	Catalog *catalog.Catalog
-	// Applier makes the changes the user approves.
-	Applier apply.Applier
-	// Yes applies staged changes without review.
-	Yes bool
 }
 
 // thinkingLevels are the effort levels ctrl+t cycles through, in increasing
@@ -165,9 +161,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case askMsg:
 		return m, m.startAsk(msg)
-
-	case reviewMsg:
-		return m, m.startReview(msg.paths, msg.reply)
 
 	case filesListedMsg:
 		m.acceptFiles(msg)
@@ -315,9 +308,6 @@ func (m *model) steer(text string) {
 		m.queue(text)
 		return
 	}
-	if m.opts.Changes != nil {
-		m.opts.Changes.Mention(text)
-	}
 	m.steers = append(m.steers, text)
 	m.agent.Steer(text)
 }
@@ -331,7 +321,7 @@ func (m *model) queue(text string) {
 
 // sendFollowUp submits the oldest queued follow-up, and the next one whenever
 // a follow-up starts no run, such as a refused command. A follow-up that
-// opens the /apply panel hands the rest back to the prompt.
+// opens the /changes panel hands the rest back to the prompt.
 func (m *model) sendFollowUp() tea.Cmd {
 	var cmds []tea.Cmd
 	for len(m.followUps) > 0 && !m.run.busy() && !m.quitting {
@@ -369,14 +359,14 @@ func (m *model) submit(text string) tea.Cmd {
 	switch {
 	case text == "":
 		return nil
-	case (name == "/exit" || name == "/quit" || name == "/apply") && rest != "":
+	case (name == "/exit" || name == "/quit" || name == "/changes") && rest != "":
 		m.print(errorLine(name + " takes no arguments"))
 
 		return nil
 	case name == "/exit" || name == "/quit":
 		return m.quit()
-	case name == "/apply":
-		return m.openApply()
+	case name == "/changes":
+		return m.openChanges()
 	case name == "/new":
 		m.agent.Reset()
 		m.report = ""
@@ -405,9 +395,6 @@ func (m *model) submit(text string) tea.Cmd {
 	}
 
 	m.printQuestion(text)
-	if m.opts.Changes != nil {
-		m.opts.Changes.Mention(input)
-	}
 	// What the user did with the last changes reaches the model with the
 	// question, not on screen: the scrollback already shows it.
 	if m.report != "" {
@@ -420,7 +407,7 @@ func (m *model) submit(text string) tea.Cmd {
 
 // builtins are the slash words submit handles itself, ahead of the catalog.
 var builtins = []catalog.Entry{
-	{Name: "apply", Description: "review the staged edits and apply them"},
+	{Name: "changes", Description: "review the files tau changed: keep or revert each"},
 	{Name: "exit", Description: "quit"},
 	{Name: "new", Description: "start a fresh conversation, optionally with a question"},
 	{Name: "quit", Description: "quit"},
@@ -521,11 +508,6 @@ func oneEdit(a, b string) bool {
 
 // quit leaves the prompt once everything queued for scrollback is printed.
 func (m *model) quit() tea.Cmd {
-	if m.opts.Changes != nil {
-		if n := m.opts.Changes.Len(); n > 0 {
-			m.print(noteLine(fmt.Sprintf("%d staged %s discarded", n, plural(n, "change", "changes"))))
-		}
-	}
 	m.quitting = true
 	m.run.interrupt()
 	m.out.quit()
@@ -549,9 +531,9 @@ func (m *model) cycleThinking() {
 	m.print(noteLine("thinking: " + next))
 }
 
-// View draws the live region under the scrollback: the form, the /apply panel,
-// the status line, the answer as it streams, or the prompt, with a reminder
-// under it while changes are staged.
+// View draws the live region under the scrollback: the form, the /changes
+// panel, the status line, the answer as it streams, or the prompt, with a
+// reminder under it while changes wait for review.
 func (m *model) View() tea.View {
 	switch {
 	case m.quitting:
@@ -569,7 +551,7 @@ func (m *model) View() tea.View {
 	if menu := m.menuView(); menu != "" {
 		return tea.NewView(m.input.View() + "\n" + menu)
 	}
-	if line := m.stagedLine(); line != "" {
+	if line := m.pendingLine(); line != "" {
 		return tea.NewView(m.input.View() + "\n" + line)
 	}
 
@@ -723,7 +705,7 @@ func Run(opts Options) error {
 
 	m := newModel(ctx, opts)
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())))
-	m.agent = opts.NewAgent(m.events.push, asker(p), reviewer(p))
+	m.agent = opts.NewAgent(m.events.push, asker(p))
 
 	done := make(chan struct{})
 	defer close(done)

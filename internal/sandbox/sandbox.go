@@ -65,10 +65,13 @@ const SandboxedEnv = "TAU_SANDBOXED"
 // Options is one launch request.
 type Options struct {
 	// NoCwd hides the launch directory's contents from tau.
-	NoCwd   bool
-	Disable bool
-	DryRun  bool
-	Args    []string // arguments for tau
+	NoCwd bool
+	// ReadOnly keeps the launch directory read-only: tau's own -ro, which the
+	// launcher learns from tau's flags.
+	ReadOnly bool
+	Disable  bool
+	DryRun   bool
+	Args     []string // arguments for tau
 
 	// host is the machine this launch was planned for, filled by parse. A test
 	// that plans another host sets its own.
@@ -111,13 +114,16 @@ func (o Options) describesLaunch() bool {
 
 // Main runs tau, or launches it inside the sandbox. run executes tau in this
 // process and is only called when the boundary is unwanted or already present.
-func Main(args []string, stdout, stderr io.Writer, run func([]string) int) int {
+// readOnly reports whether tau's own arguments ask for a read-only session, so
+// the profile can keep the launch directory closed.
+func Main(args []string, stdout, stderr io.Writer, run func([]string) int, readOnly func([]string) bool) int {
 	opts, err := parse(args)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
 
 		return 2
 	}
+	opts.ReadOnly = readOnly != nil && readOnly(opts.Args)
 
 	return execute(opts, stdout, stderr, run)
 }

@@ -3,11 +3,8 @@ package change
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/xrzks/tau/internal/apply"
 )
 
 func newSet(t *testing.T) (*Set, string) {
@@ -16,8 +13,11 @@ func newSet(t *testing.T) (*Set, string) {
 	if real, err := filepath.EvalSymlinks(root); err == nil {
 		root = real
 	}
+	s := New(root, filepath.Join(t.TempDir(), "snap"))
+	// The first snapshot runs in the background; a test starts from its end.
+	s.init.Do(s.setup)
 
-	return NewSet(root, filepath.Join(root, ".scratch")), root
+	return s, root
 }
 
 func put(t *testing.T, path, content string) {
@@ -40,176 +40,147 @@ func get(t *testing.T, path string) string {
 	return string(data)
 }
 
-func TestResolveScope(t *testing.T) {
-	s, root := newSet(t)
-	if p, err := s.Resolve("a/b.go"); err != nil || p != filepath.Join(root, "a/b.go") {
-		t.Fatalf("Resolve = %q, %v", p, err)
+// turn runs fn between Begin and End, as a run does.
+func turn(t *testing.T, s *Set, fn func()) {
+	t.Helper()
+	if err := s.Begin(); err != nil {
+		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "x.conf")
-	if _, err := s.Resolve(outside); err == nil {
-		t.Fatal("an unnamed path outside the root was allowed")
-	}
-	if _, err := s.Resolve(".scratch/f"); err == nil {
-		t.Fatal("a scratch path was allowed")
-	}
-	s.Mention("fix the typo in @" + outside + ", please")
-	if _, err := s.Resolve(outside); err != nil {
-		t.Fatalf("named path refused: %v", err)
+	fn()
+	if err := s.End(); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestResolveRefusesSymlinkOut(t *testing.T) {
-	s, root := newSet(t)
-	elsewhere := t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Join(root, "link")); err != nil {
-		t.Skip(err)
+func kinds(s *Set) string {
+	var out []string
+	for _, c := range s.Pending() {
+		out = append(out, c.Kind()+" "+s.Display(c.Path))
 	}
-	if _, err := s.Resolve("link/f"); err == nil {
-		t.Fatal("a symlink carried the edit outside the root")
+
+	return strings.Join(out, ", ")
+}
+
+func TestTurnListsWhatChanged(t *testing.T) {
+	s, root := newSet(t)
+	put(t, filepath.Join(root, "keep.txt"), "a\n")
+	put(t, filepath.Join(root, "mod.txt"), "old\n")
+	put(t, filepath.Join(root, "gone.txt"), "x\n")
+	put(t, filepath.Join(root, ".gitignore"), "dist/\n")
+
+	turn(t, s, func() {
+		put(t, filepath.Join(root, "mod.txt"), "new\n")
+		put(t, filepath.Join(root, "sub/added.txt"), "hi\n")
+		put(t, filepath.Join(root, "dist/out.js"), "built\n")
+		_ = os.Remove(filepath.Join(root, "gone.txt"))
+	})
+
+	if got, want := kinds(s), "D gone.txt, M mod.txt, A sub/added.txt"; got != want {
+		t.Fatalf("pending = %q, want %q", got, want)
+	}
+	c, _ := s.Get(filepath.Join(root, "mod.txt"))
+	if added, removed := Stat(c); added != 1 || removed != 1 {
+		t.Fatalf("stat = +%d -%d", added, removed)
+	}
+	if diff := s.Diff(c); !strings.Contains(diff, "-old") || !strings.Contains(diff, "+new") {
+		t.Fatalf("diff:\n%s", diff)
 	}
 }
 
-func TestStageComposesAndSettles(t *testing.T) {
+func TestEditsBetweenTurnsAreNotTau(t *testing.T) {
+	s, root := newSet(t)
+	turn(t, s, func() {})
+	put(t, filepath.Join(root, "mine.txt"), "user\n")
+	turn(t, s, func() {})
+	if s.Len() != 0 {
+		t.Fatalf("pending = %q; the user's file was attributed to tau", kinds(s))
+	}
+}
+
+func TestRevertRestoresEachKind(t *testing.T) {
+	s, root := newSet(t)
+	mod, gone, added := filepath.Join(root, "mod.txt"), filepath.Join(root, "gone.txt"), filepath.Join(root, "new/added.txt")
+	put(t, mod, "old\n")
+	put(t, gone, "x\n")
+
+	turn(t, s, func() {
+		put(t, mod, "new\n")
+		put(t, added, "hi\n")
+		_ = os.Remove(gone)
+	})
+	for _, path := range []string{mod, gone, added} {
+		if err := s.Revert(path); err != nil {
+			t.Fatalf("revert %s: %v", path, err)
+		}
+	}
+	if get(t, mod) != "old\n" || get(t, gone) != "x\n" {
+		t.Fatal("revert did not restore the files")
+	}
+	if _, err := os.Stat(added); !os.IsNotExist(err) {
+		t.Fatal("revert left the added file")
+	}
+	if s.Len() != 0 {
+		t.Fatalf("pending after revert = %q", kinds(s))
+	}
+}
+
+func TestRevertKeepsLaterUserEdit(t *testing.T) {
+	s, root := newSet(t)
+	path := filepath.Join(root, "f.txt")
+	put(t, path, "old\n")
+	turn(t, s, func() { put(t, path, "tau\n") })
+	put(t, path, "user\n")
+
+	if err := s.Revert(path); err == nil {
+		t.Fatal("revert overwrote an edit made after the turn")
+	}
+	if get(t, path) != "user\n" {
+		t.Fatal("the user's edit was lost")
+	}
+}
+
+func TestLaterTurnsKeepTheFirstBase(t *testing.T) {
 	s, root := newSet(t)
 	path := filepath.Join(root, "f.txt")
 	put(t, path, "one\n")
+	turn(t, s, func() { put(t, path, "two\n") })
+	turn(t, s, func() { put(t, path, "three\n") })
 
-	if err := s.Stage(path, []byte("two\n")); err != nil {
+	if err := s.Revert(path); err != nil {
 		t.Fatal(err)
-	}
-	if data, _, _ := s.Content(path); string(data) != "two\n" {
-		t.Fatalf("staged view = %q", data)
 	}
 	if get(t, path) != "one\n" {
-		t.Fatal("staging touched the file")
-	}
-	if err := s.Stage(path, []byte("one\n")); err != nil {
-		t.Fatal(err)
-	}
-	if s.Len() != 0 {
-		t.Fatal("a change back to the original stayed pending")
+		t.Fatalf("file = %q; revert goes back to before the first turn", get(t, path))
 	}
 }
 
-func TestApplyMergesDisjointChange(t *testing.T) {
+func TestChangeUndoneByALaterTurnSettles(t *testing.T) {
 	s, root := newSet(t)
 	path := filepath.Join(root, "f.txt")
-	put(t, path, "a\nb\nc\nd\ne\nf\ng\n")
-	if err := s.Stage(path, []byte("A\nb\nc\nd\ne\nf\ng\n")); err != nil {
-		t.Fatal(err)
-	}
-	put(t, path, "a\nb\nc\nd\ne\nf\nG\n")
-
-	if err := s.Apply(path, apply.Local{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(t, path); got != "A\nb\nc\nd\ne\nf\nG\n" {
-		t.Fatalf("merged = %q", got)
-	}
+	put(t, path, "one\n")
+	turn(t, s, func() { put(t, path, "two\n") })
+	turn(t, s, func() { put(t, path, "one\n") })
 	if s.Len() != 0 {
-		t.Fatal("applied change still pending")
+		t.Fatalf("pending = %q", kinds(s))
 	}
 }
 
-func TestApplyRefusesOverlap(t *testing.T) {
+func TestKeepDropsWithoutTouching(t *testing.T) {
 	s, root := newSet(t)
 	path := filepath.Join(root, "f.txt")
-	put(t, path, "a\nb\n")
-	if err := s.Stage(path, []byte("x\nb\n")); err != nil {
-		t.Fatal(err)
-	}
-	put(t, path, "y\nb\n")
-	if err := s.Apply(path, apply.Local{}); err == nil || !strings.Contains(err.Error(), "overlap") {
-		t.Fatalf("err = %v, want an overlap", err)
-	}
-	if get(t, path) != "y\nb\n" {
-		t.Fatal("conflicting apply changed the file")
+	turn(t, s, func() { put(t, path, "x\n") })
+	s.Keep(path)
+	if s.Len() != 0 || get(t, path) != "x\n" {
+		t.Fatal("keep changed the file or left it pending")
 	}
 }
 
-func TestMoveDeleteAndCreate(t *testing.T) {
+func TestBinaryChangeIsListedWithoutContent(t *testing.T) {
 	s, root := newSet(t)
-	old, moved := filepath.Join(root, "old.txt"), filepath.Join(root, "dir", "new.txt")
-	gone, made := filepath.Join(root, "gone.txt"), filepath.Join(root, "made.txt")
-	put(t, old, "keep\n")
-	put(t, gone, "bye\n")
-
-	if err := s.Move(old, moved); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Stage(moved, []byte("kept\n")); err != nil {
-		t.Fatal(err)
-	}
-	if _, exists, _ := s.Content(old); exists {
-		t.Fatal("moved-from path still reads as existing")
-	}
-	if err := s.Delete(gone); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Stage(made, []byte("hi\n")); err != nil {
-		t.Fatal(err)
-	}
-
-	var kinds []string
-	for _, c := range s.Pending() {
-		kinds = append(kinds, c.Kind())
-	}
-	if !reflect.DeepEqual(kinds, []string{"R", "D", "A"}) {
-		t.Fatalf("kinds = %v", kinds)
-	}
-	for _, c := range s.Pending() {
-		if err := s.Apply(c.Path, apply.Local{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := os.Stat(old); err == nil {
-		t.Fatal("rename left the source")
-	}
-	if get(t, moved) != "kept\n" || get(t, made) != "hi\n" {
-		t.Fatal("rename or create wrote the wrong content")
-	}
-	if _, err := os.Stat(gone); err == nil {
-		t.Fatal("delete left the file")
-	}
-}
-
-func TestDeleteOfCreatedFileUnstages(t *testing.T) {
-	s, root := newSet(t)
-	path := filepath.Join(root, "tmp.txt")
-	if err := s.Stage(path, []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(path); err != nil {
-		t.Fatal(err)
-	}
-	if s.Len() != 0 {
-		t.Fatal("create then delete left a change")
-	}
-}
-
-func TestDiffAndStat(t *testing.T) {
-	s, root := newSet(t)
-	path := filepath.Join(root, "f.txt")
-	put(t, path, "a\nb\nc\n")
-	if err := s.Stage(path, []byte("a\nB\nc\nd\n")); err != nil {
-		t.Fatal(err)
-	}
-	c, _ := s.Get(path)
-	diff := s.Diff(c)
-	for _, want := range []string{"diff --git a/f.txt b/f.txt", "--- a/f.txt", "+++ b/f.txt", "-b", "+B", "+d"} {
-		if !strings.Contains(diff, want) {
-			t.Fatalf("diff lacks %q:\n%s", want, diff)
-		}
-	}
-	if added, removed := Stat(c); added != 2 || removed != 1 {
-		t.Fatalf("stat = +%d -%d, want +2 -1", added, removed)
-	}
-}
-
-func TestMentions(t *testing.T) {
-	got := Mentions("look at @~/.config/fish/config.fish, and @src/main.go. not an@email")
-	want := []string{"~/.config/fish/config.fish", "src/main.go"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Mentions = %q, want %q", got, want)
+	path := filepath.Join(root, "img.bin")
+	turn(t, s, func() { put(t, path, "\x00\x01\x02") })
+	c, ok := s.Get(path)
+	if !ok || c.Unreadable == "" || c.New != nil {
+		t.Fatalf("change = %+v", c)
 	}
 }

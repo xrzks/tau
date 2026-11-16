@@ -19,7 +19,7 @@ func main() {
 func start(args []string, stdout, stderr io.Writer) int {
 	return sandbox.Main(args, stdout, stderr, func(args []string) int {
 		return run(args, stdout, stderr)
-	})
+	}, cli.ReadOnly)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

@@ -13,7 +13,9 @@ var devices = []string{
 
 // profile renders the Seatbelt profile. It guards against accidental writes and,
 // under --no-cwd, against reading the launch directory: the rest of the
-// filesystem, the network, processes and the environment are the host's.
+// filesystem, the network, processes and the environment are the host's. In a
+// writable launch directory, the .git directories and .env files stay closed:
+// git is the user's way back, and .env files hold secrets no snapshot keeps.
 // Seatbelt lets the last matching rule win, which is how a cache inside a hidden
 // directory stays readable.
 func (p *launch) profile() string {
@@ -27,6 +29,11 @@ func (p *launch) profile() string {
 		subpaths(p.Writable), literals(devices), `(regex #"^/dev/ttys[0-9]+$")`)
 	if len(p.Creatable) > 0 {
 		rule("(allow file-write-create %s)", literals(p.Creatable))
+	}
+	if p.Project != "" {
+		root := regexQuote(p.Project)
+		rule("(deny file-write* (regex %s) (regex %s))",
+			quote("^"+root+`/(.*/)?\.git(/|$)`), quote("^"+root+`/(.*/)?\.env[^/]*$`))
 	}
 	if len(p.Hidden) > 0 {
 		rule("(deny file-read-data %s)", subpaths(p.Hidden))
@@ -57,6 +64,19 @@ func literals(paths []string) string {
 	}
 
 	return strings.Join(filters, " ")
+}
+
+// regexQuote escapes the characters a profile regex gives a meaning.
+func regexQuote(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`\.^$|?*+()[]{}`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+
+	return b.String()
 }
 
 // quote renders a profile string literal.

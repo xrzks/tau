@@ -54,7 +54,7 @@ func project(t *testing.T, name, content string) string {
 	return dir
 }
 
-func TestOnceEditPrintsPatch(t *testing.T) {
+func TestOnceEditWritesAndReports(t *testing.T) {
 	cliEnv(t)
 	dir := project(t, "f.txt", "hello world\n")
 	srv := editServer(t, "edit", map[string]any{"path": "f.txt", "old": "world", "new": "tau"})
@@ -63,30 +63,11 @@ func TestOnceEditPrintsPatch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d; stderr = %q", code, stderr)
 	}
-	for _, want := range []string{"done\n", "diff --git a/f.txt b/f.txt", "-hello world", "+hello tau"} {
-		if !strings.Contains(stdout, want) {
-			t.Fatalf("stdout lacks %q:\n%s", want, stdout)
-		}
+	if stdout != "done\n" {
+		t.Fatalf("stdout = %q, want the answer alone", stdout)
 	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "f.txt")); string(data) != "hello world\n" {
-		t.Fatalf("file = %q; a patch must not be applied", data)
-	}
-}
-
-func TestOnceEditAppliesWithYes(t *testing.T) {
-	cliEnv(t)
-	dir := project(t, "f.txt", "hello world\n")
-	srv := editServer(t, "edit", map[string]any{"path": "f.txt", "old": "world", "new": "tau"})
-
-	code, stdout, stderr := once(t, "", "--base-url", srv.URL, "--yes", "rename world to tau")
-	if code != 0 {
-		t.Fatalf("exit = %d; stderr = %q", code, stderr)
-	}
-	if strings.Contains(stdout, "diff --git") {
-		t.Fatalf("stdout carries a patch under --yes:\n%s", stdout)
-	}
-	if !strings.Contains(stderr, "applied M f.txt") {
-		t.Fatalf("stderr = %q, want the applied file named", stderr)
+	if !strings.Contains(stderr, "changed M f.txt") {
+		t.Fatalf("stderr = %q, want the changed file named", stderr)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "f.txt")); string(data) != "hello tau\n" {
 		t.Fatalf("file = %q", data)
@@ -98,12 +79,12 @@ func TestOnceReadOnlyWithholdsEditing(t *testing.T) {
 	dir := project(t, "f.txt", "hello world\n")
 	srv := editServer(t, "edit", map[string]any{"path": "f.txt", "old": "world", "new": "tau"})
 
-	code, stdout, stderr := once(t, "", "--base-url", srv.URL, "-ro", "--yes", "rename world to tau")
+	code, _, stderr := once(t, "", "--base-url", srv.URL, "-ro", "rename world to tau")
 	if code != 0 {
 		t.Fatalf("exit = %d; stderr = %q", code, stderr)
 	}
-	if strings.Contains(stdout, "diff --git") {
-		t.Fatalf("a read-only run produced a patch:\n%s", stdout)
+	if strings.Contains(stderr, "changed") {
+		t.Fatalf("a read-only run reported changes: %q", stderr)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "f.txt")); string(data) != "hello world\n" {
 		t.Fatalf("file = %q", data)

@@ -42,16 +42,17 @@ type Tools []Tool
 
 // Default returns the built-in tools.
 func Default(cfg Config) Tools {
-	e := edits{changes: cfg.Changes, review: cfg.Review}
+	f := files{root: cfg.Root, scratch: cfg.Scratch}
+	dir := cfg.Root
+	if dir == "" {
+		dir = cfg.Scratch
+	}
 
 	return Tools{
-		Read{changes: cfg.Changes},
-		Edit{e},
-		Replace{edits: e},
-		Write{scratch: cfg.Scratch, edits: e},
-		Delete{e},
-		Move{e},
-		Bash{dir: cfg.Scratch},
+		Read{},
+		Edit{f},
+		Write{f},
+		Bash{dir: dir},
 		Grep{},
 		Glob{},
 		Search{cfg},

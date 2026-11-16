@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/httpx"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
@@ -35,17 +34,14 @@ type Config struct {
 	APIKey     string
 	BaseURL    string
 	HTTPClient *http.Client
-	// Scratch is the one directory the tools write to: bash runs in it and
-	// write refuses any path outside it.
+	// Scratch is the session's own directory, which the tools always write.
 	Scratch string
+	// Root is the launch directory, which edit, write and bash change directly;
+	// empty makes the session read-only: bash runs in scratch and write
+	// refuses any path outside it.
+	Root string
 	// Ask reaches the user; nil withholds the ask tool.
 	Ask Asker
-	// Changes stages the edits the model proposes; nil makes the session
-	// read-only and withholds the editing tools.
-	Changes *change.Set
-	// Review puts each change to the user as it is staged; nil leaves them for
-	// review after the turn.
-	Review Reviewer
 }
 
 // webClient is the shared client for both web tools.

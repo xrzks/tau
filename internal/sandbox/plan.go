@@ -29,9 +29,12 @@ type launch struct {
 	Dir string
 
 	// Writable are the subpaths tau may change: its own state, which holds the
-	// scratch directories, the temporary directories and the caches it shares
-	// with the host. The launch directory is not among them.
+	// scratch directories, the temporary directories, the caches it shares with
+	// the host, and the launch directory when it is editable.
 	Writable []string
+	// Project is the launch directory when it is writable, whose .git and .env
+	// files stay protected; empty otherwise.
+	Project string
 	// Creatable are directories tau may create but not otherwise change: the
 	// parents of a shared cache that a fresh machine does not have yet, such as
 	// ~/go above ~/go/pkg/mod. Moving or removing them stays refused.
@@ -105,10 +108,14 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		p.allowWrite(path)
 	}
 
-	if opts.NoCwd {
+	switch {
+	case opts.NoCwd:
 		if err := p.hideWorkDir(); err != nil {
 			return nil, err
 		}
+	case !opts.ReadOnly && fsutil.Editable(work):
+		p.Project = work
+		p.allowWrite(work)
 	}
 
 	return p, nil

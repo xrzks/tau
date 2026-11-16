@@ -145,8 +145,8 @@ func has(list []string, path string) bool {
 	return false
 }
 
-// tau asks quick questions from anywhere, $HOME included, because the launch
-// directory is never writable.
+// tau asks quick questions from anywhere, $HOME included, but a launch
+// directory that holds $HOME stays read-only.
 func TestPlanAcceptsAnyWorkdir(t *testing.T) {
 	f := newFixture(t)
 	t.Chdir(f.home)
@@ -154,7 +154,7 @@ func TestPlanAcceptsAnyWorkdir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if has(p.Writable, f.home) {
+	if has(p.Writable, f.home) || p.Project != "" {
 		t.Fatalf("writable = %v, want $HOME left read-only", p.Writable)
 	}
 }
@@ -539,8 +539,8 @@ func TestPlanFollowsGoCacheSettings(t *testing.T) {
 	}
 }
 
-// The launch directory is read but never written; the scratch directories
-// live in the state directory, which is.
+// The launch directory is writable unless the session is read-only; the
+// scratch directories live in the state directory, which always is.
 func TestPlanIsAWriteFence(t *testing.T) {
 	f := newFixture(t)
 	p, err := newLaunch(Options{}, f.binary)
@@ -550,8 +550,15 @@ func TestPlanIsAWriteFence(t *testing.T) {
 	if !has(p.Writable, f.state) {
 		t.Errorf("writable = %v, want %s", p.Writable, f.state)
 	}
-	if has(p.Writable, f.cwd) {
-		t.Errorf("writable = %v, want the launch directory left out", p.Writable)
+	if !has(p.Writable, f.cwd) || p.Project != f.cwd {
+		t.Errorf("writable = %v, project = %q, want the launch directory", p.Writable, p.Project)
+	}
+	ro, err := newLaunch(Options{ReadOnly: true}, f.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has(ro.Writable, f.cwd) || ro.Project != "" {
+		t.Errorf("read-only writable = %v, want the launch directory left out", ro.Writable)
 	}
 	if p.Dir != f.cwd {
 		t.Errorf("dir = %s, want tau to start in %s", p.Dir, f.cwd)

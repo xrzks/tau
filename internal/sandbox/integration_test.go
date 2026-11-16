@@ -24,10 +24,12 @@ func TestSeatbelt(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		noCwd    bool
+		readOnly bool
 		fromHome bool
 		probe    string
 	}{
 		{name: "default", probe: probeDefault},
+		{name: "read only", readOnly: true, probe: probeReadOnly},
 		{name: "no cwd", noCwd: true, probe: probeNoCwd},
 		{name: "no cwd from home", noCwd: true, fromHome: true, probe: probeNoCwdHome},
 	} {
@@ -48,6 +50,10 @@ func TestSeatbelt(t *testing.T) {
 			f.cwd = filepath.Join(root, "project")
 			putFile(t, filepath.Join(f.home, "home-file"), "the user's own file\n")
 			putFile(t, filepath.Join(f.cwd, "notes.txt"), "project file\n")
+			putFile(t, filepath.Join(f.cwd, ".git", "HEAD"), "ref: refs/heads/main\n")
+			putFile(t, filepath.Join(f.cwd, "sub", ".git"), "gitdir: elsewhere\n")
+			putFile(t, filepath.Join(f.cwd, ".env"), "SECRET=1\n")
+			putFile(t, filepath.Join(f.cwd, "web", ".env.local"), "SECRET=1\n")
 			t.Setenv("HOME", f.home)
 			launchDir := f.cwd
 			if c.fromHome {
@@ -55,7 +61,7 @@ func TestSeatbelt(t *testing.T) {
 			}
 			t.Chdir(launchDir)
 
-			p, err := newLaunch(Options{NoCwd: c.noCwd}, f.binary)
+			p, err := newLaunch(Options{NoCwd: c.noCwd, ReadOnly: c.readOnly}, f.binary)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,14 +88,25 @@ blocked() {
 `
 
 const probeDefault = `
-# The launch directory is read, never written.
+# The launch directory is read and written...
 test "$(pwd -P)" = "$cwd"
 test -s notes.txt
-ls >/dev/null
-blocked sh -c 'printf changed >> notes.txt'
-blocked rm notes.txt
-blocked sh -c 'printf new > new-file'
-blocked mkdir new-directory
+printf changed >> notes.txt
+printf new > new-file
+mkdir new-directory
+mv new-file new-directory/moved
+rm new-directory/moved
+# ...except its git directories and .env files, at any depth.
+blocked sh -c 'printf x > .git/HEAD'
+blocked mkdir .git/refs
+blocked rm .git/HEAD
+blocked sh -c 'printf x > sub/.git'
+blocked sh -c 'printf x >> .env'
+blocked rm .env
+blocked sh -c 'printf x > web/.env.local'
+blocked sh -c 'printf x > .env.production'
+printf ok > .gitignore
+printf ok > env.txt
 # Writable places: the state directory with its scratch directories, /tmp, the
 # temporary folder and the caches the host's tools share.
 mkdir -p "$state/scratch/probe"
@@ -106,6 +123,16 @@ blocked mkdir -p "$home/.ssh"
 blocked sh -c 'printf root > /tau-root-write'
 # Reading elsewhere is not restricted.
 test -s "$home/home-file"
+`
+
+const probeReadOnly = `
+# A read-only session reads the launch directory and writes none of it.
+test -s notes.txt
+blocked sh -c 'printf changed >> notes.txt'
+blocked sh -c 'printf new > new-file'
+blocked mkdir new-directory
+mkdir -p "$state/scratch/probe"
+printf scratch > "$state/scratch/probe/file"
 `
 
 const probeNoCwd = `

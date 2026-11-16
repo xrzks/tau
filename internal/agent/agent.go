@@ -32,15 +32,24 @@ type Config struct {
 	Cwd string
 	// Scratch is the one directory the model may write to directly.
 	Scratch string
-	// Review is when the user sees the changes the model stages, ReviewEnd or
-	// ReviewEach, or empty when the session cannot edit.
-	Review string
+	// Editable reports that the model may change files in Cwd.
+	Editable bool
+	// Turn brackets every run, or is nil.
+	Turn Turn
 	// ReasoningEffort is the provider's thinking level, passed through with
 	// every request.
 	ReasoningEffort string
 	Events          Events
 	// Session is the transcript every message is appended to, or nil.
 	Session *Session
+}
+
+// Turn is told when a run starts and when it stops, before the run's Done
+// event, so what the run changed is known by the time a front end hears it
+// ended. An error from either becomes a notice; the run goes on.
+type Turn interface {
+	Begin() error
+	End() error
 }
 
 // Agent is the loop.
@@ -58,6 +67,8 @@ type Agent struct {
 	// unsaved reports a transcript write that failed; the run carries on
 	// without one.
 	unsaved bool
+	// lastTurnErr is the Turn error last reported.
+	lastTurnErr string
 
 	steer steering
 }
@@ -103,15 +114,32 @@ func (a *Agent) SetReasoningEffort(effort string) {
 
 // Run executes one user turn to completion.
 func (a *Agent) Run(ctx context.Context, input string) error {
+	turn := a.cfg.Turn
+	if turn != nil {
+		a.turnNotice(turn.Begin())
+	}
 	err := a.run(ctx, input)
+	if turn != nil {
+		a.turnNotice(turn.End())
+	}
 	a.emit(Event{Kind: EventDone, Err: err})
 
 	return err
 }
 
+// turnNotice reports a Turn's error, once per distinct message: a session whose
+// changes cannot be tracked would otherwise say so before every answer.
+func (a *Agent) turnNotice(err error) {
+	if err == nil || err.Error() == a.lastTurnErr {
+		return
+	}
+	a.lastTurnErr = err.Error()
+	a.emit(Event{Kind: EventNotice, Notice: Notice{Text: err.Error()}})
+}
+
 // run is Run without the terminal event.
 func (a *Agent) run(ctx context.Context, input string) error {
-	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Review, time.Now())
+	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Editable, time.Now())
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
 	}

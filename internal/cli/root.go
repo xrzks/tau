@@ -17,7 +17,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/tau/internal/agent"
-	"github.com/xrzks/tau/internal/apply"
 	"github.com/xrzks/tau/internal/catalog"
 	"github.com/xrzks/tau/internal/change"
 	"github.com/xrzks/tau/internal/fsutil"
@@ -50,7 +49,11 @@ func Main(version string, args []string, stdin io.Reader, stdout, stderr io.Writ
 	return 0
 }
 
-func newAgent(cfg config, opts agent.Config, ask tool.Asker, changes *change.Set, review tool.Reviewer) *agent.Agent {
+func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
+	root := ""
+	if opts.Editable {
+		root = opts.Cwd
+	}
 	opts.Provider = openai.New(openai.Config{
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
@@ -59,9 +62,8 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker, changes *change.Set
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 		Scratch: opts.Scratch,
+		Root:    root,
 		Ask:     ask,
-		Changes: changes,
-		Review:  review,
 	})
 	opts.Model = cfg.model
 	opts.System = cfg.system
@@ -71,10 +73,6 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker, changes *change.Set
 }
 
 func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
-	// The launcher's descriptor is taken first, before any command could
-	// inherit it.
-	applier := apply.FromEnv()
-
 	// A prompt needs a terminal to type in and one to draw on; anything else
 	// gets one answer.
 	interactive := isTerminal(stdin) && isTerminal(stdout)
@@ -120,6 +118,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	scratch := fsutil.ScratchDir(session.ID())
 	pruneScratch(fsutil.ScratchRoot(), session.ID(), time.Now())
+	pruneSnapshots(fsutil.SnapshotRoot(), time.Now())
 	if hidden {
 		// tau starts in its state directory when the launch directory is
 		// hidden; scratch is the better place for a relative path to land.
@@ -152,36 +151,34 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// A hidden launch directory leaves nothing to edit.
+	// A hidden launch directory leaves nothing to edit, and neither does one
+	// that holds $HOME, which the sandbox keeps read-only too.
 	var changes *change.Set
-	review := ""
-	if !cfg.readOnly && !hidden {
-		changes = change.NewSet(cwd, scratch)
-		for _, m := range history {
-			if m.Role == openai.RoleUser {
-				changes.Mention(m.Text)
-			}
-		}
-		changes.Mention(question)
-		review = cfg.review
-		// Without a prompt, or with --yes, nobody reviews as changes are made.
-		if !interactive || cfg.yes {
-			review = agent.ReviewEnd
-		}
+	editable := !cfg.readOnly && !hidden && fsutil.Editable(cwd)
+	if !cfg.readOnly && !hidden && !editable {
+		notices = append(notices, "read-only: "+cwd+" holds your home directory, so tau does not write it")
+	}
+	if editable {
+		snapshots := fsutil.SnapshotDir(session.ID())
+		// The snapshots only serve this process: what is pending is not
+		// recorded, so a continued session starts with nothing to review.
+		defer func() { _ = os.RemoveAll(snapshots) }()
+		changes = change.New(cwd, snapshots)
 	}
 
-	makeAgent := func(events agent.Events, ask tool.Asker, reviewer tool.Reviewer) *agent.Agent {
-		if review != agent.ReviewEach {
-			reviewer = nil
+	makeAgent := func(events agent.Events, ask tool.Asker) *agent.Agent {
+		opts := agent.Config{
+			Cwd:      visible,
+			Scratch:  scratch,
+			Editable: editable,
+			Skills:   cat.Section(),
+			Events:   events,
+			Session:  session,
 		}
-		a := newAgent(cfg, agent.Config{
-			Cwd:     visible,
-			Scratch: scratch,
-			Review:  review,
-			Skills:  cat.Section(),
-			Events:  events,
-			Session: session,
-		}, ask, changes, reviewer)
+		if changes != nil {
+			opts.Turn = changes
+		}
+		a := newAgent(cfg, opts, ask)
 		a.Restore(history)
 
 		return a
@@ -197,8 +194,6 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			First:           question,
 			Changes:         changes,
 			Catalog:         cat,
-			Applier:         applier,
-			Yes:             cfg.yes,
 		})
 		if err != nil {
 			return fail(stderr, 1, err.Error())
@@ -216,52 +211,31 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	sink, finish := onceSink(stdout, stderr)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
-	err := makeAgent(sink, nil, nil).Run(ctx, question)
+	err := makeAgent(sink, nil).Run(ctx, question)
 	outputErr := finish()
 	if outputErr != nil {
 		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
 	}
-	editsOK := true
-	if err == nil && outputErr == nil {
-		editsOK = finishEdits(changes, applier, cfg.yes, stdout, stderr)
-	} else if changes != nil && changes.Len() > 0 {
-		_, _ = fmt.Fprintf(stderr, "tau: %d staged changes dropped: the run did not finish\n", changes.Len())
-	}
+	reportChanges(changes, stderr)
 	switch {
 	case errors.Is(err, context.Canceled):
 		return 130
-	case err != nil || outputErr != nil || !editsOK:
+	case err != nil || outputErr != nil:
 		return 1
 	default:
 		return 0
 	}
 }
 
-// finishEdits ends a one-shot run's changes: applied with yes, printed after
-// the answer as a patch git apply takes otherwise. It reports whether every
-// change it was asked to apply was.
-func finishEdits(changes *change.Set, applier apply.Applier, yes bool, stdout, stderr io.Writer) bool {
-	if changes == nil || changes.Len() == 0 {
-		return true
+// reportChanges lists on stderr the files a one-shot run changed. There is no
+// prompt to review them in; git is the way back.
+func reportChanges(changes *change.Set, stderr io.Writer) {
+	if changes == nil {
+		return
 	}
-	if !yes {
-		_, _ = fmt.Fprint(stdout, "\n"+changes.Patch())
-
-		return true
-	}
-	ok := true
 	for _, c := range changes.Pending() {
-		name := changes.Display(c.Path)
-		if err := changes.Apply(c.Path, applier); err != nil {
-			ok = false
-			_, _ = fmt.Fprintf(stderr, "tau: not applied: %s: %v\n", name, err)
-
-			continue
-		}
-		_, _ = fmt.Fprintf(stderr, "tau: applied %s %s\n", c.Kind(), name)
+		_, _ = fmt.Fprintf(stderr, "tau: changed %s %s\n", c.Kind(), changes.Display(c.Path))
 	}
-
-	return ok
 }
 
 // launchDir is the directory tau was started in, and whether it is hidden from

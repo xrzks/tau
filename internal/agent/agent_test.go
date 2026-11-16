@@ -203,14 +203,42 @@ func TestSystemPromptNamesCwdAndScratch(t *testing.T) {
 }
 
 func TestSystemPromptForEditing(t *testing.T) {
-	got := buildSystem("base", "/project", "/scratch", "bash", ReviewEach, time.Now())
-	for _, want := range []string{"cwd: /project (editable", "Editing:", "as each call stages it", "@path"} {
+	got := buildSystem("base", "/project", "/scratch", "bash", true, time.Now())
+	for _, want := range []string{"cwd: /project (writable", "Editing:", "keeps or reverts", ".git is read-only"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("system prompt lacks %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "{when}") {
-		t.Error("placeholder left in the editing rules")
+}
+
+// fakeTurn records the order of its calls among the run's events.
+type fakeTurn struct {
+	log *[]string
+	err error
+}
+
+func (f fakeTurn) Begin() error { *f.log = append(*f.log, "begin"); return f.err }
+func (f fakeTurn) End() error   { *f.log = append(*f.log, "end"); return f.err }
+
+func TestTurnBracketsTheRunBeforeDone(t *testing.T) {
+	var log []string
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "ok"}}}, {chunks: []openai.Chunk{{Text: "ok"}}}}}
+	a := New(Config{Provider: p, Model: "test", Turn: fakeTurn{log: &log, err: errors.New("not tracked")}, Events: func(e Event) {
+		switch e.Kind {
+		case EventDone:
+			log = append(log, "done")
+		case EventNotice:
+			log = append(log, "notice")
+		}
+	}})
+	for range 2 {
+		if err := a.Run(context.Background(), "hi"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same error is reported once, however often it recurs.
+	if got, want := strings.Join(log, " "), "begin notice end done begin end done"; got != want {
+		t.Fatalf("order = %q, want %q", got, want)
 	}
 }
 

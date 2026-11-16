@@ -1,44 +1,53 @@
-// Package change holds the edits the model proposes until the user decides on
-// them. Nothing here touches a project file before the user approves it: the
-// edit tools stage changes in a Set, the front end shows each one as a diff, and
-// an approved change goes to an apply.Applier.
+// Package change keeps track of what tau changed in the launch directory, so the
+// user can keep or revert each file once a turn is over. tau writes the project
+// directly; before and after every turn it snapshots the tree into a git
+// repository of its own, outside the project, and the files that differ between
+// the two snapshots are the turn's changes.
 package change
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/xrzks/tau/internal/apply"
 	"github.com/xrzks/tau/internal/fsutil"
 )
 
-// Change is one file's pending change.
+// Limits on the snapshots: a tree with more files than maxFiles is not
+// snapshotted at all, and a snapshot that takes longer than snapshotTimeout
+// fails.
+const (
+	maxFiles        = 20000
+	snapshotTimeout = 30 * time.Second
+)
+
+// Change is one file's change since the turn that first changed it.
 type Change struct {
-	// Path is where the file ends up.
+	// Path is the file, absolute.
 	Path string
-	// From is the file a rename moves, or empty.
-	From string
-	// Old is the content when the change was first staged: of From for a
-	// rename, of Path otherwise. Existed reports whether there was a file.
-	Old     []byte
-	Existed bool
-	// New is the content to write. Deleted removes the file instead.
-	New     []byte
-	Deleted bool
+	// Old is the content before the turn, New the content on disk now. Existed
+	// and Exists report whether there was a file. A symlink's content is its
+	// target.
+	Old, New        []byte
+	Existed, Exists bool
+	// Unreadable says why the contents are not shown, such as a binary or
+	// oversized file; the change is still listed.
+	Unreadable string
 }
 
 // Kind is the one-letter status git would give the change.
 func (c Change) Kind() string {
 	switch {
-	case c.Deleted:
+	case !c.Exists:
 		return "D"
-	case c.From != "":
-		return "R"
 	case !c.Existed:
 		return "A"
 	}
@@ -46,280 +55,265 @@ func (c Change) Kind() string {
 	return "M"
 }
 
-// Set is the changes staged in one session, plus the paths outside the launch
-// directory the user has named and so allowed edits to.
+// pending is what the Set remembers about one changed file.
+type pending struct {
+	// base is the snapshot from before the turn that first changed the file.
+	base string
+	// sum is the file as the last turn left it, so a revert can tell that the
+	// user has changed it since.
+	sum [sha256.Size]byte
+	// change is the change as Get last read it, or nil.
+	change *Change
+}
+
+// Set is the changes made in one session that the user has not decided on.
 type Set struct {
-	// root is the launch directory.
-	root string
-	// scratch is the session's scratch directory, which tools write directly
-	// and which is never staged.
-	scratch string
+	root   string
+	gitDir string
 
-	mu       sync.Mutex
-	mentions []string
-	order    []string
-	changes  map[string]*Change
+	init    sync.Once
+	initErr error
+
+	mu      sync.Mutex
+	turn    string
+	order   []string
+	pending map[string]pending
 }
 
-// NewSet returns an empty set for edits under root.
-func NewSet(root, scratch string) *Set {
-	return &Set{root: filepath.Clean(root), scratch: scratch, changes: map[string]*Change{}}
+// New returns the set for edits under root, snapshotted into a repository at
+// gitDir. The first snapshot starts now, in the background, so the first turn
+// does not wait for all of it.
+func New(root, gitDir string) *Set {
+	s := &Set{root: filepath.Clean(root), gitDir: gitDir, pending: map[string]pending{}}
+	go s.init.Do(s.setup)
+
+	return s
 }
 
-// Root is the launch directory edits are relative to.
+// Root is the launch directory.
 func (s *Set) Root() string { return s.root }
 
-// Mention records the @paths in text, so edits outside the launch directory may
-// touch them. A directory allows everything below it.
-func (s *Set) Mention(text string) {
-	paths := Mentions(text)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, p := range paths {
-		p = s.abs(p)
-		if !contains(s.mentions, p) {
-			s.mentions = append(s.mentions, p)
+// setup creates the repository and records the tree once, which is the slow
+// part: every later snapshot only rehashes what changed.
+func (s *Set) setup() {
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	defer cancel()
+	if _, err := os.Stat(filepath.Join(s.gitDir, "HEAD")); err != nil {
+		if err := os.MkdirAll(s.gitDir, 0o700); err != nil {
+			s.initErr = err
+			return
+		}
+		if _, err := s.git(ctx, "init", "-q"); err != nil {
+			s.initErr = err
+			return
 		}
 	}
-}
-
-// Resolve turns a path the model gave into an absolute one and checks that it
-// may be edited: it is under the launch directory or a path the user named, and
-// it is not in the scratch directory.
-func (s *Set) Resolve(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("path is empty")
+	// The project's own excludes apply to its snapshots too.
+	if data, err := os.ReadFile(filepath.Join(s.root, ".git", "info", "exclude")); err == nil {
+		_ = os.MkdirAll(filepath.Join(s.gitDir, "info"), 0o700)
+		_ = os.WriteFile(filepath.Join(s.gitDir, "info", "exclude"), data, 0o600)
 	}
-	path = s.abs(path)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.scratch != "" && fsutil.Within(path, s.scratch) {
-		return "", fmt.Errorf("%s is in the scratch directory, which is written directly, not edited", path)
-	}
-	// A symlink must not carry an edit somewhere the user did not allow, so the
-	// path is checked as written and as it resolves.
-	if !s.allowed(path) || !s.allowed(realPath(path)) {
-		return "", fmt.Errorf("%s is outside %s; the user has to name it with @ before it can be edited", path, s.root)
-	}
-
-	return path, nil
-}
-
-// allowed reports whether path is under the root or a mentioned path.
-func (s *Set) allowed(path string) bool {
-	for _, dir := range append([]string{s.root}, s.mentions...) {
-		if fsutil.Within(path, dir) || fsutil.Within(path, realPath(dir)) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// abs makes path absolute against the root, expanding a leading ~.
-func (s *Set) abs(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, path[1:])
-		}
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(s.root, path)
-	}
-
-	return filepath.Clean(path)
-}
-
-// Content is a file as the model's edits left it: the staged content when there
-// is a change, the file on disk otherwise. exists is false for a file that does
-// not exist or that a staged change removed.
-func (s *Set) Content(path string) (data []byte, exists bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.content(path)
-}
-
-func (s *Set) content(path string) ([]byte, bool, error) {
-	if c, ok := s.changes[path]; ok {
-		if c.Deleted {
-			return nil, false, nil
-		}
-		return c.New, true, nil
-	}
-	if s.movedAway(path) {
-		return nil, false, nil
-	}
-
-	return readDisk(path)
-}
-
-// Staged returns path's content when a staged change involves it: the new
-// content, or exists false when the change removes or moves it away. staged is
-// false when no change touches path.
-func (s *Set) Staged(path string) (data []byte, exists, staged bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if c, ok := s.changes[path]; ok {
-		return c.New, !c.Deleted, true
-	}
-	if s.movedAway(path) {
-		return nil, false, true
-	}
-
-	return nil, false, false
-}
-
-// movedAway reports whether a staged rename moves path elsewhere.
-func (s *Set) movedAway(path string) bool {
-	for _, c := range s.changes {
-		if c.From == path {
-			return true
-		}
-	}
-
-	return false
-}
-
-// readDisk reads a text file, reporting a missing one as not existing.
-func readDisk(path string) ([]byte, bool, error) {
-	data, err := fsutil.ReadFileBounded(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
+	out, err := s.git(ctx, "ls-files", "-z", "--others", "--cached", "--exclude-standard")
 	if err != nil {
-		return nil, false, err
+		s.initErr = err
+		return
 	}
-	if fsutil.IsBinary(data) {
-		return nil, false, fmt.Errorf("%s is binary", path)
+	if n := bytes.Count(out, []byte{0}); n > maxFiles {
+		s.initErr = fmt.Errorf("the launch directory has more than %d files", maxFiles)
+		return
 	}
-
-	return data, true, nil
+	if _, err := s.snapshot(ctx); err != nil {
+		s.initErr = err
+	}
 }
 
-// Stage sets a file's new content. path must come from Resolve.
-func (s *Set) Stage(path string, data []byte) error {
-	if len(data) > fsutil.MaxFileBytes {
-		return fmt.Errorf("content is %d bytes; the limit is %d bytes", len(data), fsutil.MaxFileBytes)
+// Begin snapshots the tree before a turn. An error means the turn's changes
+// cannot be listed or reverted.
+func (s *Set) Begin() error {
+	s.init.Do(s.setup)
+	if s.initErr != nil {
+		return fmt.Errorf("changes are not tracked: %w", s.initErr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	defer cancel()
+	commit, err := s.snapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("changes in this turn are not tracked: %w", err)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	c, err := s.change(path)
-	if err != nil {
-		return err
-	}
-	c.New, c.Deleted = bytes.Clone(data), false
-	s.settle(c)
+	s.turn = commit
+	s.mu.Unlock()
 
 	return nil
 }
 
-// Delete stages a file's removal. path must come from Resolve.
-func (s *Set) Delete(path string) error {
+// End snapshots the tree after a turn and adds what the turn changed to the
+// pending changes. A file whose content is back where it started is no longer
+// pending.
+func (s *Set) End() error {
+	s.mu.Lock()
+	start := s.turn
+	s.turn = ""
+	s.mu.Unlock()
+	if start == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	defer cancel()
+	end, err := s.snapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+	}
+	out, err := s.git(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", start, end)
+	if err != nil {
+		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if _, exists, err := s.content(path); err != nil {
-		return err
-	} else if !exists {
-		return fmt.Errorf("%s does not exist", path)
-	}
-	c, err := s.change(path)
-	if err != nil {
-		return err
-	}
-	switch {
-	case c.From != "":
-		// Removing a moved file is removing the file it was moved from.
-		s.drop(c.Path)
-		c, err = s.change(c.From)
-		if err != nil {
-			return err
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel == "" {
+			continue
 		}
-		c.Deleted = true
-	case !c.Existed:
-		// A file the model created and then removed was never there.
-		s.drop(path)
-	default:
-		c.Deleted = true
+		path := filepath.Join(s.root, filepath.FromSlash(rel))
+		p, ok := s.pending[path]
+		if !ok {
+			p.base = start
+			s.order = append(s.order, path)
+		}
+		p.sum = sumDisk(path)
+		p.change = nil
+		s.pending[path] = p
+	}
+	for _, path := range append([]string(nil), s.order...) {
+		if s.unchanged(ctx, path) {
+			s.drop(path)
+		}
 	}
 
 	return nil
 }
 
-// Move stages a rename. Both paths must come from Resolve.
-func (s *Set) Move(from, to string) error {
+// unchanged reports whether path is as it was before the turn that changed it.
+func (s *Set) unchanged(ctx context.Context, path string) bool {
+	old, existed, err := s.baseContent(ctx, s.pending[path].base, path)
+	if err != nil {
+		return false
+	}
+	now, exists := readLink(path)
+
+	return existed == exists && bytes.Equal(old, now)
+}
+
+// Pending is every change not decided on yet, in the order the files were
+// first changed.
+func (s *Set) Pending() []Change {
+	s.mu.Lock()
+	paths := append([]string(nil), s.order...)
+	s.mu.Unlock()
+
+	out := make([]Change, 0, len(paths))
+	for _, path := range paths {
+		if c, ok := s.Get(path); ok {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// Get returns path's change: read from the snapshot and the disk the first
+// time, and as it was read then until a turn changes the file again.
+func (s *Set) Get(path string) (Change, bool) {
+	s.mu.Lock()
+	p, ok := s.pending[path]
+	s.mu.Unlock()
+	if !ok {
+		return Change{}, false
+	}
+	if p.change != nil {
+		return *p.change, true
+	}
+
+	c := Change{Path: path}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	defer cancel()
+	var err error
+	if c.Old, c.Existed, err = s.baseContent(ctx, p.base, path); err != nil {
+		c.Unreadable = err.Error()
+	}
+	c.New, c.Exists = readLink(path)
+	for _, data := range [][]byte{c.Old, c.New} {
+		switch {
+		case len(data) > fsutil.MaxFileBytes:
+			c.Unreadable = "too large to show"
+		case fsutil.IsBinary(data):
+			c.Unreadable = "binary file"
+		}
+	}
+	if c.Unreadable != "" {
+		c.Old, c.New = nil, nil
+	}
+	s.mu.Lock()
+	if p, ok := s.pending[path]; ok {
+		p.change = &c
+		s.pending[path] = p
+	}
+	s.mu.Unlock()
+
+	return c, true
+}
+
+// Len is the number of pending changes.
+func (s *Set) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, exists, err := s.content(from)
+	return len(s.order)
+}
+
+// Keep accepts path's change: it is no longer pending.
+func (s *Set) Keep(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.drop(path)
+}
+
+// Revert puts path back as it was before the turn that changed it. A file the
+// user has changed since that turn is left alone, so their edit is not lost.
+func (s *Set) Revert(path string) error {
+	s.mu.Lock()
+	p, ok := s.pending[path]
+	s.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%s has no pending change", path)
+	}
+	if sumDisk(path) != p.sum {
+		return errors.New("changed after tau's turn, so it is left as it is")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	defer cancel()
+	_, existed, err := s.baseContent(ctx, p.base, path)
 	if err != nil {
 		return err
 	}
-	if !exists {
-		return fmt.Errorf("%s does not exist", from)
+	if existed {
+		_, err = s.git(ctx, "checkout", p.base, "--", s.rel(path))
+	} else if err = os.Remove(path); errors.Is(err, os.ErrNotExist) {
+		err = nil
 	}
-	if _, err := os.Lstat(to); err == nil {
-		return fmt.Errorf("%s already exists", to)
+	if err != nil {
+		return err
 	}
-	if _, staged := s.changes[to]; staged {
-		return fmt.Errorf("%s already exists", to)
-	}
-
-	moved := &Change{Path: to, New: data}
-	if c, ok := s.changes[from]; ok {
-		s.drop(from)
-		moved.From, moved.Old, moved.Existed = c.From, c.Old, c.Existed
-		if c.From == "" && c.Existed {
-			moved.From = from
-		}
-	} else {
-		moved.From, moved.Old, moved.Existed = from, data, true
-	}
-	s.add(moved)
-	s.settle(moved)
+	s.Keep(path)
 
 	return nil
-}
-
-// change returns path's change, starting one from the file on disk.
-func (s *Set) change(path string) (*Change, error) {
-	if c, ok := s.changes[path]; ok {
-		return c, nil
-	}
-	if s.movedAway(path) {
-		// The path is free again; what was there is moving, not changing.
-		c := &Change{Path: path}
-		s.add(c)
-		return c, nil
-	}
-	data, exists, err := readDisk(path)
-	if err != nil {
-		return nil, err
-	}
-	c := &Change{Path: path, Old: data, Existed: exists, New: data}
-	s.add(c)
-
-	return c, nil
-}
-
-// settle drops a change that no longer changes anything.
-func (s *Set) settle(c *Change) {
-	if c.From == "" && c.Existed && !c.Deleted && bytes.Equal(c.Old, c.New) {
-		s.drop(c.Path)
-	}
-}
-
-func (s *Set) add(c *Change) {
-	s.changes[c.Path] = c
-	s.order = append(s.order, c.Path)
 }
 
 func (s *Set) drop(path string) {
-	delete(s.changes, path)
+	delete(s.pending, path)
 	for i, p := range s.order {
 		if p == path {
 			s.order = append(s.order[:i], s.order[i+1:]...)
@@ -328,125 +322,118 @@ func (s *Set) drop(path string) {
 	}
 }
 
-// Pending is every staged change, in the order they were first staged.
-func (s *Set) Pending() []Change {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	out := make([]Change, 0, len(s.order))
-	for _, p := range s.order {
-		out = append(out, *s.changes[p])
+// snapshot records the tree as a commit and returns its hash.
+func (s *Set) snapshot(ctx context.Context) (string, error) {
+	if _, err := s.git(ctx, "add", "-A"); err != nil {
+		return "", err
 	}
+	if _, err := s.git(ctx, "commit", "-q", "--allow-empty", "--no-verify", "-m", "tau"); err != nil {
+		return "", err
+	}
+	out, err := s.git(ctx, "rev-parse", "HEAD")
 
-	return out
+	return strings.TrimSpace(string(out)), err
 }
 
-// Get returns path's staged change.
-func (s *Set) Get(path string) (Change, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	c, ok := s.changes[path]
-	if !ok {
-		return Change{}, false
+// baseContent is path's content in a snapshot, and whether it was there.
+func (s *Set) baseContent(ctx context.Context, commit, path string) ([]byte, bool, error) {
+	out, err := s.git(ctx, "ls-tree", "-z", commit, "--", s.rel(path))
+	if err != nil || len(out) == 0 {
+		return nil, false, err
 	}
+	data, err := s.git(ctx, "cat-file", "-p", commit+":"+s.rel(path))
 
-	return *c, true
+	return data, err == nil, err
 }
 
-// Len is the number of staged changes.
-func (s *Set) Len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return len(s.order)
-}
-
-// Drop discards path's change.
-func (s *Set) Drop(path string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.drop(path)
-}
-
-// Apply makes path's change with a and takes it out of the set. A file that
-// changed on disk since the change was staged still takes the change when the
-// two do not overlap.
-func (s *Set) Apply(path string, a apply.Applier) error {
-	c, ok := s.Get(path)
-	if !ok {
-		return fmt.Errorf("%s has no pending change", path)
-	}
-	if err := applyChange(c, a); err != nil {
-		return err
-	}
-	s.Drop(path)
-
-	return nil
-}
-
-func applyChange(c Change, a apply.Applier) error {
-	source := c.Path
-	if c.From != "" {
-		source = c.From
-	}
-	current, exists, err := readDisk(source)
+// rel is path relative to the root, in git's spelling.
+func (s *Set) rel(path string) string {
+	rel, err := filepath.Rel(s.root, path)
 	if err != nil {
-		return err
+		return path
 	}
 
-	switch {
-	case !c.Existed:
-		if exists && !bytes.Equal(current, c.New) {
-			return fmt.Errorf("%s was created on disk since the change was staged", source)
-		}
-		return a.Apply(apply.Op{Kind: apply.Write, Path: c.Path, Data: c.New})
-	case !exists:
-		return fmt.Errorf("%s was removed since the change was staged", source)
-	case c.Deleted:
-		if !bytes.Equal(current, c.Old) {
-			return fmt.Errorf("%s changed on disk since the removal was staged", source)
-		}
-		return a.Apply(apply.Op{Kind: apply.Remove, Path: c.Path})
-	}
-
-	merged, ok := merge(c.Old, c.New, current)
-	if !ok {
-		return fmt.Errorf("%s changed on disk since the change was staged, and the changes overlap", source)
-	}
-	if c.From != "" {
-		if err := a.Apply(apply.Op{Kind: apply.Rename, Path: c.From, To: c.Path}); err != nil {
-			return err
-		}
-		if bytes.Equal(merged, current) {
-			return nil
-		}
-	}
-
-	return a.Apply(apply.Op{Kind: apply.Write, Path: c.Path, Data: merged})
+	return filepath.ToSlash(rel)
 }
 
-// realPath resolves the symlinks in path as far as it exists.
-func realPath(path string) string {
-	rest := ""
-	for dir := path; ; dir = filepath.Dir(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(real, rest)
-		}
-		if dir == filepath.Dir(dir) {
-			return path
-		}
-		rest = filepath.Join(filepath.Base(dir), rest)
+// gitEnv are the variables that would point git somewhere other than the
+// snapshot repository.
+var gitEnv = []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES="}
+
+// git runs one git command on the snapshot repository, with the launch
+// directory as its work tree. Nothing in the user's configuration may turn a
+// snapshot into something else: no hooks, signing, line-ending rewrites or
+// automatic gc.
+func (s *Set) git(ctx context.Context, args ...string) ([]byte, error) {
+	argv := []string{
+		"--git-dir=" + s.gitDir, "--work-tree=" + s.root,
+		"-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+		"-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0",
+		"-c", "advice.addEmbeddedRepo=false", "-c", "user.name=tau", "-c", "user.email=tau@localhost",
 	}
+	cmd := exec.CommandContext(ctx, "git", append(argv, args...)...)
+	cmd.Dir = s.root
+	cmd.Env = []string{"GIT_LITERAL_PATHSPECS=1"}
+	for _, kv := range os.Environ() {
+		if !hasAnyPrefix(kv, gitEnv) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("git %s: %s", args[0], msg)
+	}
+
+	return out, nil
 }
 
-func contains(list []string, s string) bool {
-	for _, have := range list {
-		if have == s {
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// readLink reads a file as git records it: a symlink's target, or a regular
+// file's bytes. A file over the size limit reads as that many zero bytes and
+// one more, which is enough to call it too large.
+func readLink(path string) ([]byte, bool) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		return []byte(target), err == nil
+	}
+	if info.Size() > fsutil.MaxFileBytes {
+		return make([]byte, fsutil.MaxFileBytes+1), true
+	}
+	data, err := os.ReadFile(path)
+
+	return data, err == nil
+}
+
+// sumDisk fingerprints path as it is now; a missing file has the zero sum.
+func sumDisk(path string) [sha256.Size]byte {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return [sha256.Size]byte{}
+	}
+	if info.Size() > fsutil.MaxFileBytes {
+		// Too large to read whole: the size and time stand in for it.
+		return sha256.Sum256(fmt.Appendf(nil, "%d %d", info.Size(), info.ModTime().UnixNano()))
+	}
+	data, _ := readLink(path)
+
+	return sha256.Sum256(append([]byte{1}, data...))
 }

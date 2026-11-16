@@ -55,8 +55,8 @@ func TestConfigResolution(t *testing.T) {
 		},
 		{
 			name: "editing flags",
-			args: []string{"-ro", "--review", "each", "-y"},
-			want: config{model: defaultModel, effort: defaultReasoningEffort, readOnly: true, review: "each", yes: true},
+			args: []string{"-ro"},
+			want: config{model: defaultModel, effort: defaultReasoningEffort, readOnly: true},
 		},
 		{
 			name:  "empty flags fall back to environment",
@@ -79,9 +79,6 @@ func TestConfigResolution(t *testing.T) {
 			}
 			want := tc.want
 			want.apiKey = "test-key"
-			if want.review == "" {
-				want.review = "end"
-			}
 			if cfg != want {
 				t.Fatalf("config = %+v, want %+v", cfg, want)
 			}
@@ -89,6 +86,24 @@ func TestConfigResolution(t *testing.T) {
 				t.Fatalf("unexpected stderr: %q", stderr.String())
 			}
 		})
+	}
+}
+
+func TestReadOnlyParsesLikeTau(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"-ro"}, true},
+		{[]string{"-e", "high", "--read-only", "hi"}, true},
+		{[]string{"explain", "-ro"}, true},
+		{[]string{"--", "explain", "-ro"}, false},
+		{[]string{"--bogus", "-ro"}, false},
+	} {
+		if got := ReadOnly(tc.args); got != tc.want {
+			t.Errorf("ReadOnly(%q) = %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }
 

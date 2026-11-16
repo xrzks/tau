@@ -17,6 +17,24 @@ func Within(path, dir string) bool {
 	return err == nil && (rel == "." || !strings.HasPrefix(rel, ".."))
 }
 
+// Editable reports whether a launch directory may be made writable: not the
+// root, and not $HOME or a directory above it, which would open the whole home
+// directory to writes. The sandbox and the editing tools ask the same question.
+func Editable(dir string) bool {
+	if filepath.Clean(dir) == "/" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+
+	return !Within(home, dir)
+}
+
 // StateDir is tau's state directory: the one the CLI writes to and the one the
 // launch mounts writable. Defined once so the two cannot drift.
 func StateDir() string {
@@ -45,6 +63,17 @@ func ScratchRoot() string {
 // transcript.
 func ScratchDir(session string) string {
 	return filepath.Join(ScratchRoot(), session)
+}
+
+// SnapshotRoot holds the per-session repositories that record the launch
+// directory before and after each turn.
+func SnapshotRoot() string {
+	return filepath.Join(StateDir(), "snapshots")
+}
+
+// SnapshotDir is one session's snapshot repository, named after its transcript.
+func SnapshotDir(session string) string {
+	return filepath.Join(SnapshotRoot(), session)
 }
 
 // MaxFileBytes bounds the bytes one file operation may touch, so a huge file

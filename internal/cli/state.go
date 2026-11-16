@@ -55,6 +55,26 @@ func latestChange(dir string, since time.Time) time.Time {
 	return latest
 }
 
+// pruneSnapshots removes the snapshot repositories a session left behind when
+// it did not end cleanly. A live session's repository is written every turn, so
+// one untouched for a day has no session left.
+func pruneSnapshots(root string, now time.Time) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(latestChange(dir, info.ModTime())) > 24*time.Hour {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
 func isEmptyDir(dir string) bool {
 	entries, err := os.ReadDir(dir)
 

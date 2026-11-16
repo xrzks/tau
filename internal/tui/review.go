@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -9,36 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/xrzks/tau/internal/change"
-	"github.com/xrzks/tau/internal/tool"
 )
-
-// reviewMsg carries changes staged during a run to the model, when each change
-// is reviewed as it is made.
-type reviewMsg struct {
-	paths []string
-	reply chan reviewReply
-}
-
-// reviewReply is what became of the changes, for the model to read.
-type reviewReply struct {
-	text string
-	err  error
-}
-
-// reviewer returns the function the editing tools call under --review=each.
-func reviewer(prog *tea.Program) tool.Reviewer {
-	return func(ctx context.Context, paths []string) (string, error) {
-		reply := make(chan reviewReply, 1)
-		prog.Send(reviewMsg{paths: paths, reply: reply})
-
-		select {
-		case r := <-reply:
-			return r.text, r.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-}
 
 // Panel layout: at most listRows files are listed at once, and the diff gets at
 // least minDiffRows however small the terminal.
@@ -49,12 +19,12 @@ const (
 	fallbackHeight = 24
 )
 
-// reviewPane is the panel /apply opens: the staged files in a list, the
+// reviewPane is the panel /changes opens: the changed files in a list, the
 // selected file's diff under it, and keys that decide each file. It lives in
 // the prompt's place, so only what became of each file reaches the scrollback.
 type reviewPane struct {
 	open bool
-	// paths are the files still to decide, in the order they were staged.
+	// paths are the files still to decide, in the order they were changed.
 	paths []string
 	// sel is the selected file, and scroll the first diff row shown.
 	sel, scroll int
@@ -67,8 +37,6 @@ type reviewPane struct {
 	verdicts []string
 	// sentBack counts files returned with a note.
 	sentBack int
-	// reply answers the run waiting on this review; nil for /apply.
-	reply chan reviewReply
 }
 
 // clear drops the review and everything bound to it.
@@ -76,8 +44,8 @@ func (p *reviewPane) clear() {
 	*p = reviewPane{}
 }
 
-// openApply opens the panel on everything staged, for /apply.
-func (m *model) openApply() tea.Cmd {
+// openChanges opens the panel on every file waiting for a decision.
+func (m *model) openChanges() tea.Cmd {
 	if m.opts.Changes == nil {
 		m.print(noteLine("this session cannot edit"), "")
 		return nil
@@ -87,31 +55,18 @@ func (m *model) openApply() tea.Cmd {
 		paths = append(paths, c.Path)
 	}
 	if len(paths) == 0 {
-		m.print(noteLine("nothing staged"), "")
+		m.print(noteLine("no changes to review"), "")
 		return nil
 	}
-
-	return m.startReview(paths, nil)
-}
-
-// startReview opens the panel on paths. What the model said before is printed
-// first, so it is not lost behind the panel.
-func (m *model) startReview(paths []string, reply chan reviewReply) tea.Cmd {
 	m.flushAnswer()
-	if m.opts.Changes == nil || len(paths) == 0 {
-		if reply != nil {
-			reply <- reviewReply{}
-		}
-		return nil
-	}
-	m.review = reviewPane{open: true, paths: append([]string(nil), paths...), reply: reply}
+	m.review = reviewPane{open: true, paths: paths}
 	m.input.Blur()
 
 	return m.selectFile(0)
 }
 
-// selectFile shows the file at i, first dropping files whose change is gone,
-// and ends the review when none is left.
+// selectFile shows the file at i, first dropping files that are no longer
+// pending, and ends the review when none is left.
 func (m *model) selectFile(i int) tea.Cmd {
 	live := m.review.paths[:0]
 	for _, p := range m.review.paths {
@@ -136,10 +91,10 @@ func (m *model) selectFile(i int) tea.Cmd {
 // diffRows is one file's diff, styled, without the file headers the list
 // already gives.
 func (m *model) diffRows(c change.Change) []string {
-	var rows []string
-	if c.From != "" {
-		rows = append(rows, styleIndicator.Render("renamed from "+m.opts.Changes.Display(c.From)))
+	if c.Unreadable != "" {
+		return []string{styleIndicator.Render(c.Unreadable)}
 	}
+	var rows []string
 	for _, line := range diffBody(m.opts.Changes.Diff(c)) {
 		rows = append(rows, styleDiffLine(line))
 	}
@@ -206,15 +161,15 @@ func (m *model) reviewKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "pgup", "ctrl+u":
 		m.scrollDiff(-page)
 	case "y":
-		return m.decide(verdictApply, "")
+		return m.decide(verdictKeep, "")
 	case "n":
-		return m.decide(verdictDrop, "")
+		return m.decide(verdictRevert, "")
 	case "r":
 		m.review.noting = true
 		m.review.note = newNoteInput(m.width)
 		return m.review.note.Focus()
 	case "a":
-		return m.applyAll()
+		return m.keepAll()
 	case "esc", "q":
 		return m.stopReview()
 	case "ctrl+c":
@@ -254,8 +209,8 @@ func newNoteInput(width int) textinput.Model {
 type verdict int
 
 const (
-	verdictApply verdict = iota
-	verdictDrop
+	verdictKeep verdict = iota
+	verdictRevert
 	verdictSendBack
 )
 
@@ -265,15 +220,22 @@ func (m *model) decide(v verdict, note string) tea.Cmd {
 	path := m.review.paths[sel]
 	name := m.opts.Changes.Display(path)
 	switch v {
-	case verdictApply:
-		m.applyOne(path)
-	case verdictDrop:
-		m.opts.Changes.Drop(path)
-		m.print(noteLine("dropped " + name))
-		m.review.verdicts = append(m.review.verdicts, "- "+name+": rejected")
+	case verdictKeep:
+		m.keepOne(path)
+	case verdictRevert:
+		if err := m.opts.Changes.Revert(path); err != nil {
+			m.print(errorLine("not reverted " + name + ": " + err.Error()))
+			m.review.verdicts = append(m.review.verdicts, "- "+name+": the user tried to revert it, but it "+err.Error())
+			// A file that cannot be reverted would only come back at every
+			// review: it is the user's now.
+			m.opts.Changes.Keep(path)
+			break
+		}
+		m.print(noteLine("reverted " + name))
+		m.review.verdicts = append(m.review.verdicts, "- "+name+": reverted")
 	case verdictSendBack:
-		// The change stays staged, so the model revises it rather than starting
-		// over.
+		// The change stays pending, so the model revises it rather than
+		// starting over.
 		m.review.sentBack++
 		line := "- " + name + ": sent back"
 		shown := "sent back " + name
@@ -290,38 +252,30 @@ func (m *model) decide(v verdict, note string) tea.Cmd {
 	return m.selectFile(sel)
 }
 
-// applyAll applies every file still in the panel.
-func (m *model) applyAll() tea.Cmd {
+// keepAll keeps every file still in the panel.
+func (m *model) keepAll() tea.Cmd {
 	for _, path := range m.review.paths {
-		m.applyOne(path)
+		m.keepOne(path)
 	}
 	m.review.paths = nil
 
 	return m.finishReview()
 }
 
-// applyOne applies path's change and says how it went, on screen and in the
-// verdicts.
-func (m *model) applyOne(path string) {
+// keepOne keeps path's change and says so, on screen and in the verdicts.
+func (m *model) keepOne(path string) {
 	name := m.opts.Changes.Display(path)
-	if err := m.opts.Changes.Apply(path, m.opts.Applier); err != nil {
-		// A change that cannot be applied would only come back at every review.
-		m.opts.Changes.Drop(path)
-		m.print(errorLine("not applied " + name + ": " + err.Error()))
-		m.review.verdicts = append(m.review.verdicts, "- "+name+": not applied: "+err.Error())
-
-		return
-	}
-	m.print(styleApplied.Render("✓ ") + styleNoteText.Render("applied "+name))
-	m.review.verdicts = append(m.review.verdicts, "- "+name+": applied")
+	m.opts.Changes.Keep(path)
+	m.print(styleApplied.Render("✓ ") + styleNoteText.Render("kept "+name))
+	m.review.verdicts = append(m.review.verdicts, "- "+name+": kept")
 }
 
-// stopReview closes the panel early. Undecided files stay staged for the next
-// /apply; the model hears of them only when the user decided something else.
+// stopReview closes the panel early. Undecided files stay pending for the next
+// /changes; the model hears of them only when the user decided something else.
 func (m *model) stopReview() tea.Cmd {
-	if len(m.review.verdicts) > 0 || m.review.reply != nil {
+	if len(m.review.verdicts) > 0 {
 		for _, path := range m.review.paths {
-			m.review.verdicts = append(m.review.verdicts, "- "+m.opts.Changes.Display(path)+": still staged; the user has not decided yet")
+			m.review.verdicts = append(m.review.verdicts, "- "+m.opts.Changes.Display(path)+": the user has not decided yet")
 		}
 	}
 	m.review.paths = nil
@@ -329,20 +283,14 @@ func (m *model) stopReview() tea.Cmd {
 	return m.finishReview()
 }
 
-// finishReview hands the verdicts to the run waiting on them, or, after
-// /apply, keeps them for the model's next turn: at once when files were sent
-// back, with the user's next question otherwise.
+// finishReview keeps the verdicts for the model's next turn: at once when
+// files were sent back, with the user's next question otherwise.
 func (m *model) finishReview() tea.Cmd {
 	text := strings.Join(m.review.verdicts, "\n")
-	reply, sentBack, decided := m.review.reply, m.review.sentBack, len(m.review.verdicts) > 0
+	sentBack, decided := m.review.sentBack, len(m.review.verdicts) > 0
 	m.review.clear()
 	if decided {
 		m.print("")
-	}
-
-	if reply != nil {
-		reply <- reviewReply{text: text}
-		return nil
 	}
 	m.input.Focus()
 	if text == "" {
@@ -355,29 +303,12 @@ func (m *model) finishReview() tea.Cmd {
 	}
 	m.print(noteLine(fmt.Sprintf("revising %d %s", sentBack, plural(sentBack, "file", "files"))), "")
 
-	return m.startRun(report + "\nRevise the files sent back; their changes are still staged.")
+	return m.startRun(report + "\nRevise the files sent back; they are as you left them.")
 }
 
-// endOfTurn applies what a turn left staged under --yes. Otherwise the changes
-// wait for /apply, and the prompt says how many there are.
-func (m *model) endOfTurn() tea.Cmd {
-	set := m.opts.Changes
-	if !m.opts.Yes || set == nil || set.Len() == 0 || m.quitting {
-		return nil
-	}
-	for _, c := range set.Pending() {
-		m.applyOne(c.Path)
-	}
-	m.report = "[review]\n" + strings.Join(m.review.verdicts, "\n") + "\n[/review]"
-	m.review.clear()
-	m.print("")
-
-	return nil
-}
-
-// stagedLine is the reminder under an idle prompt that changes are waiting, or
-// empty when none are.
-func (m *model) stagedLine() string {
+// pendingLine is the reminder under an idle prompt that changes wait for a
+// decision, or empty when none do.
+func (m *model) pendingLine() string {
 	if m.opts.Changes == nil {
 		return ""
 	}
@@ -386,8 +317,8 @@ func (m *model) stagedLine() string {
 		return ""
 	}
 	line := styleApplied.Render("● ") +
-		styleNoteText.Render(fmt.Sprintf("%d staged %s", n, plural(n, "change", "changes"))) +
-		styleIndicator.Render(" · /apply to review")
+		styleNoteText.Render(fmt.Sprintf("%d changed %s", n, plural(n, "file", "files"))) +
+		styleIndicator.Render(" · /changes to keep or revert")
 
 	return ansi.Truncate(line, max(1, m.width), "…")
 }
@@ -429,7 +360,7 @@ func (m *model) reviewView() string {
 	set := m.opts.Changes
 
 	n := len(p.paths)
-	head := styleAskLabel.Render("staged changes") +
+	head := styleAskLabel.Render("changed files") +
 		styleIndicator.Render(fmt.Sprintf(" · %d %s", n, plural(n, "file", "files")))
 	rows := []string{head}
 
@@ -456,7 +387,7 @@ func (m *model) reviewView() string {
 			styleAskLabel.Render("send back "+set.Display(p.paths[p.sel]))+"  "+styleIndicator.Render("enter send · esc back"),
 			p.note.View())
 	} else {
-		rows = append(rows, styleIndicator.Render("y apply · n drop · r send back · a all · ↑↓ file · pgdn/pgup scroll · esc close"))
+		rows = append(rows, styleIndicator.Render("y keep · n revert · r send back · a keep all · ↑↓ file · pgdn/pgup scroll · esc close"))
 	}
 
 	for i, row := range rows {

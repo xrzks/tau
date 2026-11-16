@@ -75,7 +75,6 @@ var (
 
 // Review styles: a file's diff and what became of it.
 var (
-	styleDiffHead    = lipgloss.NewStyle().Foreground(colText).Bold(true)
 	styleDiffHunk    = lipgloss.NewStyle().Foreground(colIris)
 	styleDiffAdd     = lipgloss.NewStyle().Foreground(colFoam)
 	styleDiffDel     = lipgloss.NewStyle().Foreground(colLove)

@@ -246,20 +246,20 @@ func TestNewAloneStartsNoRun(t *testing.T) {
 
 func TestUnknownCommandIsRefused(t *testing.T) {
 	m := testModel(t)
-	if cmd := m.submit("/ap"); cmd != nil || m.run.busy() {
-		t.Fatal("/ap started a run; it should be refused")
+	if cmd := m.submit("/chang"); cmd != nil || m.run.busy() {
+		t.Fatal("/chang started a run; it should be refused")
 	}
-	if got := strings.Join(printed(m), "|"); got != "✗ unknown command /ap" {
+	if got := strings.Join(printed(m), "|"); got != "✗ unknown command /chang" {
 		t.Fatalf("scrollback = %q, want the command refused", got)
 	}
 }
 
 func TestIsCommand(t *testing.T) {
 	for name, want := range map[string]bool{
-		"/ap":        true,
-		"/a":         true,
+		"/chang":     true,
+		"/c":         true,
 		"/exti":      true,
-		"/aply":      true,
+		"/chnages":   true,
 		"/exitt":     true,
 		"/quiz":      true,
 		"/nwe":       true,
@@ -272,7 +272,7 @@ func TestIsCommand(t *testing.T) {
 		"what":       false,
 		"/reveiw":    true,
 	} {
-		if got := isCommand(name, []string{"/apply", "/exit", "/new", "/quit", "/review"}); got != want {
+		if got := isCommand(name, []string{"/changes", "/exit", "/new", "/quit", "/review"}); got != want {
 			t.Errorf("isCommand(%q) = %v, want %v", name, got, want)
 		}
 	}
@@ -361,7 +361,7 @@ func TestCommandMenuCompletes(t *testing.T) {
 	}
 
 	m.input.SetValue("/")
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "/apply") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "/changes") {
 		t.Fatalf("view = %q, want the built-ins listed", view)
 	}
 }
@@ -370,7 +370,7 @@ func TestCommandMenuCompletes(t *testing.T) {
 func TestShadowedEntriesAreNoted(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".agents")
 	for path, body := range map[string]string{
-		"commands/apply.md":      "my apply",
+		"commands/changes.md":    "my changes",
 		"commands/deploy.md":     "deploy command",
 		"skills/deploy/SKILL.md": "deploy skill",
 	} {
@@ -386,7 +386,7 @@ func TestShadowedEntriesAreNoted(t *testing.T) {
 	m.start()
 
 	got := strings.Join(printed(m), "|")
-	want := "· /apply: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name"
+	want := "· /changes: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name"
 	if got != want {
 		t.Fatalf("notes = %q, want %q", got, want)
 	}
@@ -401,7 +401,7 @@ func TestPathQuestionIsAsked(t *testing.T) {
 }
 
 func TestCommandArgumentsAreRefused(t *testing.T) {
-	for _, text := range []string{"/apply now", "/exit\nnow", "/quit please"} {
+	for _, text := range []string{"/changes now", "/exit\nnow", "/quit please"} {
 		m := testModel(t)
 		if cmd := m.submit(text); cmd != nil || m.run.busy() {
 			t.Fatalf("%q did something; it should be refused", text)

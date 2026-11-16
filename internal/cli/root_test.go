@@ -119,7 +119,7 @@ func TestMainAnswersAQuestionFromArguments(t *testing.T) {
 		t.Fatalf("messages = %+v, want the question", gotMessages)
 	}
 	cwd, _ := os.Getwd()
-	for _, want := range []string{"cwd: " + cwd + " (editable", "scratch: ", "quick questions"} {
+	for _, want := range []string{"cwd: " + cwd + " (writable", "scratch: ", "quick questions"} {
 		if !strings.Contains(gotSystem, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, gotSystem)
 		}
