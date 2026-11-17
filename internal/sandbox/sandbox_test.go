@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -101,7 +102,13 @@ type planSnapshot struct {
 }
 
 func snapshot(f *fixture, p *launch) planSnapshot {
-	normal := func(s string) string { return strings.ReplaceAll(s, f.base, "$BASE") }
+	// The socket directories carry this machine's uid; the plan does not.
+	socket := "tmux-" + strconv.Itoa(os.Getuid())
+	normal := func(s string) string {
+		s = strings.ReplaceAll(s, f.base, "$BASE")
+
+		return strings.ReplaceAll(s, socket, "tmux-$UID")
+	}
 	var s planSnapshot
 	for i, arg := range p.argv() {
 		// The profile has a snapshot of its own, a line at a time.
@@ -126,6 +133,8 @@ func clearSandboxEnv(t *testing.T) {
 	for _, name := range []string{
 		"TAU_SANDBOX_PROFILE", "TAU_SANDBOX_WRITE",
 		"VP_HOME", "GOMODCACHE", "GOPATH", "GOCACHE",
+		// The tmux socket directory follows these, which differ per machine.
+		"TMUX_TMPDIR", "TMPDIR",
 	} {
 		if value, ok := os.LookupEnv(name); ok {
 			t.Cleanup(func() { _ = os.Setenv(name, value) })
@@ -143,6 +152,42 @@ func has(list []string, path string) bool {
 	}
 
 	return false
+}
+
+// A tmux server that outlived the shell it was started from runs outside the
+// profile, and its panes are its children: reaching its socket is a write made
+// past the fence. The socket is refused, wherever tmux would have put it.
+func TestPlanRefusesTmuxSockets(t *testing.T) {
+	uid := strconv.Itoa(os.Getuid())
+
+	t.Run("tmux tmpdir", func(t *testing.T) {
+		f := newFixture(t)
+		dir := filepath.Join(f.base, "tmux tmp")
+		t.Setenv("TMUX_TMPDIR", dir)
+
+		p, err := newLaunch(Options{}, f.binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := subpaths([]string{resolved(filepath.Join(dir, "tmux-"+uid))})
+		if !strings.Contains(p.profile(), "(deny network-outbound (remote unix-socket "+want+"))") {
+			t.Fatalf("profile =\n%s\nwant a denial of %s", p.profile(), want)
+		}
+	})
+
+	t.Run("default", func(t *testing.T) {
+		f := newFixture(t)
+
+		p, err := newLaunch(Options{}, f.binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"/private/tmp", "/private/var/tmp"} {
+			if !has(p.Sockets, filepath.Join(dir, "tmux-"+uid)) {
+				t.Fatalf("sockets = %v, want %s blocked", p.Sockets, dir)
+			}
+		}
+	})
 }
 
 // tau asks quick questions from anywhere, $HOME included, but a launch
@@ -627,9 +672,16 @@ func TestPlanIsAWriteFence(t *testing.T) {
 		t.Errorf("dir = %s, want tau to start in %s", p.Dir, f.cwd)
 	}
 	profile := p.profile()
-	for _, rule := range []string{"file-read", "network", "signal", "process-info"} {
+	for _, rule := range []string{"file-read", "signal", "process-info"} {
 		if strings.Contains(profile, rule) {
 			t.Errorf("profile restricts %q without --no-cwd:\n%s", rule, profile)
+		}
+	}
+	// The network is the host's too, but for the socket a process outside the
+	// profile listens on: that is the one rule a tmux server needs.
+	for _, line := range strings.Split(profile, "\n") {
+		if strings.Contains(line, "network") && !strings.Contains(line, "(remote unix-socket") {
+			t.Errorf("profile restricts the network beyond the tmux sockets: %s", line)
 		}
 	}
 }

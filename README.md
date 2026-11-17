@@ -39,9 +39,9 @@ tau [sandbox options] [options] [question...]
 ```
 
 With a terminal on both stdin and stdout, tau takes over the window: the
-conversation fills the screen, the prompt sits in a box at the bottom, and a
-footer gives the changed files waiting for review, the model and its thinking
-level. A question given as arguments is sent first. Each
+conversation fills the screen, the prompt sits between two rules at the bottom,
+and a footer gives the changed files waiting for review, the model and its
+thinking level. A question given as arguments is sent first. Each
 tool call is added to the conversation as it starts (`● bash uname -a`,
 `● fetch go.dev/doc`), so you see the steps behind an answer; a status line over
 the prompt says what is running and for how long, and the answer streams into
@@ -150,7 +150,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `ctrl+d`                             | quit, on an empty prompt                                                                           |
 | `ctrl+t`                             | cycle the thinking level for the next question, shown in the footer                                |
 | `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
-| `/new [question]`                    | start a fresh conversation, optionally with a question                                             |
+| `/new [question]`                    | clear the screen and start over, optionally with a question                                        |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
 | `/exit`, `/quit`                     | quit                                                                                               |
 | `/name [args]`                       | run one of your commands or skills; `/` opens a menu (see [Commands and skills](docs/commands.md)) |

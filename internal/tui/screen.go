@@ -15,7 +15,7 @@ import (
 const gutter = 2
 
 // wheelRows is how far one notch of the mouse wheel scrolls.
-const wheelRows = 3
+const wheelRows = 1
 
 // entry is one block of the transcript. It is laid out again whenever the
 // width changes, so a resize reflows the answers instead of cutting them.
@@ -191,8 +191,8 @@ func elapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", s/60, s%60)
 }
 
-// inputBox is the prompt in its frame. The frame lights up while a run is in
-// flight, when what is typed steers it.
+// inputBox is the prompt between two rules, set in on the transcript's gutter.
+// The rules light up while a run is in flight, when what is typed steers it.
 func (m *model) inputBox() string {
 	border := colMuted
 	if m.run.busy() {
@@ -200,15 +200,15 @@ func (m *model) inputBox() string {
 	}
 
 	return lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
+		Border(lipgloss.NormalBorder(), true, false).
 		BorderForeground(border).
-		Padding(0, 1).
+		Padding(0, gutter).
 		Render(m.input.View())
 }
 
-// inputWidth is the prompt's width inside its frame.
+// inputWidth is the prompt's width inside its gutters.
 func inputWidth(width int) int {
-	return max(1, width-4)
+	return max(1, width-2*gutter)
 }
 
 // footer is the session on the right: the changes waiting for review, the

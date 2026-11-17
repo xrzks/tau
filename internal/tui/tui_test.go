@@ -273,8 +273,8 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	submitRun(t, m, "/new second")
 
 	got := strings.Join(printed(m), "|")
-	if !strings.Contains(got, "· new conversation|› second||two") {
-		t.Fatalf("scrollback = %q, want the boundary before the second question", got)
+	if !strings.HasPrefix(got, "· new conversation|› second||two") {
+		t.Fatalf("scrollback = %q, want the screen cleared down to the boundary before the second question", got)
 	}
 }
 
@@ -407,7 +407,7 @@ func TestCommandMenuCompletes(t *testing.T) {
 
 	// A skill is tagged, and the descriptions line up past the tag column.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	box := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "╭") })
+	box := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "─") })
 	if box < 2 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}

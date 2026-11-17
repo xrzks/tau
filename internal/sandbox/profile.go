@@ -48,6 +48,13 @@ func (p *launch) profile() string {
 	if len(p.Readable) > 0 {
 		rule("(allow file-read-data %s)", subpaths(p.Readable))
 	}
+	// A tmux server started outside the profile keeps running outside it: its
+	// panes, windows and run-shell commands are children of a process the
+	// profile never covered, so reaching its socket is a write made past the
+	// fence. The socket is the only way to ask, so the socket is refused.
+	if len(p.Sockets) > 0 {
+		rule("(deny network-outbound (remote unix-socket %s))", subpaths(p.Sockets))
+	}
 	if p.Extra != "" {
 		rule("%s", p.Extra)
 	}

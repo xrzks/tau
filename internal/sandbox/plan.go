@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/xrzks/tau/internal/fsutil"
@@ -47,6 +48,11 @@ type launch struct {
 	// Readable are the subpaths inside a hidden one that stay readable: tau's
 	// state, the caches, the programs on PATH and tau itself.
 	Readable []string
+	// Sockets are the directories tmux puts its server sockets in, which the
+	// profile refuses to connect to. A server started before the sandbox runs
+	// outside it, so asking it for a new window or a run-shell would be a write
+	// made past the fence by a process the profile never covered.
+	Sockets []string
 
 	// Env are the NAME=value entries added to the environment tau inherits.
 	Env []string
@@ -108,6 +114,7 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 	for _, path := range extraPaths("TAU_SANDBOX_WRITE") {
 		p.allowWrite(path)
 	}
+	p.Sockets = socketDirs()
 
 	switch {
 	case opts.NoCwd:
@@ -191,6 +198,29 @@ func sharedDirs(home string) []string {
 		// for.
 		if real := resolved(dir); !fsutil.Holds(real, home) {
 			out = append(out, real)
+		}
+	}
+
+	return out
+}
+
+// socketDirs are the directories tmux keeps its server sockets in, by tmux's own
+// rules: $TMUX_TMPDIR, else $TMPDIR, else the temporary directories, each with
+// tmux-<uid> beneath. A server that outlived the shell it was started from runs
+// outside every profile tau applies, so a command that can reach its socket has
+// work done by a process the sandbox never covered. The profile refuses the
+// connection; TAU_SANDBOX_PROFILE can grant it back.
+func socketDirs() []string {
+	bases := []string{os.Getenv("TMUX_TMPDIR")}
+	if bases[0] == "" {
+		bases = []string{os.Getenv("TMPDIR"), "/tmp", "/var/tmp"}
+	}
+	uid := "tmux-" + strconv.Itoa(os.Getuid())
+
+	var out []string
+	for _, base := range bases {
+		if base != "" {
+			out = appendNew(out, resolved(filepath.Join(base, uid)))
 		}
 	}
 

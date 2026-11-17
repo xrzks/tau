@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,53 @@ func TestOpenSessionClosesUnansweredCalls(t *testing.T) {
 	}
 	if strings.Join(interrupted, ",") != "b,c" {
 		t.Fatalf("interrupted = %v, want [b c]", interrupted)
+	}
+}
+
+// A question the provider never answered leaves nothing to continue.
+func TestRunWithoutAnAnswerLeavesNoTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("unreachable")}}}
+	a, _ := newTestAgent(t, p, nil, 5)
+	s := NewSession(path, "m", "/work")
+	a.cfg.Session = s
+
+	if err := a.Run(context.Background(), "hello"); err == nil {
+		t.Fatal("Run succeeded without the provider")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("transcript with no answer was kept: %v", err)
+	}
+}
+
+// A continued transcript survives a turn that got no answer: it already holds
+// a conversation.
+func TestFailedTurnKeepsAContinuedTranscript(t *testing.T) {
+	path := writeTranscript(t,
+		`{"v":3,"cwd":"/work"}`,
+		`{"role":"user","text":"q"}`,
+		`{"role":"assistant","text":"a"}`,
+	)
+	s, history, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	p := &fakeProvider{steps: []fakeStep{{streamErr: errors.New("unreachable")}}}
+	a, _ := newTestAgent(t, p, nil, 5)
+	a.cfg.Session = s
+	a.Restore(history)
+
+	if err := a.Run(context.Background(), "again"); err == nil {
+		t.Fatal("Run succeeded without the provider")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("continued transcript was removed: %v", err)
 	}
 }
 

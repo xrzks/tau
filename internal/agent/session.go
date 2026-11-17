@@ -28,12 +28,18 @@ const transcriptBytes = 1024
 // Session is the transcript on disk: a header line naming the model and the
 // working directory, then one message per line, with a {"type":"new"} line
 // where /new started over. The file is created with the first record, so a run
-// that sends nothing leaves none behind.
+// that sends nothing leaves none behind; a new transcript that never got an
+// answer is removed when it closes, so a question that failed before the model
+// replied leaves none behind either.
 type Session struct {
 	path string
 	// header is written before the first record of a new transcript.
 	header *header
 	f      *os.File
+	// created reports that this session opened the file itself.
+	created bool
+	// answered reports that a record beyond the question reached the file.
+	answered bool
 }
 
 type header struct {
@@ -132,13 +138,20 @@ func (s *Session) ID() string {
 	return strings.TrimSuffix(filepath.Base(s.path), ".jsonl")
 }
 
-// Close closes the transcript file, if a record opened it.
+// Close closes the transcript file, if a record opened it, and removes a new
+// transcript that holds no answer.
 func (s *Session) Close() error {
 	if s == nil || s.f == nil {
 		return nil
 	}
+	err := s.f.Close()
+	if s.created && !s.answered {
+		if rerr := os.Remove(s.path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
+			err = rerr
+		}
+	}
 
-	return s.f.Close()
+	return err
 }
 
 // recordMessage appends one message, clipping its tool results.
@@ -146,6 +159,9 @@ func (s *Session) recordMessage(m openai.Message) error {
 	m.Results = slices.Clone(m.Results)
 	for i := range m.Results {
 		m.Results[i].Content = clipResult(m.Results[i].Content)
+	}
+	if m.Role != openai.RoleUser {
+		s.answered = true
 	}
 
 	return s.write(m)
@@ -164,11 +180,15 @@ func (s *Session) write(v any) error {
 		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 			return err
 		}
+		// A file this session did not make belongs to an earlier run and is
+		// never removed, even when this run adds only a question.
+		_, statErr := os.Stat(s.path)
 		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
 		}
 		s.f = f
+		s.created = os.IsNotExist(statErr)
 	}
 	enc := json.NewEncoder(s.f)
 	if s.header != nil {

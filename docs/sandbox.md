@@ -5,7 +5,7 @@ you started it in.** It writes that directory, its own state and caches, never
 the rest of `$HOME`; inside the launch directory, `.git` directories and `.env*`
 files stay closed, so git is always your way back from an edit (see
 [Edits](../README.md#edits) for keeping and reverting). It is a fence around
-writes, not a way to contain a hostile program. Reading, the network, processes and the environment are the host's, so
+writes, not a way to contain a hostile program. Reading, the network, processes and the environment are the host's — save the one socket below —, so
 tau and the commands it runs see the same files, caches, credentials and
 settings you do; under `--no-cwd`, the launch directory's contents are hidden
 too.
@@ -87,6 +87,23 @@ on `PATH` and tau's own executable. A launch from `/` with `--no-cwd` is refused
 since it would hide everything. `--no-cwd` is enforced by the profile, so it is
 refused together with `--no-sandbox` or inside a boundary tau did not launch.
 
+## Processes that outlive the sandbox
+
+The fence covers what tau starts, not what was already running. A tmux server
+that outlived the shell it was started from is outside every profile tau
+applies, and the panes, windows and `run-shell` commands it starts are its
+children: asking it for one is a write made by a process the sandbox never
+covered. The profile therefore refuses `network-outbound` to tmux's socket
+directories — `$TMUX_TMPDIR`, else `$TMPDIR` and `/tmp`, each with `tmux-<uid>`
+beneath — so `tmux new-window` and the like fail with `Operation not permitted`
+instead of escaping. A server started from inside the profile inherits it and
+helps nothing. `TAU_SANDBOX_PROFILE` is appended last, so a session that drives
+tmux on purpose can grant one socket back:
+
+```sh
+export TAU_SANDBOX_PROFILE='(allow network-outbound (remote unix-socket (subpath "/private/tmp/tmux-501")))'
+```
+
 ## Snapshots
 
 Before and after every turn tau records the launch directory in a git
@@ -133,6 +150,12 @@ anything.
 - It does not stop a command reading secrets from files, using the network,
   signalling other processes or reaching the keychain. If you want that, this is
   not the tool.
+- The tmux sockets are refused, but the class they belong to is not closed: a
+  process that was already running outside the profile will still do what it is
+  asked — `launchctl`, an Apple Event to a terminal program, an editor's
+  language server, `ssh` to this machine. Denying those would mean denying the
+  network, signals and XPC altogether, which is a container's job, not a write
+  fence's.
 - The shared caches and `/tmp` are writable by anything, so a command can fill
   them or change what is in them. Not every tool checks what it reads back: npm
   verifies its cache, but Go trusts the extracted modules in `$GOMODCACHE` and

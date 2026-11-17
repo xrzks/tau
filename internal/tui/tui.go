@@ -427,6 +427,9 @@ func (m *model) submit(text string) tea.Cmd {
 	case name == "/new":
 		m.agent.Reset()
 		m.report = ""
+		// The old conversation leaves the screen with the model's memory of it.
+		m.log = transcript{}
+		m.inCalls = false
 		m.print(noteLine("new conversation"))
 		if rest == "" {
 			return nil
@@ -473,9 +476,9 @@ func (m *model) refuse(reason, text string) tea.Cmd {
 
 // builtins are the slash words submit handles itself, ahead of the catalog.
 var builtins = []catalog.Entry{
-	{Name: "changes", Description: "review the files tau changed: keep or revert each"},
+	{Name: "changes", Description: "keep or revert tau's changes"},
 	{Name: "exit", Description: "quit"},
-	{Name: "new", Description: "start a fresh conversation, optionally with a question"},
+	{Name: "new", Description: "clear the screen and start over"},
 	{Name: "quit", Description: "quit"},
 }
 
