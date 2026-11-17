@@ -43,17 +43,19 @@ conversation fills the screen, the prompt sits at the bottom with the model and
 its thinking level at its end, and the line above it counts the changed files
 waiting for review. A question given as arguments is sent first. Each
 tool call is added to the conversation as it starts (`● bash uname -a`,
-`● fetch go.dev/doc`), so you see the steps behind an answer; the last line of
-the conversation says what the run is doing and how long it has taken, and the answer
-streams into the conversation as rendered Markdown. The prompt stays for a
-follow-up in the same conversation. The mouse wheel, `pgup` and `pgdn` scroll the conversation;
+`● fetch go.dev/doc`) and spins in place while it runs, so you see both the
+steps behind an answer and which one is going; otherwise the last line of the
+conversation says what the run is doing and how long it has taken, and the
+answer streams into the conversation as rendered Markdown. The prompt stays
+for a follow-up in the same conversation. The mouse wheel, `pgup` and `pgdn`
+scroll the conversation;
 an arrow at the end of the prompt shows you are scrolled up, where new output
 does not move the view, and scrolling back to the end or sending a message
 follows it again. Hold `option` (or `shift`,
 depending on the terminal) to select text with the mouse.
 
 tau leaves the screen as it found it when it exits. The conversation is kept in
-its session: `tau -c` brings it back.
+its session: `tau -c` brings it back, and `tau -r` picks an earlier one.
 
 The prompt stays open while tau works. `enter` steers the run: the model reads
 your message as soon as the tool calls it is making are answered, or right
@@ -75,6 +77,7 @@ to undo them.
 | Flag                         | Alias | Description                                                                        |
 | ---------------------------- | ----- | ---------------------------------------------------------------------------------- |
 | `--continue`                 | `-c`  | continue the newest session in this directory                                      |
+| `--resume`                   | `-r`  | pick a session in this directory to continue                                       |
 | `--reasoning-effort <level>` | `-e`  | thinking level: `low`, `high` or `max` (default: `low`, or `TAU_REASONING_EFFORT`) |
 | `--read-only`                | `-ro` | answer only: the launch directory stays read-only (implied by `--no-cwd`)          |
 | `--model <name>`             |       | DeepSeek model (default: `deepseek-flash`, or `TAU_MODEL`)                         |
@@ -152,6 +155,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `ctrl+t`                             | cycle the thinking level for the next question, shown at the end of the prompt                     |
 | `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
 | `/new [question]`                    | clear the screen and start over, optionally with a question                                        |
+| `/resume`                            | pick a session in this directory to continue                                                       |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
 | `/exit`, `/quit`                     | quit                                                                                               |
 | `/name [args]`                       | run one of your commands or skills; `/` opens a menu (see [Commands and skills](docs/commands.md)) |

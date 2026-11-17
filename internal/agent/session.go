@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
@@ -122,6 +123,57 @@ func SessionCwd(path string) (string, error) {
 	h, err := readHeader(line)
 
 	return h.Cwd, err
+}
+
+// SessionInfo describes a transcript for the /resume picker.
+type SessionInfo struct {
+	Path string
+	Cwd  string
+	// Modified is when a record last reached the transcript.
+	Modified time.Time
+	// First is the first question of the conversation since the last /new,
+	// and Questions counts the messages the user sent in it.
+	First     string
+	Questions int
+}
+
+// ID is the transcript's file stem, as Session.ID names it.
+func (i SessionInfo) ID() string {
+	return strings.TrimSuffix(filepath.Base(i.Path), ".jsonl")
+}
+
+// ReadSessionInfo summarizes the transcript at path, failing for one this tau
+// cannot continue.
+func ReadSessionInfo(path string) (SessionInfo, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	h, err := readHeader(line)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	messages, err := loadMessages(bytes.NewReader(data))
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	s := SessionInfo{Path: path, Cwd: h.Cwd, Modified: info.ModTime()}
+	for _, m := range messages {
+		if m.Role != openai.RoleUser {
+			continue
+		}
+		if s.Questions == 0 {
+			s.First = m.Text
+		}
+		s.Questions++
+	}
+
+	return s, nil
 }
 
 func readHeader(line []byte) (header, error) {

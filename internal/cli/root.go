@@ -98,6 +98,10 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	cwd, hidden := launchDir()
 
+	if cfg.resumeSession && !interactive {
+		return fail(stderr, 2, "--resume picks a session at the prompt, which needs a terminal: use -c to continue the newest")
+	}
+
 	var (
 		session *agent.Session
 		history []openai.Message
@@ -115,28 +119,26 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else {
 		session = agent.NewSession(newSessionPath(), cfg.model, cwd)
 	}
-	defer func() { _ = session.Close() }()
+
+	// A hidden launch directory leaves nothing to edit, and neither does one
+	// that holds $HOME, which the sandbox keeps read-only too.
+	editable := !cfg.readOnly && !hidden && fsutil.Editable(cwd)
+	if !cfg.readOnly && !hidden && !editable {
+		notices = append(notices, "read-only: "+cwd+" holds your home directory, so tau does not write it")
+	}
 
 	// The lock keeps another tau from pruning this session's snapshots and
-	// scratch, and from continuing it at the same time. A lock that cannot be
-	// taken for any other reason costs only that protection.
-	lock, err := lockSession(fsutil.SnapshotRoot(), session.ID())
-	if errors.Is(err, errSessionInUse) {
+	// scratch, and from continuing it at the same time.
+	ws, err := openWorkspace(session, history, cwd, editable, hidden)
+	if err != nil {
+		_ = session.Close()
 		return fail(stderr, 2, fmt.Sprintf("session %s is open in another tau: continue it there, or start a new one without -c", session.ID()))
 	}
-	// Deferred ahead of the snapshots' removal, so it is released after it.
-	defer lock.release()
+	// /resume replaces ws, so the session closed at exit is the one open then.
+	defer func() { ws.close() }()
 
-	scratch := fsutil.ScratchDir(session.ID())
 	pruneScratch(fsutil.ScratchRoot(), fsutil.SnapshotRoot(), session.ID(), time.Now())
 	pruneSnapshots(fsutil.SnapshotRoot(), time.Now())
-	if hidden {
-		// tau starts in its state directory when the launch directory is
-		// hidden; scratch is the better place for a relative path to land.
-		if err := os.MkdirAll(scratch, 0o700); err == nil {
-			_ = os.Chdir(scratch)
-		}
-	}
 
 	visible := cwd
 	if hidden {
@@ -162,49 +164,57 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// A hidden launch directory leaves nothing to edit, and neither does one
-	// that holds $HOME, which the sandbox keeps read-only too.
-	var changes *change.Set
-	editable := !cfg.readOnly && !hidden && fsutil.Editable(cwd)
-	if !cfg.readOnly && !hidden && !editable {
-		notices = append(notices, "read-only: "+cwd+" holds your home directory, so tau does not write it")
-	}
-	if editable {
-		snapshots := fsutil.SnapshotDir(session.ID())
-		// The snapshots only serve this process: what is pending is not
-		// recorded, so a continued session starts with nothing to review.
-		defer func() { _ = os.RemoveAll(snapshots) }()
-		changes = change.New(cwd, snapshots)
-	}
+	agentFor := func(w *workspace) func(agent.Events, tool.Asker) *agent.Agent {
+		return func(events agent.Events, ask tool.Asker) *agent.Agent {
+			opts := agent.Config{
+				Cwd:      visible,
+				Scratch:  w.scratch,
+				Editable: editable,
+				Skills:   cat.Section(),
+				Events:   events,
+				Session:  w.session,
+			}
+			if w.changes != nil {
+				opts.Turn = w.changes
+			}
+			a := newAgent(cfg, opts, ask)
+			a.Restore(w.history)
 
-	makeAgent := func(events agent.Events, ask tool.Asker) *agent.Agent {
-		opts := agent.Config{
-			Cwd:      visible,
-			Scratch:  scratch,
-			Editable: editable,
-			Skills:   cat.Section(),
-			Events:   events,
-			Session:  session,
+			return a
 		}
-		if changes != nil {
-			opts.Turn = changes
-		}
-		a := newAgent(cfg, opts, ask)
-		a.Restore(history)
-
-		return a
 	}
 
 	if interactive {
 		err := tui.Run(tui.Options{
-			NewAgent:        makeAgent,
+			NewAgent:        agentFor(ws),
 			Model:           cfg.model,
 			ReasoningEffort: cfg.effort,
 			Notices:         notices,
 			History:         history,
 			First:           question,
-			Changes:         changes,
+			Changes:         ws.changes,
 			Catalog:         cat,
+			Pick:            cfg.resumeSession,
+			Sessions: func() ([]agent.SessionInfo, error) {
+				return resumableSessions(cwd, ws.session.ID())
+			},
+			Resume: func(path string) (tui.Resumed, error) {
+				next, history, err := agent.OpenSession(path)
+				if err != nil {
+					return tui.Resumed{}, err
+				}
+				// The new session is taken before the old one is let go, so a
+				// session that cannot be had leaves the current one as it was.
+				w, err := openWorkspace(next, history, cwd, editable, hidden)
+				if err != nil {
+					_ = next.Close()
+					return tui.Resumed{}, err
+				}
+				ws.close()
+				ws = w
+
+				return tui.Resumed{NewAgent: agentFor(ws), History: history, Changes: ws.changes}, nil
+			},
 		})
 		// A signal ended the prompt; like an interrupt, it gets no diagnostic.
 		var stopped *tui.SignalError
@@ -227,12 +237,12 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	sink, finish := onceSink(stdout, stderr)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
-	err = makeAgent(sink, nil).Run(ctx, question)
+	err = agentFor(ws)(sink, nil).Run(ctx, question)
 	outputErr := finish()
 	if outputErr != nil {
 		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
 	}
-	reportChanges(changes, stderr)
+	reportChanges(ws.changes, stderr)
 	switch {
 	case errors.Is(err, context.Canceled):
 		return signalStatus(caught())

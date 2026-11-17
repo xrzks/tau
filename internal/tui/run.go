@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
 )
+
+// stallAfter is how long the run may go without a word from the model before
+// the indicator stops claiming to work. It is long enough for a slow first
+// token and short enough to tell the user that a stream has died.
+const stallAfter = 20 * time.Second
 
 // runner is the run in flight: whether there is one, and how to cancel it.
 type runner struct {
@@ -44,6 +50,9 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.runs++
 	m.answer.Reset()
 	m.runStarted = time.Now()
+	m.lastEvent = m.runStarted
+	m.received = 0
+	m.toolCalls = 0
 	m.input.Placeholder = busyPlaceholder
 	m.log.follow()
 	m.resizeInput()
@@ -72,23 +81,29 @@ type sink struct{ m *model }
 
 var _ agent.Sink = sink{}
 
-func (s sink) Text(text string) { s.m.answer.WriteString(text) }
+func (s sink) Text(text string) {
+	s.m.answer.WriteString(text)
+	s.m.received += utf8.RuneCountInString(text)
+}
 
 func (s sink) Call(c agent.Call) {
 	m := s.m
 	if !c.Started {
+		if m.toolCalls > 0 {
+			m.toolCalls--
+		}
+		m.settleCall()
 		// The result goes back to the model, which thinks again before it
 		// produces anything.
 		m.status = "thinking"
 
 		return
 	}
+	// The call's own line carries the spinner while it runs, so the status row
+	// stays off the screen and the command is not said twice.
+	m.toolCalls++
 	m.flushAnswer()
 	m.printCall(c)
-	m.status = printable(c.Part.Name)
-	if c.Summary != "" {
-		m.status += ": " + printable(c.Summary)
-	}
 }
 
 func (s sink) Notice(n agent.Notice) {
@@ -127,6 +142,9 @@ func (s sink) Done(err error) {
 	}
 	m.run.end()
 	m.runStarted = time.Time{}
+	m.lastEvent = time.Time{}
+	m.settleCalls()
+	m.toolCalls = 0
 	m.input.Placeholder = idlePlaceholder
 	// A cancelled run ends the asker's wait without an answer, so its pane is
 	// dropped here rather than by its finish.
@@ -144,6 +162,11 @@ func (s sink) Done(err error) {
 // handleEvent applies one event. A run's end sends the next follow-up, or
 // leaves when a quit waited for it.
 func (m *model) handleEvent(e agent.Event) tea.Cmd {
+	// Every event is word from the run, so it resets the stall clock. A run
+	// that ends clears it with the rest of its state.
+	if m.run.busy() && e.Kind != agent.EventDone {
+		m.lastEvent = time.Now()
+	}
 	e.Present(sink{m: m})
 	if e.Kind == agent.EventDone {
 		if m.quitting {

@@ -28,6 +28,8 @@ type config struct {
 	system   string
 	// continueSession adopts the newest transcript recorded in this directory.
 	continueSession bool
+	// resumeSession opens the /resume picker as the prompt comes up.
+	resumeSession bool
 	// readOnly keeps the launch directory read-only and withholds the editing
 	// tools.
 	readOnly bool
@@ -73,6 +75,7 @@ func newCommand(version string, cfg *config, stderr io.Writer, runner func(confi
 			"   sandbox flags, before any other flag: --no-cwd, --no-sandbox, --dry-run",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "continue", Aliases: []string{"c"}, Destination: &cfg.continueSession, Usage: "continue the newest session in this directory"},
+			&cli.BoolFlag{Name: "resume", Aliases: []string{"r"}, Destination: &cfg.resumeSession, Usage: "pick a session in this directory to continue"},
 			&cli.StringFlag{Name: "reasoning-effort", Aliases: []string{"e"}, Destination: &cfg.effort, Usage: "thinking level: low, high or max (default low; overrides TAU_REASONING_EFFORT)"},
 			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: the current directory stays read-only (implied by --no-cwd)"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
@@ -120,6 +123,9 @@ func (cfg *config) resolve() error {
 	}
 	if !validReasoningEffort(cfg.effort) {
 		return fmt.Errorf("reasoning effort must be low, high or max, got %q", cfg.effort)
+	}
+	if cfg.continueSession && cfg.resumeSession {
+		return fmt.Errorf("-c continues the newest session and -r picks one: pass one of them")
 	}
 
 	cfg.apiKey = os.Getenv("DEEPSEEK_API_KEY")

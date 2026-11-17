@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -300,7 +301,7 @@ func TestThinkingShowsInTheTranscript(t *testing.T) {
 	// Once the answer streams, the answer ends the transcript above the status,
 	// which says what the model is doing.
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "42"})
-	if got, want := lastRow(m), spinnerFrames[1]+" writing"; got != want {
+	if got, want := lastRow(m), spinnerFrames[1]+" writing · ↓ 2"; got != want {
 		t.Fatalf("last row = %q, want the model writing", got)
 	}
 	if got := ansi.Strip(m.View().Content); strings.Contains(got, "thinking") {
@@ -308,27 +309,120 @@ func TestThinkingShowsInTheTranscript(t *testing.T) {
 	}
 }
 
-func TestStatusRowNamesTheStep(t *testing.T) {
+// A tool call spins on the line it was announced on, so the command is said
+// once: the call line is the run's status while the tool runs.
+func TestRunningCallSpinsOnItsOwnLine(t *testing.T) {
 	m := testModel(t)
 	m.run.begin(t.Context())
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "go version", Started: true}})
 
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" bash: go version"; got != want {
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" bash go version"; got != want {
 		t.Fatalf("last row = %q, want the call the run is on", got)
+	}
+	if got := ansi.Strip(m.View().Content); strings.Count(got, "go version") != 1 {
+		t.Fatalf("view = %q, want the command once", got)
 	}
 	if got := ansi.Strip(m.bottomView()); strings.Contains(got, "bash") {
 		t.Fatalf("bottom = %q, want the step under the transcript", got)
 	}
 
-	// Once the call is answered and the answer streams, the answer ends the
-	// transcript and the status under it says the model is writing.
+	// When the call ends, its mark settles and the status row says the model
+	// is thinking again.
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}}})
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "● bash go version") {
+		t.Fatalf("view = %q, want the call at rest", got)
+	}
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" thinking"; got != want {
+		t.Fatalf("last row = %q, want the model thinking", got)
+	}
+
+	// Once the answer streams, the answer ends the transcript and the status
+	// under it says the model is writing.
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "go1.27"})
 	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "go1.27") {
 		t.Fatalf("view = %q, want the streamed answer", got)
 	}
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing"; got != want {
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing · ↓ 6"; got != want {
 		t.Fatalf("last row = %q, want the model writing", got)
+	}
+}
+
+// A batch of calls spins every line it announced, and each settles as its own
+// result arrives.
+func TestParallelCallsSpinUntilTheyFinish(t *testing.T) {
+	m := testModel(t)
+	m.run.begin(t.Context())
+	for _, id := range []string{"c1", "c2"} {
+		m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{ID: id, Name: "bash"}, Started: true}})
+	}
+	if got := ansi.Strip(m.View().Content); strings.Count(got, spinnerFrames[m.spinner]) != 2 {
+		t.Fatalf("view = %q, want a spinner on each running call", got)
+	}
+
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{ID: "c1", Name: "bash"}}})
+	got := ansi.Strip(m.View().Content)
+	if n := strings.Count(got, spinnerFrames[m.spinner]); n != 1 {
+		t.Fatalf("view = %q, want the finished call settled, found %d spinners", got, n)
+	}
+	if !strings.Contains(got, "● bash") {
+		t.Fatalf("view = %q, want the finished call at rest", got)
+	}
+}
+
+// The status line counts what the stream delivered, so a live run shows
+// progress the clock cannot fake.
+func TestStatusRowCountsStreamedCharacters(t *testing.T) {
+	m := testModel(t)
+	m.startRun("")
+	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "héllo"})
+
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing · ↓ 5"; got != want {
+		t.Fatalf("last row = %q, want %q", got, want)
+	}
+}
+
+// A stream that goes quiet freezes and dims the spinner and says how long it
+// has been since the last token, so a dead stream cannot pass for a busy one.
+func TestStatusRowDetectsAStall(t *testing.T) {
+	m := testModel(t)
+	m.startRun("")
+	m.lastEvent = time.Now().Add(-stallAfter - time.Second)
+	frame := m.spinner
+
+	if _, cmd := m.Update(spinnerTickMsg{run: m.runs}); cmd == nil {
+		t.Fatal("the stalled run's tick stopped")
+	}
+	if m.spinner != frame {
+		t.Fatalf("spinner advanced to %d while stalled, want it frozen at %d", m.spinner, frame)
+	}
+	got := lastRow(m)
+	if !strings.Contains(got, spinnerFrames[frame]+" waiting on model") {
+		t.Fatalf("last row = %q, want the frozen spinner and the wait", got)
+	}
+	if !strings.Contains(got, "since last token") {
+		t.Fatalf("last row = %q, want the time since the last token", got)
+	}
+
+	// One event is enough to bring the indicator back.
+	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "late"})
+	if m.stalled() {
+		t.Fatal("the run still reads as stalled after an event")
+	}
+	if got := lastRow(m); !strings.Contains(got, "writing") {
+		t.Fatalf("last row = %q, want the run working again", got)
+	}
+}
+
+// A quiet model during a tool call is not a stall: the tool is what is
+// running, and the stream has nothing to say until it returns.
+func TestToolCallIsNotAStall(t *testing.T) {
+	m := testModel(t)
+	m.startRun("")
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Started: true}})
+	m.lastEvent = time.Now().Add(-stallAfter - time.Second)
+
+	if m.stalled() {
+		t.Fatal("a running tool call reads as a stalled stream")
 	}
 }
 
@@ -502,10 +596,10 @@ func TestCommandMenuCompletes(t *testing.T) {
 		rest, ok := strings.CutPrefix(strings.TrimLeft(l, " "), "› /re")
 		return ok && (strings.TrimSpace(rest) == "" || strings.TrimSpace(rest) == "test-model · low")
 	})
-	if prompt < 2 {
+	if prompt < 3 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}
-	release, review := lines[prompt-2], lines[prompt-1]
+	release, review := lines[prompt-3], lines[prompt-2]
 	if !strings.Contains(release, "/release  skill  cut a release") || !strings.HasSuffix(review, "review a change") ||
 		strings.Contains(review, "skill") {
 		t.Fatalf("menu = %q, want the skill tagged and the command not", lines)
@@ -514,6 +608,8 @@ func TestCommandMenuCompletes(t *testing.T) {
 	if column(release, "cut") != column(review, "review a") {
 		t.Fatalf("menu = %q, want the descriptions in one column", lines)
 	}
+	// The built-in /resume comes first, so /review is two rows down.
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.handleKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.handleKey(typeKey("tab"))
 	if got := m.input.Value(); got != "/review " {

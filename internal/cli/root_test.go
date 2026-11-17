@@ -48,6 +48,7 @@ func TestMainHelpDescribesTau(t *testing.T) {
 		"tau [flags] [question...]",
 		"requires DEEPSEEK_API_KEY",
 		"--continue, -c",
+		"--resume, -r",
 		"--reasoning-effort string, -e string",
 		"default low",
 		"--no-cwd",
@@ -57,7 +58,7 @@ func TestMainHelpDescribesTau(t *testing.T) {
 			t.Fatalf("usage missing %q:\n%s", want, stderr)
 		}
 	}
-	for _, removed := range []string{"-p ", "--resume", "--context-budget", "--compact-model", "--tmp"} {
+	for _, removed := range []string{"-p ", "--context-budget", "--compact-model", "--tmp"} {
 		if strings.Contains(stderr, removed) {
 			t.Fatalf("usage still advertises %q:\n%s", removed, stderr)
 		}
@@ -239,7 +240,7 @@ func TestInvalidReasoningEffortIsUsageError(t *testing.T) {
 
 func TestMainRejectsRemovedFlags(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "")
-	for _, args := range [][]string{{"-p", "hi"}, {"--resume", "x"}, {"--context-budget", "1"}, {"--compact-model", "m"}} {
+	for _, args := range [][]string{{"-p", "hi"}, {"--context-budget", "1"}, {"--compact-model", "m"}} {
 		code, stdout, stderr := once(t, "", args...)
 		if code != 2 || !strings.Contains(stderr, "flag provided but not defined") {
 			t.Fatalf("%q: exit = %d, stderr = %q", args, code, stderr)

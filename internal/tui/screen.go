@@ -9,6 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/xrzks/tau/internal/agent"
 )
 
 // gutter is the blank columns kept on either side of the transcript.
@@ -21,16 +23,27 @@ const wheelRows = 1
 // width changes, so a resize reflows the answers instead of cutting them.
 type entry struct {
 	render func(width int) []string
-	width  int
-	lines  []string
+	// live marks a row that changes with the run, such as a call's spinner,
+	// so it is laid out again every frame while the rows around it stay
+	// cached.
+	live  bool
+	width int
+	lines []string
 }
 
 func (e *entry) layout(width int) []string {
-	if e.lines == nil || e.width != width {
+	if e.lines == nil || e.width != width || e.live {
 		e.lines, e.width = e.render(width), width
 	}
 
 	return e.lines
+}
+
+// settle stops a live entry from being laid out again and drops the frame it
+// last drew, so the next layout draws it at rest.
+func (e *entry) settle() {
+	e.live = false
+	e.lines = nil
 }
 
 // transcript is the conversation as the screen shows it, and where the view
@@ -45,6 +58,15 @@ type transcript struct {
 
 func (t *transcript) add(render func(width int) []string) {
 	t.entries = append(t.entries, &entry{render: render})
+}
+
+// addLive adds an entry that is laid out again on every frame, for a row the
+// run keeps changing.
+func (t *transcript) addLive(render func(width int) []string) *entry {
+	e := &entry{render: render, live: true}
+	t.entries = append(t.entries, e)
+
+	return e
 }
 
 // rows lays every entry out at width.
@@ -85,7 +107,7 @@ func (m *model) rows() []string {
 	if m.answer.Len() > 0 {
 		rows = append(rows, m.live.render(m.answer.String(), width)...)
 	}
-	if m.run.busy() {
+	if m.run.busy() && m.toolCalls == 0 {
 		rows = append(rows, m.statusRow(width))
 	}
 
@@ -160,6 +182,9 @@ func (m *model) bottomView() string {
 	if m.ask.open {
 		return strings.Join([]string{m.rule(colOverlay), m.ask.view(), m.footer()}, "\n")
 	}
+	if m.picker.open {
+		return m.pickerView()
+	}
 	var rows []string
 	rows = append(rows, m.queuedLines()...)
 	if menu := m.menuView(); menu != "" {
@@ -168,7 +193,7 @@ func (m *model) bottomView() string {
 	if line := m.pendingLine(); line != "" {
 		rows = append(rows, line)
 	}
-	rows = append(rows, m.inputBox())
+	rows = append(rows, "", m.inputBox())
 
 	return strings.Join(rows, "\n")
 }
@@ -178,10 +203,51 @@ func (m *model) rule(c color.Color) string {
 	return lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("─", max(1, m.width)))
 }
 
+// callRow is a tool call in the transcript that is still running. Its mark
+// spins and its time counts until the call finishes; the entry it was printed
+// in is live, so each frame redraws it.
+type callRow struct {
+	call    agent.Call
+	started time.Time
+	entry   *entry
+	running bool
+}
+
+// callLine is one tool call: its mark, its name and what it was called with.
+// A call that is still running takes the spinner as its mark and counts its
+// time, so the line the command was announced on is also the line that says it
+// is still going.
+func (m *model) callLine(row *callRow, width int) string {
+	mark := "● "
+	if row.running {
+		mark = spinnerFrames[m.spinner] + " "
+	}
+	line := styleCallMark.Render(mark) + styleCallName.Render(printable(row.call.Part.Name))
+	if row.call.Summary != "" {
+		line += " " + styleCallArgs.Render(printable(row.call.Summary))
+	}
+	if row.running {
+		if d := time.Since(row.started); d >= time.Second {
+			line += styleCallArgs.Render(" · " + elapsed(d))
+		}
+	}
+
+	return ansi.Truncate(line, max(1, width), "…")
+}
+
 // statusRow says what the run is doing and for how long, on the line under the
 // answer: the spinner, then the step the run reported, or "writing" once text
-// streams.
+// streams. A running tool call spins on its own line in the transcript, so it
+// is not repeated here. A run that has heard nothing for stallAfter says so
+// instead, with a frozen spinner, because the clock keeps ticking whether or
+// not the model does.
 func (m *model) statusRow(width int) string {
+	if m.stalled() {
+		line := styleStalled.Render(spinnerFrames[m.spinner] + " waiting on model")
+		line += styleCallArgs.Render(" · " + elapsed(time.Since(m.lastEvent)) + " since last token")
+
+		return ansi.Truncate(line, max(1, width), "…")
+	}
 	line := styleIndicator.Render(spinnerFrames[m.spinner] + " " + m.statusText())
 	// The timer only comes on once it says something: a run that just started
 	// is not slower for being "0s" old.
@@ -190,8 +256,24 @@ func (m *model) statusRow(width int) string {
 			line += styleCallArgs.Render(" · " + elapsed(d))
 		}
 	}
+	// The count comes from the stream, so a growing one is evidence the model
+	// is alive where the spinner alone only proves the UI loop is.
+	if m.received > 0 {
+		line += styleCallArgs.Render(fmt.Sprintf(" · ↓ %d", m.received))
+	}
 
 	return ansi.Truncate(line, max(1, width), "…")
+}
+
+// stalled reports whether the run has gone quiet for long enough that the
+// spinner would be lying. A tool that is running keeps the model quiet by
+// design, so its time is not counted as a stall.
+func (m *model) stalled() bool {
+	if !m.run.busy() || m.toolCalls > 0 || m.lastEvent.IsZero() {
+		return false
+	}
+
+	return time.Since(m.lastEvent) >= stallAfter
 }
 
 // statusText is the step the run is on. Text streaming means the model is past

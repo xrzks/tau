@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/fsutil"
 )
 
@@ -158,5 +161,89 @@ func TestSessionLockIsReleasedAtExit(t *testing.T) {
 	locks, _ := filepath.Glob(filepath.Join(fsutil.SnapshotRoot(), "*"+lockSuffix))
 	if len(locks) != 0 {
 		t.Fatalf("locks left behind: %q", locks)
+	}
+}
+
+// /resume offers this directory's sessions with a conversation, the most
+// recently used first, and not the one running.
+func TestResumableSessions(t *testing.T) {
+	cliEnv(t)
+	old := writeSession(t, "20261028T120000.000-1", "/work", `{"role":"user","text":"older"}`)
+	writeSession(t, "20261029T120000.000-2", "/work", `{"role":"user","text":"newer"}`, `{"role":"assistant","text":"ok"}`)
+	writeSession(t, "20261030T120000.000-3", "/work", `{"role":"user","text":"running"}`)
+	writeSession(t, "20261031T120000.000-4", "/elsewhere", `{"role":"user","text":"elsewhere"}`)
+	writeSession(t, "20261101T120000.000-5", "/work", `{"role":"user","text":"gone"}`, `{"type":"new"}`)
+	// The older session was used last.
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(old, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resumableSessions("/work", "20261030T120000.000-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firsts []string
+	for _, s := range got {
+		firsts = append(firsts, s.First)
+	}
+	if strings.Join(firsts, ",") != "older,newer" {
+		t.Fatalf("sessions = %q, want older then newer", firsts)
+	}
+}
+
+// Switching takes the new session's lock before it lets the old one go, and a
+// session open elsewhere leaves the current one as it was.
+func TestWorkspaceSwitch(t *testing.T) {
+	cliEnv(t)
+	cwd := t.TempDir()
+	path := writeSession(t, "20261028T120000.000-1", cwd, `{"role":"user","text":"earlier"}`)
+	cur, err := openWorkspace(agent.NewSession(filepath.Join(fsutil.SessionDir(), "20261029T120000.000-2.jsonl"), "m", cwd), nil, cwd, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	held, err := lockSession(fsutil.SnapshotRoot(), "20261028T120000.000-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := agent.OpenSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openWorkspace(next, nil, cwd, true, false); !errors.Is(err, errSessionInUse) {
+		t.Fatalf("err = %v, want the session refused while another tau holds it", err)
+	}
+	held.release()
+
+	w, err := openWorkspace(next, nil, cwd, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.close()
+	defer w.close()
+	if w.changes == nil || w.scratch != fsutil.ScratchDir("20261028T120000.000-1") {
+		t.Fatalf("workspace = %+v, want the resumed session's scratch and changes", w)
+	}
+	if _, err := os.Stat(filepath.Join(fsutil.SnapshotRoot(), "20261029T120000.000-2"+lockSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("old lock: %v, want it released", err)
+	}
+}
+
+// --resume picks at the prompt, so it has nothing to do without one, and it
+// does not combine with -c, which has already picked.
+func TestResumeFlagIsRefused(t *testing.T) {
+	cliEnv(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-r", "hi"}, "needs a terminal"},
+		{[]string{"-c", "-r", "hi"}, "pass one of them"},
+	} {
+		code, stdout, stderr := once(t, "", tc.args...)
+		if code != 2 || !strings.Contains(stderr, tc.want) || stdout != "" {
+			t.Fatalf("%q: exit = %d, stdout = %q, stderr = %q; want %q", tc.args, code, stdout, stderr, tc.want)
+		}
 	}
 }

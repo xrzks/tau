@@ -4,8 +4,8 @@ Every run that reaches a message writes its transcript to
 `$XDG_STATE_HOME/tau/sessions/` (by default `~/.local/state/tau/sessions/`) as
 one file per session, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never sends
 a message leaves no file. The first line is a header naming the layout version,
-the model and the working directory; every later line is one message, exactly
-as the model saw it:
+the model and the working directory; every later line is one message, exactly as
+the model saw it:
 
 ```json
 {"v":3,"model":"deepseek-flash","cwd":"/work"}
@@ -20,10 +20,11 @@ so sum it, never diff it. A `{"type":"new"}` line is the `/new` boundary: the
 file keeps the earlier conversation, but continuing starts again there.
 
 A transcript is an account of the work, not a copy of everything it printed: a
-tool result keeps a 1 KiB head and tail with a `[tau: transcript keeps 1024 of N
-bytes]` marker. The context the model sees during the run is never clipped. A
-transcript keeps no image data either; the read's result text names the
-picture, so a continued session carries that text without the pixels.
+tool result keeps a 1 KiB head and tail with a
+`[tau: transcript keeps 1024 of N bytes]` marker. The context the model sees
+during the run is never clipped. A transcript keeps no image data either; the
+read's result text names the picture, so a continued session carries that text
+without the pixels.
 
 ```sh
 # tokens per session
@@ -38,14 +39,18 @@ jq -r 'select(.role=="tool") | .results[] | select(.is_error) | .call_id + ": " 
 directory (the launch directory, also under `--no-cwd`) and appends to it; it
 works both at the prompt and for a one-shot answer. The prompt prints that
 session's last question and answer before it opens, so a follow-up has its
-context on screen. Model and reasoning effort come from the new invocation.
-A session still open in another tau is not continued: the two would write one
+context on screen. Model and reasoning effort come from the new invocation. A
+session still open in another tau is not continued: the two would write one
 transcript and share one set of snapshots, so tau says so and exits with
 status 2. A running session holds a lock, `snapshots/<id>.lock` in the state
 directory, which also keeps another tau from pruning its snapshots and scratch.
 Transcripts written by another version of tau are skipped. A line that does not
-parse, such as one cut short by a crash, is skipped, and a call that never got
-a result is closed with an interrupted one.
+parse, such as one cut short by a crash, is skipped, and a call that never got a
+result is closed with an interrupted one.
+
+`-r` / `--resume`, or `/resume` at the prompt, lists the other sessions
+recorded in the current directory, most recently used first; typing filters
+them and `enter` switches to the chosen one.
 
 The session's id, the file stem, also names its scratch directory,
 `$XDG_STATE_HOME/tau/scratch/<id>/`, so a continued session writes where it

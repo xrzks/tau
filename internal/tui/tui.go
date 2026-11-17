@@ -2,7 +2,7 @@
 // scrolls, over a status line while a run works and the prompt with the model
 // and its thinking level at its end. It
 // takes the alternate screen, so the terminal is left as it was when tau exits;
-// the conversation lives on in the session, which -c resumes.
+// the conversation lives on in the session, which -c and /resume continue.
 package tui
 
 import (
@@ -48,6 +48,22 @@ type Options struct {
 	Changes *change.Set
 	// Catalog is the user's commands and skills, run as /name.
 	Catalog *catalog.Catalog
+	// Pick opens the /resume picker as the prompt comes up, with First left
+	// in the prompt to send once a session is chosen.
+	Pick bool
+	// Sessions lists the sessions /resume offers, the most recently used
+	// first, and Resume switches to the one at path, closing the current one.
+	// Without them, /resume is refused.
+	Sessions func() ([]agent.SessionInfo, error)
+	Resume   func(path string) (Resumed, error)
+}
+
+// Resumed is the session /resume switched to: the agent to run it, the
+// conversation it continues and the changes it will collect.
+type Resumed struct {
+	NewAgent func(agent.Events, tool.Asker) *agent.Agent
+	History  []openai.Message
+	Changes  *change.Set
 }
 
 // thinkingLevels are the effort levels ctrl+t cycles through, in increasing
@@ -103,7 +119,10 @@ type model struct {
 	ctx  context.Context
 	opts Options
 
-	agent  *agent.Agent
+	agent *agent.Agent
+	// asker is what the agent's ask tool puts its forms through, kept for the
+	// agent /resume makes.
+	asker  tool.Asker
 	input  textarea.Model
 	width  int
 	height int
@@ -121,13 +140,26 @@ type model struct {
 	live liveRender
 	// log is the conversation on screen.
 	log transcript
-	// runStarted is when the run in flight began.
+	// runStarted is when the run in flight began, and lastEvent when the
+	// model last sent something. lastEvent is what tells a live stream from a
+	// dead one: the spinner runs on a clock, the events run on the wire.
 	runStarted time.Time
+	lastEvent  time.Time
+	// received counts the characters the model streamed in this run, so the
+	// status line can show progress the clock cannot fake.
+	received int
+	// toolCalls counts the announced calls still running. The model is quiet
+	// while a tool runs, so that quiet is not a stalled stream.
+	toolCalls int
+	// liveCalls are the call rows still running, oldest first, so the call
+	// that ends first settles its own line.
+	liveCalls []*callRow
 
 	ask      askPane
 	review   reviewPane
 	mentions mentionMenu
 	commands commandMenu
+	picker   sessionPicker
 	// report is what the user did with the last turn's changes, sent to the
 	// model ahead of the next question.
 	report string
@@ -217,7 +249,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.run.busy() || msg.run != m.runs {
 			return m, nil
 		}
-		m.spinner = (m.spinner + 1) % len(spinnerFrames)
+		// A stalled stream freezes the spinner: a glyph that keeps moving
+		// while nothing arrives would claim progress that is not happening.
+		// The tick still runs, so the wait time on the status line stays
+		// current and the spinner resumes on the next event.
+		if !m.stalled() {
+			m.spinner = (m.spinner + 1) % len(spinnerFrames)
+		}
 		return m, spinnerTick(msg.run)
 
 	case signalMsg:
@@ -246,6 +284,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.picker.open {
+		return m, nil
+	}
 
 	return m, m.updateInput(msg)
 }
@@ -272,6 +313,10 @@ func (m *model) start() tea.Cmd {
 		m.printQuestion(q)
 		m.printAnswer(a)
 	}
+	if m.opts.Pick {
+		m.input.SetValue(m.opts.First)
+		return m.openPicker("")
+	}
 	if m.opts.First == "" {
 		return nil
 	}
@@ -286,6 +331,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.review.open {
 		return m.reviewKey(msg)
+	}
+	if m.picker.open {
+		return m.pickerKey(msg)
 	}
 	if m.mentionKey(msg.String()) || m.commandKey(msg.String()) {
 		return nil
@@ -429,6 +477,11 @@ func (m *model) submit(text string) tea.Cmd {
 		return m.quit()
 	case name == "/changes":
 		return m.openChanges()
+	case name == "/resume":
+		if m.opts.Changes != nil && m.opts.Changes.Len() > 0 {
+			return m.refuse("keep or revert the changed files with /changes before resuming another session", text)
+		}
+		return m.openPicker(rest)
 	case name == "/new":
 		m.agent.Reset()
 		m.report = ""
@@ -485,6 +538,7 @@ var builtins = []catalog.Entry{
 	{Name: "exit", Description: "quit"},
 	{Name: "new", Description: "clear the screen and start over"},
 	{Name: "quit", Description: "quit"},
+	{Name: "resume", Description: "continue an earlier session in this directory"},
 }
 
 // commandEntries are the built-ins, then the catalog's entries that they do
@@ -700,15 +754,37 @@ func (m *model) printAnswer(text string) {
 
 // printCall records a tool call in the transcript as it starts, so the steps
 // behind an answer stay visible above it. Consecutive calls print as one block.
+// An announced call keeps spinning on its own line until it finishes.
 func (m *model) printCall(c agent.Call) {
 	// The name and summary are the model's words, so they are cleaned like its
 	// answer.
-	line := styleCallMark.Render("● ") + styleCallName.Render(printable(c.Part.Name))
-	if c.Summary != "" {
-		line += " " + styleCallArgs.Render(printable(c.Summary))
+	row := &callRow{call: c, started: time.Now(), running: c.Started}
+	row.entry = m.log.addLive(func(width int) []string {
+		return []string{m.callLine(row, width)}
+	})
+	if c.Started {
+		m.liveCalls = append(m.liveCalls, row)
 	}
-	m.printFunc(func(width int) []string { return []string{ansi.Truncate(line, width, "…")} })
 	m.inCalls = true
+}
+
+// settleCall ends the oldest running call's line: its mark goes back to ● and
+// it stops counting, leaving the step itself in the transcript.
+func (m *model) settleCall() {
+	if len(m.liveCalls) == 0 {
+		return
+	}
+	row := m.liveCalls[0]
+	m.liveCalls = m.liveCalls[1:]
+	row.running = false
+	row.entry.settle()
+}
+
+// settleCalls ends every running call, for a run that is over.
+func (m *model) settleCalls() {
+	for len(m.liveCalls) > 0 {
+		m.settleCall()
+	}
 }
 
 // closeCalls ends a block of tool calls with a blank line.
@@ -763,7 +839,8 @@ func Run(opts Options) error {
 	// tau handles the signals itself: bubbletea's handler would leave at once,
 	// with the run and its commands still going.
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())), tea.WithoutSignalHandler())
-	m.agent = opts.NewAgent(m.events.push, asker(p))
+	m.asker = asker(p)
+	m.agent = opts.NewAgent(m.events.push, m.asker)
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, StopSignals...)
