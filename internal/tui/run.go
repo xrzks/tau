@@ -55,7 +55,6 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.toolCalls = 0
 	m.input.Placeholder = busyPlaceholder
 	m.log.follow()
-	m.resizeInput()
 
 	ctx := m.run.begin(m.ctx)
 	a := m.agent

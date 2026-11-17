@@ -120,11 +120,7 @@ func (m *model) scrollBy(n int) {
 	total, height := len(m.rows()), m.viewportHeight()
 	last := max(0, total-height)
 	top := clamp(m.log.viewTop(total, height)+n, 0, last)
-	scrolled := m.log.scrolled
 	m.log.top, m.log.scrolled = top, top < last
-	if m.log.scrolled != scrolled {
-		m.resizeInput()
-	}
 }
 
 // screenHeight is the rows the screen has.
@@ -306,7 +302,7 @@ func (m *model) inputBox() string {
 	}
 
 	width := max(1, m.width)
-	label = ansi.Truncate(label, max(1, width-gutter-1), "…")
+	label = ansi.Truncate(label, max(1, m.labelRoom()-1), "…")
 	col := max(1, width-1-ansi.StringWidth(label))
 	lines := strings.Split(box, "\n")
 	last := lines[len(lines)-1]
@@ -321,8 +317,8 @@ func (m *model) inputBox() string {
 	return strings.Join(lines, "\n")
 }
 
-// resizeInput lays the prompt out for the screen and the label it carries. It
-// is called wherever either changes, so that drawing only draws.
+// resizeInput lays the prompt out for the screen and the session it carries.
+// It is called wherever either changes, so that drawing only draws.
 func (m *model) resizeInput() {
 	m.input.SetWidth(m.inputWidth())
 }
@@ -330,22 +326,30 @@ func (m *model) resizeInput() {
 // inputWidth is the prompt's width: the screen less its gutters and the room
 // the session takes at the end of its last line.
 func (m *model) inputWidth() int {
-	width := max(1, m.width)
-	reserve := ansi.StringWidth(m.promptLabel()) + gutter
-	if reserve > width/2 {
-		reserve = width / 2
-	}
-
-	return max(1, width-2*gutter-reserve)
+	return max(1, max(1, m.width)-2*gutter-m.labelRoom())
 }
 
-// promptLabel is the session at the end of the prompt. While the view is
-// scrolled away from the end, a downward arrow comes first, which is why new
-// output does not show.
+// labelRoom is the columns kept at the end of the prompt's last line for the
+// label and the space after it, at most half the screen; the prompt's own
+// gutter is the gap before it. It is sized for the label with its arrow
+// whether the view is scrolled or not, so the arrow coming and going does not
+// reflow what was typed.
+func (m *model) labelRoom() int {
+	room := ansi.StringWidth(scrollMark) + ansi.StringWidth(m.sessionLabel()) + 1
+
+	return min(room, max(1, m.width)/2)
+}
+
+// scrollMark comes first in the prompt's label while the view is scrolled away
+// from the end, which is why new output does not show.
+const scrollMark = "↓ · "
+
+// promptLabel is the session at the end of the prompt, after the scroll mark
+// while the view is scrolled.
 func (m *model) promptLabel() string {
 	label := m.sessionLabel()
 	if m.log.scrolled {
-		label = styleCallArgs.Render("↓ · ") + label
+		label = styleCallArgs.Render(scrollMark) + label
 	}
 
 	return label

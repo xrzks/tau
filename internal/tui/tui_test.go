@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -88,7 +87,7 @@ func testModelWith(t *testing.T, p *scriptProvider) *model {
 		Model:    "test",
 		Events:   func(e agent.Event) { m.handleEvent(e) },
 	})
-	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 
 	return m
 }
@@ -181,8 +180,8 @@ func TestLongCallIsTruncated(t *testing.T) {
 	m.printCall(agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: strings.Repeat("x", 200), Started: true})
 
 	lines := printed(m)
-	if len(lines) != 1 || ansi.StringWidth(lines[0]) > 60 || !strings.HasSuffix(lines[0], "…") {
-		t.Fatalf("call = %q, want one line cut to 60 columns", lines)
+	if width := m.renderWidth(); len(lines) != 1 || ansi.StringWidth(lines[0]) > width || !strings.HasSuffix(lines[0], "…") {
+		t.Fatalf("call = %q, want one line cut to %d columns", lines, width)
 	}
 }
 
@@ -591,12 +590,10 @@ func TestCommandMenuCompletes(t *testing.T) {
 	m.input.SetValue("/re")
 
 	// A skill is tagged, and the descriptions line up past the tag column.
+	// The prompt is the last row; the menu marks its choice with a › too.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	prompt := slices.IndexFunc(lines, func(l string) bool {
-		rest, ok := strings.CutPrefix(strings.TrimLeft(l, " "), "› /re")
-		return ok && (strings.TrimSpace(rest) == "" || strings.TrimSpace(rest) == "test-model · low")
-	})
-	if prompt < 3 {
+	prompt := len(lines) - 1
+	if !strings.HasPrefix(strings.TrimLeft(lines[prompt], " "), "› /re") || prompt < 3 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}
 	release, review := lines[prompt-3], lines[prompt-2]
@@ -720,7 +717,7 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 		},
 		First: "follow up",
 	})
-	_, cmd := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 
 	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question||old answer|" {
 		t.Fatalf("scrollback = %q", got)
@@ -810,5 +807,60 @@ func TestScrollHoldsTheViewUntilItReachesTheEnd(t *testing.T) {
 	}
 	if m.log.scrolled || !strings.Contains(ansi.Strip(m.View().Content), "new line") {
 		t.Fatal("pgdn to the end did not follow it again")
+	}
+}
+
+// The session at the end of the prompt never covers what was typed, even on a
+// screen too narrow for both, and the arrow a scrolled view adds to it does
+// not reflow the prompt.
+func TestPromptLineKeepsTheTextAndItsWidth(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 30, Height: 20})
+	for i := range 50 {
+		m.print(fmt.Sprintf("line %d", i))
+	}
+	m.input.SetValue("alpha bravo\ncharlie delta echo foxtrot")
+
+	// prompt is the prompt's rows at the foot of the screen, with what was
+	// typed in them run together.
+	prompt := func() ([]string, string) {
+		t.Helper()
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		rows := lines[len(lines)-m.input.Height():]
+		for _, row := range rows {
+			if w := ansi.StringWidth(row); w > 30 {
+				t.Fatalf("prompt row %q is %d wide, want at most the screen's 30", row, w)
+			}
+		}
+
+		return rows, strings.Join(strings.Fields(strings.Join(rows, "")), "")
+	}
+	const typed = "›alphabravocharliedeltaechofoxtrot"
+	rows, text := prompt()
+	if !strings.Contains(text, typed) {
+		t.Fatalf("prompt = %q, want all that was typed", rows)
+	}
+	width, view := m.input.Width(), m.input.View()
+
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if !m.log.scrolled {
+		t.Fatal("pgup did not scroll")
+	}
+	rows, text = prompt()
+	if !strings.Contains(text, typed) || !strings.Contains(rows[len(rows)-1], "↓") {
+		t.Fatalf("scrolled prompt = %q, want all that was typed and the arrow", rows)
+	}
+	if m.input.Width() != width || m.input.View() != view {
+		t.Fatalf("scrolling reflowed the prompt from width %d to %d", width, m.input.Width())
+	}
+
+	for range 10 {
+		m.handleKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	if rows, text = prompt(); m.log.scrolled || !strings.Contains(text, typed) || strings.Contains(rows[len(rows)-1], "↓") {
+		t.Fatalf("followed prompt = %q, want all that was typed and no arrow", rows)
+	}
+	if m.input.Width() != width {
+		t.Fatalf("following the end changed the prompt's width from %d to %d", width, m.input.Width())
 	}
 }
