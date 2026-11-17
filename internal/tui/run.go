@@ -46,6 +46,7 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.runStarted = time.Now()
 	m.input.Placeholder = busyPlaceholder
 	m.log.follow()
+	m.resizeInput()
 
 	ctx := m.run.begin(m.ctx)
 	a := m.agent

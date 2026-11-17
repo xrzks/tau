@@ -240,21 +240,112 @@ func TestSpinnerTicksFollowTheLatestRun(t *testing.T) {
 	}
 }
 
-func TestStatusLineNamesTheStep(t *testing.T) {
+// While a run works, the prompt keeps its >, and the only spinner is the one
+// leading the status row under the answer.
+func TestBusyPromptKeepsThePrompt(t *testing.T) {
+	m := testModel(t)
+	idle := ansi.Strip(m.View().Content)
+	if !strings.Contains(idle, "› "+idlePlaceholder) {
+		t.Fatalf("view = %q, want an idle prompt", idle)
+	}
+
+	m.startRun("")
+	got := ansi.Strip(m.View().Content)
+	if !strings.Contains(got, "› "+busyPlaceholder) {
+		t.Fatalf("view = %q, want the prompt to stay >", got)
+	}
+	if n := strings.Count(got, spinnerFrames[m.spinner]); n != 1 {
+		t.Fatalf("view = %q, want one spinner, found %d", got, n)
+	}
+	if !strings.HasPrefix(lastRow(m), spinnerFrames[m.spinner]+" ") {
+		t.Fatalf("last row = %q, want the spinner leading it", lastRow(m))
+	}
+
+	m.spinner = 4
+	m.Update(spinnerTickMsg{run: m.runs})
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, spinnerFrames[5]+" ") {
+		t.Fatalf("view = %q, want the next frame", got)
+	}
+}
+
+// lastRow is the transcript's last row, without styling: the line the run
+// says what it is doing on.
+func lastRow(m *model) string {
+	rows := m.rows()
+	return ansi.Strip(rows[len(rows)-1])
+}
+
+// While the model thinks, the transcript's last line says so, where the answer
+// will appear, and nothing over the prompt repeats it.
+func TestThinkingShowsInTheTranscript(t *testing.T) {
+	m := testModel(t)
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "thinking") {
+		t.Fatalf("view = %q, want no indicator when idle", got)
+	}
+
+	m.startRun("")
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" thinking"; got != want {
+		t.Fatalf("last row = %q, want %q", got, want)
+	}
+	if got := ansi.Strip(m.bottomView()); strings.Contains(got, "thinking") {
+		t.Fatalf("bottom = %q, want nothing about the run under the transcript", got)
+	}
+
+	// The ticks keep the indicator moving without changing what it says.
+	m.Update(spinnerTickMsg{run: m.runs})
+	if got, want := lastRow(m), spinnerFrames[1]+" thinking"; got != want {
+		t.Fatalf("last row = %q, want %q after a tick", got, want)
+	}
+
+	// Once the answer streams, the answer ends the transcript above the status,
+	// which says what the model is doing.
+	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "42"})
+	if got, want := lastRow(m), spinnerFrames[1]+" writing"; got != want {
+		t.Fatalf("last row = %q, want the model writing", got)
+	}
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "thinking") {
+		t.Fatalf("view = %q, want the indicator replaced by the answer", got)
+	}
+}
+
+func TestStatusRowNamesTheStep(t *testing.T) {
 	m := testModel(t)
 	m.run.begin(t.Context())
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "go version", Started: true}})
 
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "bash: go version") {
-		t.Fatalf("view = %q, want the call on the status line", got)
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" bash: go version"; got != want {
+		t.Fatalf("last row = %q, want the call the run is on", got)
+	}
+	if got := ansi.Strip(m.bottomView()); strings.Contains(got, "bash") {
+		t.Fatalf("bottom = %q, want the step under the transcript", got)
 	}
 
-	// Once the call is answered and the answer streams, it shows in the
-	// transcript and the status line says the model is writing.
+	// Once the call is answered and the answer streams, the answer ends the
+	// transcript and the status under it says the model is writing.
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}}})
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "go1.27"})
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "go1.27") || !strings.Contains(got, "writing") {
-		t.Fatalf("view = %q, want the streamed answer and the status", got)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "go1.27") {
+		t.Fatalf("view = %q, want the streamed answer", got)
+	}
+	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing"; got != want {
+		t.Fatalf("last row = %q, want the model writing", got)
+	}
+}
+
+// The status row sits under the answer, not over the prompt, so a run's step
+// pushes neither the prompt nor the panel under the transcript around.
+func TestRunStatusStaysOutOfTheBottomPanel(t *testing.T) {
+	m := testModel(t)
+	rows := len(strings.Split(m.bottomView(), "\n"))
+
+	m.startRun("")
+	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}, Summary: "go version", Started: true}})
+	bottom := ansi.Strip(m.bottomView())
+	if got := len(strings.Split(bottom, "\n")); got != rows {
+		t.Fatalf("bottom has %d rows, want %d: the run's status belongs in the transcript", got, rows)
+	}
+	if strings.Contains(bottom, "bash") {
+		t.Fatalf("bottom = %q, want no step over the prompt", bottom)
 	}
 }
 
@@ -407,11 +498,14 @@ func TestCommandMenuCompletes(t *testing.T) {
 
 	// A skill is tagged, and the descriptions line up past the tag column.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	box := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "─") })
-	if box < 2 {
+	prompt := slices.IndexFunc(lines, func(l string) bool {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(l, " "), "› /re")
+		return ok && (strings.TrimSpace(rest) == "" || strings.TrimSpace(rest) == "test-model · low")
+	})
+	if prompt < 2 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}
-	release, review := lines[box-2], lines[box-1]
+	release, review := lines[prompt-2], lines[prompt-1]
 	if !strings.Contains(release, "/release  skill  cut a release") || !strings.HasSuffix(review, "review a change") ||
 		strings.Contains(review, "skill") {
 		t.Fatalf("menu = %q, want the skill tagged and the command not", lines)
@@ -610,7 +704,7 @@ func TestScrollHoldsTheViewUntilItReachesTheEnd(t *testing.T) {
 	}
 	before := ansi.Strip(m.View().Content)
 	m.print("new line")
-	if got := ansi.Strip(m.View().Content); strings.Contains(got, "new line") || !strings.Contains(got, "scrolled up") {
+	if got := ansi.Strip(m.View().Content); strings.Contains(got, "new line") || !strings.Contains(got, "↓") {
 		t.Fatalf("view = %q, want it held where it was", got)
 	} else if got != before {
 		t.Fatalf("view moved from\n%q\nto\n%q", before, got)

@@ -77,12 +77,16 @@ func (m *model) printFunc(render func(width int) []string) {
 	m.log.add(render)
 }
 
-// rows is the transcript as it stands, with the answer streaming at its end.
+// rows is the transcript as it stands, with the answer streaming at its end
+// and, while a run is in flight, what it is doing on the line under the answer.
 func (m *model) rows() []string {
 	width := m.renderWidth()
 	rows := m.log.rows(width)
 	if m.answer.Len() > 0 {
 		rows = append(rows, m.live.render(m.answer.String(), width)...)
+	}
+	if m.run.busy() {
+		rows = append(rows, m.statusRow(width))
 	}
 
 	return rows
@@ -94,7 +98,11 @@ func (m *model) scrollBy(n int) {
 	total, height := len(m.rows()), m.viewportHeight()
 	last := max(0, total-height)
 	top := clamp(m.log.viewTop(total, height)+n, 0, last)
+	scrolled := m.log.scrolled
 	m.log.top, m.log.scrolled = top, top < last
+	if m.log.scrolled != scrolled {
+		m.resizeInput()
+	}
 }
 
 // screenHeight is the rows the screen has.
@@ -143,21 +151,24 @@ func (m *model) transcriptView(height int) string {
 	return strings.Join(out, "\n")
 }
 
-// bottomView is what sits under the transcript: the form, or the status line,
-// what waits on the run, a menu, the prompt and the footer.
+// bottomView is what sits under the transcript: the form, what waits on the
+// run, a menu, the changes waiting for review, and the prompt with the model
+// and its thinking level at its end. What the run is doing is not here: it
+// scrolls with the transcript, so it cannot be mistaken for the prompt's own
+// chrome.
 func (m *model) bottomView() string {
 	if m.ask.open {
 		return strings.Join([]string{m.rule(colOverlay), m.ask.view(), m.footer()}, "\n")
 	}
 	var rows []string
-	if m.run.busy() {
-		rows = append(rows, m.statusLine())
-	}
 	rows = append(rows, m.queuedLines()...)
 	if menu := m.menuView(); menu != "" {
 		rows = append(rows, menu)
 	}
-	rows = append(rows, m.inputBox(), m.footer())
+	if line := m.pendingLine(); line != "" {
+		rows = append(rows, line)
+	}
+	rows = append(rows, m.inputBox())
 
 	return strings.Join(rows, "\n")
 }
@@ -167,18 +178,30 @@ func (m *model) rule(c color.Color) string {
 	return lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("─", max(1, m.width)))
 }
 
-// statusLine says what the run is doing and for how long.
-func (m *model) statusLine() string {
-	status := m.status
-	if m.answer.Len() > 0 && status == "thinking" {
-		status = "writing"
-	}
-	line := strings.Repeat(" ", gutter) + styleSpinner.Render(spinnerFrames[m.spinner]) + " " + styleIndicator.Render(status)
+// statusRow says what the run is doing and for how long, on the line under the
+// answer: the spinner, then the step the run reported, or "writing" once text
+// streams.
+func (m *model) statusRow(width int) string {
+	line := styleIndicator.Render(spinnerFrames[m.spinner] + " " + m.statusText())
+	// The timer only comes on once it says something: a run that just started
+	// is not slower for being "0s" old.
 	if !m.runStarted.IsZero() {
-		line += styleCallArgs.Render(" · " + elapsed(time.Since(m.runStarted)))
+		if d := time.Since(m.runStarted); d >= time.Second {
+			line += styleCallArgs.Render(" · " + elapsed(d))
+		}
 	}
 
-	return ansi.Truncate(line, max(1, m.width), "…")
+	return ansi.Truncate(line, max(1, width), "…")
+}
+
+// statusText is the step the run is on. Text streaming means the model is past
+// its thinking and into the answer, whatever the status still says.
+func (m *model) statusText() string {
+	if m.answer.Len() > 0 && m.status == "thinking" {
+		return "writing"
+	}
+
+	return m.status
 }
 
 // elapsed is a short duration for the status line.
@@ -191,47 +214,80 @@ func elapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", s/60, s%60)
 }
 
-// inputBox is the prompt between two rules, set in on the transcript's gutter.
-// The rules light up while a run is in flight, when what is typed steers it.
+// inputBox is the prompt, set in on the transcript's gutter, with the model and
+// its thinking level at the end of its last line.
 func (m *model) inputBox() string {
-	border := colMuted
-	if m.run.busy() {
-		border = colIris
-	}
-
-	return lipgloss.NewStyle().
-		Border(lipgloss.NormalBorder(), true, false).
-		BorderForeground(border).
-		Padding(0, gutter).
-		Render(m.input.View())
-}
-
-// inputWidth is the prompt's width inside its gutters.
-func inputWidth(width int) int {
-	return max(1, width-2*gutter)
-}
-
-// footer is the session on the right: the changes waiting for review, the
-// model and its thinking level. On the left it says when the view is scrolled
-// away from the end, which is why new output does not show.
-func (m *model) footer() string {
-	session := styleCallArgs.Render(printable(m.opts.Model) + " · " + m.effort)
-	if line := m.pendingLine(); line != "" {
-		session = line + styleCallArgs.Render(" · ") + session
+	box := lipgloss.NewStyle().Padding(0, gutter).Render(m.input.View())
+	label := m.promptLabel()
+	if label == "" {
+		return box
 	}
 
 	width := max(1, m.width)
-	left := ""
-	if m.log.scrolled {
-		left = strings.Repeat(" ", gutter) + styleCallArgs.Render("scrolled up")
+	label = ansi.Truncate(label, max(1, width-gutter-1), "…")
+	col := max(1, width-1-ansi.StringWidth(label))
+	lines := strings.Split(box, "\n")
+	last := lines[len(lines)-1]
+	if pad := col - ansi.StringWidth(last); pad > 0 {
+		last += strings.Repeat(" ", pad)
+	} else if pad < 0 {
+		last = ansi.Truncate(last, max(0, col-1), "…")
+		last += strings.Repeat(" ", max(1, col-ansi.StringWidth(last)))
 	}
+	lines[len(lines)-1] = last + label + " "
+
+	return strings.Join(lines, "\n")
+}
+
+// resizeInput lays the prompt out for the screen and the label it carries. It
+// is called wherever either changes, so that drawing only draws.
+func (m *model) resizeInput() {
+	m.input.SetWidth(m.inputWidth())
+}
+
+// inputWidth is the prompt's width: the screen less its gutters and the room
+// the session takes at the end of its last line.
+func (m *model) inputWidth() int {
+	width := max(1, m.width)
+	reserve := ansi.StringWidth(m.promptLabel()) + gutter
+	if reserve > width/2 {
+		reserve = width / 2
+	}
+
+	return max(1, width-2*gutter-reserve)
+}
+
+// promptLabel is the session at the end of the prompt. While the view is
+// scrolled away from the end, a downward arrow comes first, which is why new
+// output does not show.
+func (m *model) promptLabel() string {
+	label := m.sessionLabel()
+	if m.log.scrolled {
+		label = styleCallArgs.Render("↓ · ") + label
+	}
+
+	return label
+}
+
+// sessionLabel is the model and the thinking level of the next question.
+func (m *model) sessionLabel() string {
+	return styleCallArgs.Render(printable(m.opts.Model) + " · " + m.effort)
+}
+
+// footer is the session on the right, under the form.
+func (m *model) footer() string {
+	session := m.sessionLabel()
+	if line := m.pendingLine(); line != "" {
+		session = line + styleCallArgs.Render(" · ") + session
+	}
+	width := max(1, m.width)
 	right := session + " "
-	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right)
-	if gap < 2 {
+	gap := width - ansi.StringWidth(right)
+	if gap < gutter {
 		return ansi.Truncate(strings.Repeat(" ", gutter)+session, width, "…")
 	}
 
-	return left + strings.Repeat(" ", gap) + right
+	return strings.Repeat(" ", gap) + right
 }
 
 // mouse scrolls the transcript, or the diff while /changes is open.

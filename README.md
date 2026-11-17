@@ -39,16 +39,17 @@ tau [sandbox options] [options] [question...]
 ```
 
 With a terminal on both stdin and stdout, tau takes over the window: the
-conversation fills the screen, the prompt sits between two rules at the bottom,
-and a footer gives the changed files waiting for review, the model and its
-thinking level. A question given as arguments is sent first. Each
+conversation fills the screen, the prompt sits at the bottom with the model and
+its thinking level at its end, and the line above it counts the changed files
+waiting for review. A question given as arguments is sent first. Each
 tool call is added to the conversation as it starts (`● bash uname -a`,
-`● fetch go.dev/doc`), so you see the steps behind an answer; a status line over
-the prompt says what is running and for how long, and the answer streams into
-the conversation as rendered Markdown. The prompt stays for a follow-up in the
-same conversation. The mouse wheel, `pgup` and `pgdn` scroll the conversation;
-while you are scrolled up, new output does not move the view, and scrolling back
-to the end or sending a message follows it again. Hold `option` (or `shift`,
+`● fetch go.dev/doc`), so you see the steps behind an answer; the last line of
+the conversation says what the run is doing and how long it has taken, and the answer
+streams into the conversation as rendered Markdown. The prompt stays for a
+follow-up in the same conversation. The mouse wheel, `pgup` and `pgdn` scroll the conversation;
+an arrow at the end of the prompt shows you are scrolled up, where new output
+does not move the view, and scrolling back to the end or sending a message
+follows it again. Hold `option` (or `shift`,
 depending on the terminal) to select text with the mouse.
 
 tau leaves the screen as it found it when it exits. The conversation is kept in
@@ -148,7 +149,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `esc`                                | interrupt the run, else clear the prompt                                                           |
 | `ctrl+c`                             | clear the prompt, else interrupt the run, else quit                                                |
 | `ctrl+d`                             | quit, on an empty prompt                                                                           |
-| `ctrl+t`                             | cycle the thinking level for the next question, shown in the footer                                |
+| `ctrl+t`                             | cycle the thinking level for the next question, shown at the end of the prompt                     |
 | `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
 | `/new [question]`                    | clear the screen and start over, optionally with a question                                        |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
@@ -179,7 +180,7 @@ rebuilt `dist/` or `node_modules/` is not listed, and neither are `.env*` files
 or git repositories nested in the directory: tau says once which nested
 repositories it leaves out, and edits inside them are yours to undo with their
 own git. Nothing opens when the turn
-ends: the footer counts the changes
+ends: the line above the prompt counts the changes
 (`● 2 changed files · /changes to keep or revert`). `/changes` opens a panel over
 the whole screen that lists the files with the selected one's diff under it; the
 mouse wheel scrolls the diff. Only what you decide goes into the conversation;

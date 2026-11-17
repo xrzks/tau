@@ -1,5 +1,6 @@
 // Package tui is tau's full-screen front end: the conversation in a view that
-// scrolls, over a status line while a run works, the prompt and a footer. It
+// scrolls, over a status line while a run works and the prompt with the model
+// and its thinking level at its end. It
 // takes the alternate screen, so the terminal is left as it was when tau exits;
 // the conversation lives on in the session, which -c resumes.
 package tui
@@ -53,15 +54,15 @@ type Options struct {
 // order.
 var thinkingLevels = []string{"low", "high", "max"}
 
-// spinnerFrames drive the status line.
+// spinnerFrames drive the prompt while a run works.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const spinnerInterval = 100 * time.Millisecond
 
 // The prompt's placeholder says what typing does: ask, or steer the run.
 const (
-	idlePlaceholder = "ask anything · / for commands · @ for files"
-	busyPlaceholder = "steer the run, or tab to queue a follow-up"
+	idlePlaceholder = "ask anything · / commands · @ files"
+	busyPlaceholder = "steer the run, or tab to queue"
 )
 
 // fallbackWidth is used before the terminal has reported its size.
@@ -156,24 +157,28 @@ func newModel(ctx context.Context, opts Options) *model {
 	in.MaxHeight = 8
 	in.MaxContentHeight = 10000
 	in.SetStyles(inputStyles())
-	in.SetPromptFunc(2, func(info textarea.PromptInfo) string {
-		if info.LineNumber == 0 {
-			return "› "
-		}
-
-		return "  "
-	})
 	in.Placeholder = idlePlaceholder
 	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	in.Focus()
 
-	return &model{
+	m := &model{
 		ctx:    ctx,
 		opts:   opts,
 		input:  in,
 		effort: opts.ReasoningEffort,
 		events: newEventPump(),
 	}
+	// The prompt keeps its > and takes two columns; the run's spinner lives on
+	// the status row at the end of the transcript instead.
+	m.input.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber != 0 {
+			return "  "
+		}
+
+		return "› "
+	})
+
+	return m
 }
 
 func (m *model) Init() tea.Cmd { return nil }
@@ -183,7 +188,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.input.SetWidth(inputWidth(m.width))
+		m.resizeInput()
 		if m.ask.open {
 			m.ask.resize(m.askWidth(), m.askHeight())
 		}
@@ -596,7 +601,7 @@ func (m *model) quit() tea.Cmd {
 }
 
 // cycleThinking moves to the next thinking level and passes it to the agent.
-// The footer shows the level.
+// The prompt shows the level.
 func (m *model) cycleThinking() {
 	next := thinkingLevels[0]
 	for i, level := range thinkingLevels {
@@ -608,6 +613,7 @@ func (m *model) cycleThinking() {
 	}
 	m.effort = next
 	m.agent.SetReasoningEffort(next)
+	m.resizeInput()
 }
 
 // View draws the screen.

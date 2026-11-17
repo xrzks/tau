@@ -68,7 +68,6 @@ var (
 
 // Chrome styles: the status line and the form.
 var (
-	styleSpinner   = lipgloss.NewStyle().Foreground(colIris)
 	styleIndicator = lipgloss.NewStyle().Foreground(colSubtle)
 	styleAskLabel  = lipgloss.NewStyle().Foreground(colIris).Bold(true)
 )

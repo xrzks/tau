@@ -3,7 +3,8 @@
 Tau uses DeepSeek, with `deepseek-flash` as the default model and `low`
 reasoning effort, because a quick question wants a quick answer. Raise it with
 `-e high` or `-e max`, or with ctrl+t at the prompt, which cycles the level
-(`low`, `high`, `max`) for the next question; the footer shows the level. `DEEPSEEK_API_KEY` is the only API credential setting; there are no
+(`low`, `high`, `max`) for the next question; the end of the prompt shows the
+level. `DEEPSEEK_API_KEY` is the only API credential setting; there are no
 provider-specific fallbacks. Use `--model` / `TAU_MODEL` to select a DeepSeek
 model.
 
