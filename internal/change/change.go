@@ -7,6 +7,7 @@ package change
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,10 +26,17 @@ import (
 
 // Limits on the snapshots: a tree with more files than maxFiles is not
 // snapshotted at all, and a snapshot that takes longer than snapshotTimeout
-// fails.
+// fails. The first snapshot records the whole tree, so it has longer.
+//
+// git hashes and compresses about a gigabyte a minute of incompressible data
+// such as images, and every session keeps a copy of what it snapshots, so a
+// snapshot takes at most maxSnapshotBytes of new files: the largest of them are
+// left out until the rest fit.
 const (
-	maxFiles        = 20000
-	snapshotTimeout = 30 * time.Second
+	maxFiles         = 20000
+	maxSnapshotBytes = 256 << 20
+	snapshotTimeout  = 30 * time.Second
+	setupTimeout     = 2 * time.Minute
 )
 
 // Change is one file's change since the turn that first changed it.
@@ -95,34 +104,62 @@ type Set struct {
 	// leave out, and told how many of them the user has heard about.
 	nested []string
 	told   int
+	// large are the files left out to keep the snapshots within budget, and
+	// toldLarge how many of them the user has heard about.
+	large     []skipped
+	toldLarge int
+
+	// budget and setupTimeout are maxSnapshotBytes and setupTimeout, which a
+	// test can lower.
+	budget       int64
+	setupTimeout time.Duration
+}
+
+// skipped is a file the snapshots leave out for its size.
+type skipped struct {
+	rel  string
+	size int64
 }
 
 // New returns the set for edits under root, snapshotted into a repository at
 // gitDir. The first snapshot starts now, in the background, so the first turn
 // does not wait for all of it.
 func New(root, gitDir string) *Set {
-	s := &Set{root: filepath.Clean(root), gitDir: gitDir, pending: map[string]pending{}}
+	s := makeSet(root, gitDir)
 	go s.init.Do(s.setup)
 
 	return s
+}
+
+func makeSet(root, gitDir string) *Set {
+	return &Set{
+		root: filepath.Clean(root), gitDir: gitDir, pending: map[string]pending{},
+		budget: maxSnapshotBytes, setupTimeout: setupTimeout,
+	}
 }
 
 // Root is the launch directory.
 func (s *Set) Root() string { return s.root }
 
 // setup creates the repository and records the tree once, which is the slow
-// part: every later snapshot only rehashes what changed.
+// part: every later snapshot only rehashes what changed. A repository that
+// failed is removed, so a session that cannot track changes does not keep a
+// copy of the tree either; nothing else in it serves this process.
 func (s *Set) setup() {
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	if s.initErr = s.create(); s.initErr != nil {
+		_ = os.RemoveAll(s.gitDir)
+	}
+}
+
+func (s *Set) create() error {
+	ctx, cancel := withTimeout(s.setupTimeout)
 	defer cancel()
 	if _, err := os.Stat(filepath.Join(s.gitDir, "HEAD")); err != nil {
 		if err := os.MkdirAll(s.gitDir, 0o700); err != nil {
-			s.initErr = err
-			return
+			return err
 		}
 		if _, err := s.git(ctx, "init", "-q"); err != nil {
-			s.initErr = err
-			return
+			return err
 		}
 	}
 	// The project's own excludes apply to its snapshots too. .env files, which
@@ -140,9 +177,8 @@ func (s *Set) setup() {
 			s.exclude += "/" + escapeGlob(rel) + "/\n"
 		}
 	}
-	if err := s.writeExclude(nil); err != nil {
-		s.initErr = err
-		return
+	if err := s.writeExclude(); err != nil {
+		return err
 	}
 	// The project's .gitattributes may convert line endings, run filters or
 	// expand keywords between the disk and a snapshot, so a revert would not
@@ -150,21 +186,24 @@ func (s *Set) setup() {
 	// info/attributes take precedence over every .gitattributes in the tree.
 	if err := os.WriteFile(filepath.Join(s.gitDir, "info", "attributes"),
 		[]byte("* -text -eol -crlf -filter -ident -working-tree-encoding\n"), 0o600); err != nil {
-		s.initErr = err
-		return
+		return err
 	}
 	out, err := s.git(ctx, "ls-files", "-z", "--others", "--cached", "--exclude-standard")
 	if err != nil {
-		s.initErr = err
-		return
+		return err
 	}
 	if n := bytes.Count(out, []byte{0}); n > maxFiles {
-		s.initErr = fmt.Errorf("the launch directory has more than %d files", maxFiles)
-		return
+		return fmt.Errorf("the launch directory has more than %d files", maxFiles)
 	}
-	if _, err := s.snapshot(ctx); err != nil {
-		s.initErr = err
-	}
+	_, err = s.snapshot(ctx)
+
+	return err
+}
+
+// withTimeout is a context for git commands that says, once it expires, how
+// long they had: git killed at the deadline has nothing to say for itself.
+func withTimeout(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(context.Background(), d, fmt.Errorf("timed out after %s", d))
 }
 
 // Begin snapshots the tree before a turn. An error means the turn's changes,
@@ -174,7 +213,7 @@ func (s *Set) Begin() error {
 	if s.initErr != nil {
 		return fmt.Errorf("changes are not tracked: %w", s.initErr)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	ctx, cancel := withTimeout(snapshotTimeout)
 	defer cancel()
 	commit, err := s.snapshot(ctx)
 	if err != nil {
@@ -190,14 +229,57 @@ func (s *Set) Begin() error {
 	s.mu.Lock()
 	s.turn = commit
 	s.ignored = strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	untold := s.nested[s.told:]
+	nested := s.nested[s.told:]
 	s.told = len(s.nested)
+	large := s.large[s.toldLarge:]
+	s.toldLarge = len(s.large)
 	s.mu.Unlock()
-	if len(untold) > 0 {
-		return fmt.Errorf("/changes does not list edits inside nested git repositories: %s", strings.Join(untold, ", "))
+
+	var notes []string
+	if len(nested) > 0 {
+		notes = append(notes, "/changes does not list edits inside nested git repositories: "+strings.Join(nested, ", "))
+	}
+	if len(large) > 0 {
+		notes = append(notes, largeNote(large))
+	}
+	if len(notes) > 0 {
+		return errors.New(strings.Join(notes, "; "))
 	}
 
 	return nil
+}
+
+// largeNote tells the user which files the snapshots left out for their size,
+// naming the largest few.
+func largeNote(large []skipped) string {
+	var total int64
+	for _, f := range large {
+		total += f.size
+	}
+	const named = 3
+	var names []string
+	for _, f := range large[:min(named, len(large))] {
+		names = append(names, f.rel)
+	}
+	list := strings.Join(names, ", ")
+	if len(large) > named {
+		list += fmt.Sprintf(" and %d more", len(large)-named)
+	}
+	files := "files"
+	if len(large) == 1 {
+		files = "file"
+	}
+
+	return fmt.Sprintf("/changes does not track %d large %s (%s), which would make every snapshot slow: %s",
+		len(large), files, formatBytes(total), list)
+}
+
+func formatBytes(n int64) string {
+	if n >= 1<<30 {
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	}
+
+	return fmt.Sprintf("%d MB", max(1, n>>20))
 }
 
 // End snapshots the tree after a turn and adds what the turn changed to the
@@ -211,7 +293,7 @@ func (s *Set) End() error {
 	if start == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	ctx, cancel := withTimeout(snapshotTimeout)
 	defer cancel()
 	end, err := s.snapshot(ctx)
 	if err != nil {
@@ -309,7 +391,7 @@ func (s *Set) Get(path string) (Change, bool) {
 	}
 
 	c := Change{Path: path}
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	ctx, cancel := withTimeout(snapshotTimeout)
 	defer cancel()
 	var err error
 	if c.Old, c.Existed, err = s.baseContent(ctx, p.base, path); err != nil {
@@ -371,7 +453,7 @@ func (s *Set) Revert(path string) error {
 		return errors.New("changed after tau's turn, so it is left as it is")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
+	ctx, cancel := withTimeout(snapshotTimeout)
 	defer cancel()
 	existed, _, err := s.blob(ctx, p.base, path)
 	if err != nil {
@@ -420,7 +502,7 @@ func (s *Set) drop(path string) {
 
 // snapshot records the tree as a commit and returns its hash.
 func (s *Set) snapshot(ctx context.Context) (string, error) {
-	if err := s.excludeNested(ctx); err != nil {
+	if err := s.excludeNew(ctx); err != nil {
 		return "", err
 	}
 	if _, err := s.git(ctx, "add", "-A"); err != nil {
@@ -434,40 +516,72 @@ func (s *Set) snapshot(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// excludeNested leaves the git repositories new in the tree out of the
-// snapshots. git would record each as its commit, which misses edits to its
+// excludeNew leaves out of the snapshots what is new in the tree and must not
+// go in: git repositories, and files over the budget.
+//
+// git would record a nested repository as its commit, which misses edits to its
 // files, and refuses one with nothing committed, failing the whole snapshot.
 // They are the untracked entries git lists as directories.
-func (s *Set) excludeNested(ctx context.Context) error {
+//
+// The new files of a snapshot together get s.budget bytes; the largest are
+// left out until the rest fit. The first snapshot finds every file new, so this
+// bounds it too. A left-out file stays out, whatever its size later.
+func (s *Set) excludeNew(ctx context.Context) error {
 	out, err := s.git(ctx, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return err
 	}
-	var found []string
+	var nested []string
+	var files []skipped
+	var total int64
 	for _, rel := range strings.Split(string(out), "\x00") {
 		if dir, ok := strings.CutSuffix(rel, "/"); ok {
-			found = append(found, dir)
+			nested = append(nested, dir)
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(rel)))
+		if rel == "" || err != nil || strings.Contains(rel, "\n") {
+			// A newline cannot be spelled in an exclude pattern.
+			continue
+		}
+		files = append(files, skipped{rel, info.Size()})
+		total += info.Size()
+	}
+	var large []skipped
+	if total > s.budget {
+		slices.SortFunc(files, func(a, b skipped) int { return cmp.Compare(b.size, a.size) })
+		for _, f := range files {
+			if total <= s.budget {
+				break
+			}
+			large = append(large, f)
+			total -= f.size
 		}
 	}
-	if len(found) == 0 {
+	if len(nested) == 0 && len(large) == 0 {
 		return nil
 	}
 	s.mu.Lock()
-	s.nested = append(s.nested, found...)
-	nested := append([]string(nil), s.nested...)
+	s.nested = append(s.nested, nested...)
+	s.large = append(s.large, large...)
 	s.mu.Unlock()
 
-	return s.writeExclude(nested)
+	return s.writeExclude()
 }
 
-// writeExclude writes the snapshot repository's excludes: the fixed ones and
-// each nested repository, anchored at the root.
-func (s *Set) writeExclude(nested []string) error {
+// writeExclude writes the snapshot repository's excludes: the fixed ones, and
+// each nested repository and large file, anchored at the root.
+func (s *Set) writeExclude() error {
 	var b strings.Builder
 	b.WriteString(s.exclude)
-	for _, dir := range nested {
+	s.mu.Lock()
+	for _, dir := range s.nested {
 		b.WriteString("/" + escapeGlob(dir) + "/\n")
 	}
+	for _, f := range s.large {
+		b.WriteString("/" + escapeGlob(f.rel) + "\n")
+	}
+	s.mu.Unlock()
 	if err := os.MkdirAll(filepath.Join(s.gitDir, "info"), 0o700); err != nil {
 		return err
 	}
@@ -576,7 +690,10 @@ func (s *Set) git(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
+		switch {
+		case ctx.Err() != nil:
+			msg = context.Cause(ctx).Error()
+		case msg == "":
 			msg = err.Error()
 		}
 		return nil, fmt.Errorf("git %s: %s", args[0], msg)

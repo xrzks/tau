@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newSet(t *testing.T) (*Set, string) {
@@ -397,5 +398,66 @@ func TestLargeFileIsNotRead(t *testing.T) {
 	}
 	if get(t, path) != big {
 		t.Fatal("revert did not restore the large file")
+	}
+}
+
+// New files over the snapshot's budget are left out, largest first, and the
+// next Begin names them once; the rest is still tracked.
+func TestLargeFilesOverTheBudgetAreLeftOut(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	put(t, filepath.Join(root, "small.txt"), "a\n")
+	put(t, filepath.Join(root, "mid.dat"), strings.Repeat("m", 300<<10))
+	put(t, filepath.Join(root, "img/a.jpg"), strings.Repeat("a", 600<<10))
+	put(t, filepath.Join(root, "img/b.jpg"), strings.Repeat("b", 700<<10))
+	s := makeSet(root, filepath.Join(t.TempDir(), "snap"))
+	s.budget = 1 << 20
+	s.init.Do(s.setup)
+
+	err := s.Begin()
+	if err == nil || !strings.Contains(err.Error(), "1 large file") || !strings.HasSuffix(err.Error(), ": img/b.jpg") {
+		t.Fatalf("first Begin = %v, want img/b.jpg named", err)
+	}
+	put(t, filepath.Join(root, "small.txt"), "b\n")
+	put(t, filepath.Join(root, "img/b.jpg"), "now small\n")
+	put(t, filepath.Join(root, "new.bin"), strings.Repeat("n", 2<<20))
+	if err := s.End(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := kinds(s), "M small.txt"; got != want {
+		t.Fatalf("pending = %q, want %q", got, want)
+	}
+	out, err := s.git(t.Context(), "ls-tree", "-r", "--name-only", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Fields(string(out)), []string{"img/a.jpg", "mid.dat", "small.txt"}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("snapshot holds %v, want %v", got, want)
+	}
+	if err := s.Begin(); err == nil || !strings.HasSuffix(err.Error(), "(2 MB), which would make every snapshot slow: new.bin") {
+		t.Fatalf("second Begin = %v, want only new.bin named", err)
+	}
+	if err := s.Begin(); err != nil {
+		t.Fatalf("third Begin = %v, want nothing left to tell", err)
+	}
+}
+
+// A first snapshot that runs out of time says so, rather than how git died,
+// and leaves no repository behind.
+func TestFailedSetupSaysWhyAndLeavesNothing(t *testing.T) {
+	root := t.TempDir()
+	put(t, filepath.Join(root, "a.txt"), "a\n")
+	gitDir := filepath.Join(t.TempDir(), "snap")
+	s := makeSet(root, gitDir)
+	s.setupTimeout = time.Nanosecond
+	s.init.Do(s.setup)
+
+	if err := s.Begin(); err == nil || !strings.HasSuffix(err.Error(), "timed out after 1ns") {
+		t.Fatalf("Begin = %v, want the timeout", err)
+	}
+	if _, err := os.Stat(gitDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot repository is still there: %v", err)
 	}
 }
