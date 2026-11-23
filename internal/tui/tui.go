@@ -38,8 +38,8 @@ type Options struct {
 	// Notices are printed once, before the prompt: the sandbox state and a
 	// resume.
 	Notices []string
-	// History is a resumed conversation; its last exchange is printed so the
-	// follow-up has something to follow.
+	// History is a resumed conversation, printed whole so the follow-up has
+	// something to follow.
 	History []openai.Message
 	// First is a question to send as soon as the prompt is up.
 	First string
@@ -309,10 +309,7 @@ func (m *model) start() tea.Cmd {
 	for _, n := range m.shadowNotes() {
 		m.print(noteLine(n))
 	}
-	if q, a := lastExchange(m.opts.History); q != "" {
-		m.printQuestion(q)
-		m.printAnswer(a)
-	}
+	m.printHistory(m.opts.History)
 	if m.opts.Pick {
 		m.input.SetValue(m.opts.First)
 		return m.openPicker("")
@@ -805,25 +802,37 @@ func errorLine(text string) string {
 	return styleNoticeMark.Render("✗ ") + styleNoticeText.Render(printable(text))
 }
 
-// lastExchange is the last question in a conversation and the answer the model
-// gave it.
-func lastExchange(history []openai.Message) (string, string) {
-	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != openai.RoleUser {
-			continue
-		}
-		var answer strings.Builder
-		for _, m := range history[i+1:] {
-			if m.Role == openai.RoleAssistant && strings.TrimSpace(m.Text) != "" {
-				answer.Reset()
-				answer.WriteString(m.Text)
+// printHistory prints a resumed conversation the way it ran: every question,
+// the steps behind each answer, and the answers. What tau sent with a question
+// on the user's behalf, such as a review's verdicts, stays off the screen as it
+// did when the question was asked.
+func (m *model) printHistory(history []openai.Message) {
+	for _, msg := range history {
+		switch msg.Role {
+		case openai.RoleUser:
+			if q := stripReview(msg.Text); q != "" {
+				m.closeCalls()
+				m.printQuestion(q)
+			}
+		case openai.RoleAssistant:
+			m.printAnswer(msg.Text)
+			for _, c := range msg.Calls {
+				m.printPastCall(c)
 			}
 		}
-
-		return history[i].Text, answer.String()
 	}
+	m.closeCalls()
+}
 
-	return "", ""
+// printPastCall records a call from a resumed conversation: at rest, as a
+// finished call's line is.
+func (m *model) printPastCall(c openai.CallPart) {
+	row := &callRow{call: agent.Call{Part: c}}
+	if m.agent != nil {
+		row.call.Summary = m.agent.CallSummary(c)
+	}
+	m.log.add(func(width int) []string { return []string{m.callLine(row, width)} })
+	m.inCalls = true
 }
 
 func spinnerTick(run int) tea.Cmd {

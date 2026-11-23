@@ -719,7 +719,7 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 	})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 
-	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question||old answer|" {
+	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question||checking||old answer|" {
 		t.Fatalf("scrollback = %q", got)
 	}
 	if msg, ok := cmd().(startMsg); !ok || msg.text != "follow up" {

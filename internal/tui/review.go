@@ -297,14 +297,41 @@ func (m *model) finishReview() tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	report := "[review]\n" + text + "\n[/review]"
+	report := reviewOpen + "\n" + text + "\n" + reviewClose
 	if sentBack == 0 {
 		m.report = report
 		return nil
 	}
 	m.print(noteLine(fmt.Sprintf("revising %d %s", sentBack, plural(sentBack, "file", "files"))), "")
 
-	return m.startRun(report + "\nRevise the files sent back; they are as you left them.")
+	return m.startRun(report + "\n" + reviseAsk)
+}
+
+// The review's verdicts reach the model as a block ahead of the question, and
+// a send-back as that block and reviseAsk alone.
+const (
+	reviewOpen  = "[review]"
+	reviewClose = "[/review]"
+	reviseAsk   = "Revise the files sent back; they are as you left them."
+)
+
+// stripReview is a question as the user typed it: without the review block tau
+// put ahead of it, or empty for a send-back, which the user typed nothing for.
+func stripReview(text string) string {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, reviewOpen+"\n") {
+		return text
+	}
+	_, rest, ok := strings.Cut(text, "\n"+reviewClose)
+	if !ok {
+		return text
+	}
+	rest = strings.TrimSpace(rest)
+	if rest == reviseAsk {
+		return ""
+	}
+
+	return rest
 }
 
 // pendingLine is the reminder under an idle prompt that changes wait for a

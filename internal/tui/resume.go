@@ -56,7 +56,7 @@ func (m *model) pickerItems() []agent.SessionInfo {
 	}
 	var items []agent.SessionInfo
 	for _, s := range m.picker.sessions {
-		if strings.Contains(strings.ToLower(s.First), query) {
+		if strings.Contains(strings.ToLower(stripReview(s.First)), query) {
 			items = append(items, s)
 		}
 	}
@@ -102,7 +102,7 @@ func (m *model) pickerKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // resume switches to the chosen session: a fresh agent on its conversation,
-// the screen cleared of the old one and its last exchange printed, as -c does.
+// the screen cleared of the old one and its conversation printed, as -c does.
 func (m *model) resume(s agent.SessionInfo) tea.Cmd {
 	r, err := m.opts.Resume(s.Path)
 	if err != nil {
@@ -118,10 +118,7 @@ func (m *model) resume(s agent.SessionInfo) tea.Cmd {
 	m.log = transcript{}
 	m.inCalls = false
 	m.print(noteLine("resumed session " + s.ID()))
-	if q, a := lastExchange(r.History); q != "" {
-		m.printQuestion(q)
-		m.printAnswer(a)
-	}
+	m.printHistory(r.History)
 
 	return nil
 }
@@ -141,7 +138,7 @@ func (m *model) pickerView() string {
 		now := time.Now()
 		rows := make([]menuRow, len(items))
 		for i, s := range items {
-			first, _, _ := strings.Cut(strings.TrimSpace(s.First), "\n")
+			first, _, _ := strings.Cut(stripReview(s.First), "\n")
 			rows[i] = menuRow{
 				name:        age(now, s.Modified),
 				tag:         fmt.Sprintf("%d %s", s.Questions, plural(s.Questions, "question", "questions")),

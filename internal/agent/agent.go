@@ -107,6 +107,12 @@ func (a *Agent) Restore(messages []openai.Message) {
 	a.messages = append([]openai.Message(nil), messages...)
 }
 
+// CallSummary is the one-line description of a call, as its announcement
+// carries it, for a front end that shows a call it did not see run.
+func (a *Agent) CallSummary(call openai.CallPart) string {
+	return a.cfg.Tools.Meta(call.Name, call.Args).Summary
+}
+
 // SetReasoningEffort changes the thinking level that the next request carries.
 func (a *Agent) SetReasoningEffort(effort string) {
 	a.cfg.ReasoningEffort = effort

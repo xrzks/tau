@@ -67,7 +67,7 @@ func TestResumeFiltersAndSwitchesSessions(t *testing.T) {
 	}
 	lines := printed(m)
 	if !slices.Contains(lines, "· resumed session a") || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "renamed it") }) {
-		t.Fatalf("transcript = %q, want the notice and the last exchange", lines)
+		t.Fatalf("transcript = %q, want the notice and the conversation", lines)
 	}
 }
 
@@ -131,5 +131,48 @@ func TestPickOpensThePickerFirst(t *testing.T) {
 	}
 	if !m.picker.open || m.input.Value() != "and the tests?" {
 		t.Fatalf("open = %v, prompt = %q", m.picker.open, m.input.Value())
+	}
+}
+
+func TestResumePrintsWholeConversationWithoutReview(t *testing.T) {
+	m := testModel(t)
+	m.opts.History = []openai.Message{
+		{Role: openai.RoleUser, Text: "first question"},
+		{Role: openai.RoleAssistant, Text: "looking", Calls: []openai.CallPart{{ID: "1", Name: "echo", Args: []byte(`{"x":1}`)}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "1", Content: "tool output"}}},
+		{Role: openai.RoleAssistant, Text: "first answer"},
+		{Role: openai.RoleUser, Text: "[review]\n- a.go: reverted\n[/review]\n\nsecond question"},
+		{Role: openai.RoleAssistant, Text: "second answer"},
+		{Role: openai.RoleUser, Text: "[review]\n- b.go: sent back\n[/review]\n" + reviseAsk},
+		{Role: openai.RoleAssistant, Text: "revised"},
+	}
+	m.start()
+
+	text := strings.Join(printed(m), "\n")
+	for _, want := range []string{"› first question", "looking", "● echo", "first answer", "› second question", "second answer", "revised"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("transcript missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"[review]", "reverted", "sent back", reviseAsk, "tool output"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("transcript shows %q:\n%s", unwanted, text)
+		}
+	}
+	if strings.Index(text, "first answer") > strings.Index(text, "second question") {
+		t.Fatalf("transcript out of order:\n%s", text)
+	}
+}
+
+func TestStripReviewKeepsPlainQuestions(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":                               "plain",
+		"[review] is a tag":                   "[review] is a tag",
+		"[review]\nunclosed":                  "[review]\nunclosed",
+		"[review]\n- x: kept\n[/review]\n\nq": "q",
+	} {
+		if got := stripReview(in); got != want {
+			t.Errorf("stripReview(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
