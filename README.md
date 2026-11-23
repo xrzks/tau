@@ -46,7 +46,8 @@ tool call is added to the conversation as it starts (`● bash uname -a`,
 `● fetch go.dev/doc`) and spins in place while it runs, so you see both the
 steps behind an answer and which one is going; otherwise the last line of the
 conversation says what the run is doing and how long it has taken, and the
-answer streams into the conversation as rendered Markdown. The prompt stays
+answer streams into the conversation as rendered Markdown, LaTeX math
+included. The prompt stays
 for a follow-up in the same conversation. The mouse wheel, `pgup` and `pgdn`
 scroll the conversation;
 an arrow at the end of the prompt shows you are scrolled up, where new output

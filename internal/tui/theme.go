@@ -64,6 +64,10 @@ var (
 	// The Markdown rule is the one piece glamour cannot draw to the full
 	// width, so renderMarkdown fills it in.
 	styleMdRule = lipgloss.NewStyle().Foreground(colOverlay)
+
+	// A formula set on lines of its own is laid out by renderMarkdown too, in
+	// the answer's own colour.
+	styleMath = lipgloss.NewStyle().Foreground(colText)
 )
 
 // Chrome styles: the status line and the form.

@@ -55,6 +55,10 @@ func renderMarkdown(text string, width int) []string {
 	// The rule marker is a control character too, so one in the text cannot
 	// pass for a rule.
 	text = printable(text)
+	// The math marker is a private-use character, so one the model wrote is
+	// dropped before it could stand for a formula.
+	text = strings.ReplaceAll(text, string(mathMark), "")
+	text, formulas := extractMath(text)
 
 	r, err := markdownRenderer(width)
 	if err != nil {
@@ -94,6 +98,8 @@ func renderMarkdown(text string, width int) []string {
 			lines[i] = trimStyledRight(line, ansi.StringWidth(strings.TrimRight(plain, " ")))
 		}
 	}
+
+	lines = placeMath(lines, formulas)
 
 	// Glamour wraps to the width it is given, but not every block respects it: a
 	// list's level indent and a block quote's indent token are written after the

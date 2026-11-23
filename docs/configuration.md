@@ -42,6 +42,15 @@ reported as a notice, and a run only fails when the retries do.
   emphasis, inline and fenced code, lists, quotes, rules, tables, links and
   images, with HTML reduced to its text. Questions stay literal. A one-shot
   answer on stdout is the model's Markdown as written.
+- LaTeX math in an answer is rendered as Unicode. A formula inside a line,
+  `$…$` or `\(…\)`, becomes one line of text (`$x^2 \leq \frac{a}{2}$` reads
+  `x² ≤ a/2`). One set on lines of its own, `$$…$$` or `\[…\]`, is laid out in
+  two dimensions: fractions stack, a sum takes its limits above and below, and
+  matrices, `cases` and `aligned` rows line up in columns between delimiters
+  as tall as they are. A `$` opens a formula only before a non-space and
+  closes one only after a non-space and before no digit, so `$5 and $10` stays
+  text; `\$` is a plain dollar sign, and code is left alone. A formula still
+  streaming in shows as written until its end arrives.
 - Control characters other than line feeds and tabs are dropped from what the
   model writes, tool summaries, notices and the diffs `/changes` shows, at the
   prompt and on stdout alike: an escape sequence in them, such as one picked up

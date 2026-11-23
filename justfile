@@ -21,8 +21,9 @@ check: lint
     go vet ./...
     go test -race ./...
 
-# Fuzz the parsers that read untrusted bytes: the provider's SSE stream and
-# image detection.
+# Fuzz the parsers that read untrusted bytes: the provider's SSE stream, image
+# detection and the LaTeX in an answer.
 fuzz time="30s":
     go test ./internal/openai -run '^$' -fuzz '^FuzzSSEParser$' -fuzztime {{time}}
     go test ./internal/tool -run '^$' -fuzz '^FuzzImageDetection$' -fuzztime {{time}}
+    go test ./internal/latex -run '^$' -fuzz '^FuzzDisplay$' -fuzztime {{time}}
