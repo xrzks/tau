@@ -28,8 +28,10 @@ type mentionMenu struct {
 	// active reports a mention under the cursor at the last edit, so a new one
 	// reloads the list.
 	active bool
-	// dismissed hides the menu until the mention is edited.
-	dismissed string
+	// dismissed hides the menu until the mention is edited; dismissedQuery is
+	// the query it was dismissed at, which may be empty for a bare @.
+	dismissed      bool
+	dismissedQuery string
 }
 
 // filesListedMsg is the working directory's file list for one request.
@@ -46,7 +48,7 @@ func (m *model) mention() (files.Mention, bool) {
 // mentionItems is what the menu offers for the token under the cursor.
 func (m *model) mentionItems() []string {
 	mt, ok := m.mention()
-	if !ok || m.mentions.dismissed == mt.Query {
+	if !ok || m.mentions.dismissed && m.mentions.dismissedQuery == mt.Query {
 		return nil
 	}
 	if files.Walks(mt.Query) {
@@ -65,7 +67,7 @@ func (m *model) afterEdit(before string) tea.Cmd {
 	_, ok := m.mention()
 	if m.input.Value() != before {
 		m.mentions.sel = 0
-		m.mentions.dismissed = ""
+		m.mentions.dismissed = false
 		m.commands.sel = 0
 	}
 	switch {
@@ -134,7 +136,8 @@ func (m *model) mentionKey(key string) bool {
 		m.mentions.sel = 0
 	case "esc":
 		mt, _ := m.mention()
-		m.mentions.dismissed = mt.Query
+		m.mentions.dismissed = true
+		m.mentions.dismissedQuery = mt.Query
 	default:
 		return false
 	}
