@@ -25,12 +25,22 @@ and what it cost, and continuing starts from the summary:
 {"type":"compact","focus":"the parser","text":"Goal: ...","usage":{"in":48000,"out":900}}
 ```
 
-A transcript is an account of the work, not a copy of everything it printed: a
-tool result keeps a 1 KiB head and tail with a
-`[tau: transcript keeps 1024 of N bytes]` marker. The context the model sees
-during the run is never clipped. A transcript keeps no image data either; the
-read's result text names the picture, so a continued session carries that text
-without the pixels.
+A tool result is written as the model saw it, already capped at 64 KiB (see
+[configuration](configuration.md#behaviour)), with a
+`[tau: transcript keeps N of M bytes]` marker in the rare case tau's own notes
+take it past that. A transcript keeps no image data; the read's result text
+names the picture, so a continued session carries that text without the
+pixels.
+
+A continued session does not read every result whole. The newest results are
+kept as they were while together they fit in 256 KiB, four results at the
+cap, which covers the files and commands the last few questions worked with;
+the first one that does not fit, and every one before it, is cut to a 1 KiB
+head and tail with a `[tau: transcript keeps 1024 of N bytes]` marker. When
+anything was cut, the system prompt tells the model that older tool results
+were shortened and that it should re-read the file or rerun the command
+rather than rely on one. The context the model sees during a run is never
+clipped.
 
 ```sh
 # tokens per session, compactions included
@@ -53,8 +63,9 @@ transcript and share one set of snapshots, so tau says so and exits with
 status 2. A running session holds a lock, `snapshots/<id>.lock` in the state
 directory, which also keeps another tau from pruning its snapshots and scratch.
 Transcripts written by another version of tau are skipped, except those of
-layout version 3, which only lack the `/compact` boundary; a continued
-transcript keeps the header it started with. A line that does not
+layout version 3, which clipped every tool result to 1 KiB as it wrote it: they
+are continued as written, and the model is told their results are shortened.
+A continued transcript keeps the header it started with. A line that does not
 parse, such as one cut short by a crash, is skipped, and a call that never got a
 result is closed with an interrupted one.
 

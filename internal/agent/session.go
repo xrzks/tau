@@ -18,18 +18,32 @@ import (
 )
 
 // SessionVersion is the layout version of a transcript this tau writes.
-// Version 4 adds the /compact boundary.
+// Version 4 keeps tool results whole and adds the /compact boundary.
 const SessionVersion = 4
 
-// oldestSessionVersion is the oldest layout this tau still reads. Version 3
-// differs only in having no /compact boundary.
+// oldestSessionVersion is the oldest layout this tau still reads. A version 3
+// transcript clipped every tool result as it wrote it.
 const oldestSessionVersion = 3
 
-// transcriptBytes is how much of a tool result a transcript keeps. The live
-// context holds the whole result; the file holds its head and tail with a
-// marker saying so, so a continued session still reads what a call produced
-// without the file growing to the size of everything the tools printed.
+// transcriptBytes is how much of an older tool result a continued session
+// keeps: its head and tail, with a marker saying so.
 const transcriptBytes = 1024
+
+// resumeBytes is how much tool output a continued session keeps whole: the
+// newest results, up to this many bytes together, read as the model saw them,
+// and every result before them is cut to transcriptBytes. It is four tool
+// results at the output cap, so the files and commands the last turns worked
+// with are still there, without a long session filling the context the moment
+// it is continued.
+const resumeBytes = 256 << 10
+
+// recordBytes bounds one tool result in the file: the tool output cap, plus
+// room for the notes tau adds to a result after it. A result is capped before
+// it reaches the conversation, so this only guards the file.
+const recordBytes = defaultToolBudget + transcriptBytes
+
+// clipMarker opens the marker of a result a transcript shortened.
+const clipMarker = "[tau: transcript keeps "
 
 // Session is the transcript on disk: a header line naming the model and the
 // working directory, then one message per line, with a {"type":"new"} line
@@ -79,7 +93,8 @@ func NewSession(path, model, cwd string) *Session {
 }
 
 // OpenSession continues the transcript at path and returns the conversation
-// since its last /new or /compact.
+// since its last /new or /compact, with the tool results before the newest
+// resumeBytes of them cut to their head and tail and marked Clipped.
 func OpenSession(path string) (*Session, []openai.Message, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -94,6 +109,7 @@ func OpenSession(path string) (*Session, []openai.Message, error) {
 	if err := endLine(path); err != nil {
 		return nil, nil, err
 	}
+	clipOlder(conv.messages, resumeBytes)
 
 	return &Session{path: path}, conv.messages, nil
 }
@@ -212,11 +228,13 @@ func (s *Session) Close() error {
 	return err
 }
 
-// recordMessage appends one message, clipping its tool results.
+// recordMessage appends one message. Its tool results are kept whole, up to
+// recordBytes each: loading decides how much of them a continued session
+// reads.
 func (s *Session) recordMessage(m openai.Message) error {
 	m.Results = slices.Clone(m.Results)
 	for i := range m.Results {
-		m.Results[i].Content = clipResult(m.Results[i].Content)
+		m.Results[i].Content, _ = clipResult(m.Results[i].Content, recordBytes)
 	}
 	if m.Role != openai.RoleUser {
 		s.answered = true
@@ -265,14 +283,41 @@ func (s *Session) write(v any) error {
 	return enc.Encode(v)
 }
 
-// clipResult is the form a transcript keeps of one result.
-func clipResult(s string) string {
-	if len(s) <= transcriptBytes {
-		return s
+// clipResult cuts s to its head and tail within limit bytes, with a marker
+// saying so, and reports whether it cut anything.
+func clipResult(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
 	}
-	cut := text.Bytes(s, transcriptBytes/2, transcriptBytes-transcriptBytes/2)
+	cut := text.Bytes(s, limit/2, limit-limit/2)
 
-	return cut.Inline(fmt.Sprintf("[tau: transcript keeps %d of %d bytes]", transcriptBytes, len(s)))
+	return cut.Inline(fmt.Sprintf("%s%d of %d bytes]", clipMarker, limit, len(s))), true
+}
+
+// clipOlder keeps the newest tool results whole while together they fit in
+// budget bytes, and cuts the first one that does not, and every one before it,
+// to transcriptBytes, marking each one it cut as Clipped. A result a version 3
+// transcript already clipped is left as it is. The results are changed in
+// place.
+func clipOlder(messages []openai.Message, budget int) {
+	kept, over := 0, false
+	for i := len(messages) - 1; i >= 0; i-- {
+		results := messages[i].Results
+		for j := len(results) - 1; j >= 0; j-- {
+			r := &results[j]
+			if !over && kept+len(r.Content) <= budget {
+				kept += len(r.Content)
+				continue
+			}
+			over = true
+			if r.Clipped {
+				continue
+			}
+			if content, cut := clipResult(r.Content, transcriptBytes); cut {
+				r.Content, r.Clipped = content, true
+			}
+		}
+	}
 }
 
 // conversation is a transcript read back: the messages since its last /new or
@@ -288,12 +333,14 @@ type conversation struct {
 
 // loadConversation reads a transcript back into the conversation since its
 // last /new or /compact. A line that does not parse, such as one a crash cut
-// short, is skipped.
+// short, is skipped. A version 3 transcript clipped its results as it wrote
+// them, so a result there that carries the marker is marked Clipped.
 func loadConversation(r io.Reader) (conversation, error) {
 	var (
 		conv conversation
 		// open holds the calls still waiting for a result.
-		open []string
+		open    []string
+		version int
 	)
 	br := bufio.NewReader(r)
 	for first := true; ; first = false {
@@ -302,13 +349,15 @@ func loadConversation(r io.Reader) (conversation, error) {
 			return conversation{}, err
 		}
 		if first {
-			if _, herr := readHeader(line); herr != nil {
+			h, herr := readHeader(line)
+			if herr != nil {
 				return conversation{}, herr
 			}
+			version = h.V
 		} else if len(bytes.TrimSpace(line)) > 0 {
 			var rec record
 			if json.Unmarshal(line, &rec) == nil {
-				open = conv.add(rec, open)
+				open = conv.add(rec, open, version)
 			}
 		}
 		if err == io.EOF {
@@ -319,9 +368,9 @@ func loadConversation(r io.Reader) (conversation, error) {
 	}
 }
 
-// add applies one record to the conversation, and returns the calls still open
-// after it.
-func (c *conversation) add(rec record, open []string) []string {
+// add applies one record of a transcript in the given layout version to the
+// conversation, and returns the calls still open after it.
+func (c *conversation) add(rec record, open []string, version int) []string {
 	switch {
 	case rec.Type == "new":
 		*c = conversation{}
@@ -343,8 +392,11 @@ func (c *conversation) add(rec record, open []string) []string {
 		}
 		c.questions++
 	}
-	for _, res := range rec.Results {
+	for i, res := range rec.Results {
 		open = slices.DeleteFunc(open, func(id string) bool { return id == res.CallID })
+		if version < 4 && strings.Contains(res.Content, clipMarker) {
+			rec.Results[i].Clipped = true
+		}
 	}
 	for _, call := range rec.Calls {
 		open = append(open, call.ID)
@@ -368,4 +420,18 @@ func closeOpen(messages []openai.Message, open []string) []openai.Message {
 	}
 
 	return messages
+}
+
+// hasClipped reports whether messages hold a tool result a transcript
+// shortened.
+func hasClipped(messages []openai.Message) bool {
+	for _, m := range messages {
+		for _, r := range m.Results {
+			if r.Clipped {
+				return true
+			}
+		}
+	}
+
+	return false
 }

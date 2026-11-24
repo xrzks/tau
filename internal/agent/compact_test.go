@@ -242,6 +242,42 @@ func TestRunReportsEachStepsUsage(t *testing.T) {
 	}
 }
 
+// A conversation continued with results its transcript cut tells the model so
+// in the system prompt, until a compaction drops them.
+func TestClippedHistoryIsNamedInTheSystemPrompt(t *testing.T) {
+	p := &fakeProvider{steps: []fakeStep{
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+		{chunks: []openai.Chunk{{Text: "summary"}}},
+		{chunks: []openai.Chunk{{Text: "ok"}}},
+	}}
+	a, _ := newTestAgent(t, p, nil, 5)
+	a.Restore([]openai.Message{
+		{Role: openai.RoleUser, Text: "q"},
+		{Role: openai.RoleAssistant, Calls: []openai.CallPart{{ID: "c1", Name: "read"}}},
+		{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: "head [tau: transcript keeps 1024 of 9000 bytes] tail", Clipped: true}}},
+		{Role: openai.RoleAssistant, Text: "a"},
+	})
+
+	if err := a.Run(context.Background(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(p.reqs[0].System, clippedNote) {
+		t.Fatalf("system = %q, want the clipped note at its end", p.reqs[0].System)
+	}
+	if err := a.Compact(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.reqs[1].System, clippedNote) {
+		t.Fatal("the compaction lost the clipped note")
+	}
+	if err := a.Run(context.Background(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.reqs[2].System, clippedNote) {
+		t.Fatal("the note outlived the clipped results")
+	}
+}
+
 func TestContextErrorSuggestsCompact(t *testing.T) {
 	got := ErrorText(fmt.Errorf("provider: %w", openai.ErrContext))
 	if !strings.Contains(got, "/compact") || !strings.Contains(got, "/new") {

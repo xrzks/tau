@@ -144,11 +144,15 @@ func (a *Agent) turnNotice(err error) {
 }
 
 // system is the system prompt of the next request: the run preamble and the
-// base prompt, then the user's skills.
+// base prompt, the user's skills, and, while the history holds tool results a
+// transcript shortened, the note that says so.
 func (a *Agent) system() string {
 	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Editable, time.Now())
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
+	}
+	if hasClipped(a.messages) {
+		system = strings.TrimRight(system, "\n") + "\n\n" + clippedNote
 	}
 
 	return system

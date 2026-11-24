@@ -208,42 +208,139 @@ func TestOpenSessionRejectsAnotherVersion(t *testing.T) {
 	}
 }
 
-func TestRecordClipsToolOutput(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.jsonl")
-	s := NewSession(path, "m", "/work")
-	long := strings.Repeat("x", 10*transcriptBytes)
-	msg := openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: long}}}
-	if err := s.recordMessage(msg); err != nil {
-		t.Fatal(err)
-	}
-	_ = s.Close()
+// A result is written whole up to recordBytes, and cut beyond it without
+// touching the live message.
+func TestRecordKeepsToolOutputUpToItsCap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		size   int
+		marker string
+	}{
+		{name: "whole", size: 10 * transcriptBytes},
+		{name: "at the cap", size: recordBytes},
+		{name: "over the cap", size: 2 * recordBytes, marker: fmt.Sprintf("[tau: transcript keeps %d of %d bytes]", recordBytes, 2*recordBytes)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.jsonl")
+			s := NewSession(path, "m", "/work")
+			long := strings.Repeat("x", tc.size)
+			msg := openai.Message{Role: openai.RoleTool, Results: []openai.ResultPart{{CallID: "c1", Content: long}}}
+			if err := s.recordMessage(msg); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
 
-	if msg.Results[0].Content != long {
-		t.Fatal("recording clipped the live message")
-	}
-	line := readLines(t, path)[1]
-	if len(line) > 2*transcriptBytes || !strings.Contains(line, "[tau: transcript keeps 1024 of 10240 bytes]") {
-		t.Fatalf("recorded line = %d bytes: %.200s", len(line), line)
+			if msg.Results[0].Content != long {
+				t.Fatal("recording clipped the live message")
+			}
+			line := readLines(t, path)[1]
+			if tc.marker == "" {
+				if !strings.Contains(line, long) || strings.Contains(line, clipMarker) {
+					t.Fatalf("recorded line = %d bytes, want the result whole", len(line))
+				}
+				return
+			}
+			if len(line) > recordBytes+200 || !strings.Contains(line, tc.marker) {
+				t.Fatalf("recorded line = %d bytes: %.200s", len(line), line)
+			}
+		})
 	}
 }
 
-// A version 3 transcript, which has no /compact boundary, is still read.
+// toolTranscript is a transcript of one question whose calls returned
+// results of the given sizes, oldest first.
+func toolTranscript(t *testing.T, version int, sizes ...int) string {
+	t.Helper()
+	lines := []string{fmt.Sprintf(`{"v":%d,"cwd":"/work"}`, version), `{"role":"user","text":"q"}`}
+	for i, n := range sizes {
+		id := fmt.Sprintf("c%d", i)
+		lines = append(lines,
+			fmt.Sprintf(`{"role":"assistant","calls":[{"id":%q,"name":"read"}]}`, id),
+			fmt.Sprintf(`{"role":"tool","results":[{"call_id":%q,"content":%q}]}`, id, strings.Repeat(string(rune('a'+i)), n)),
+		)
+	}
+	lines = append(lines, `{"role":"assistant","text":"done"}`)
+
+	return writeTranscript(t, lines...)
+}
+
+// results are the contents and clipped flags of every result, oldest first.
+func results(messages []openai.Message) []openai.ResultPart {
+	var out []openai.ResultPart
+	for _, m := range messages {
+		out = append(out, m.Results...)
+	}
+
+	return out
+}
+
+// A continued session reads the newest results whole within resumeBytes and
+// the older ones cut, and only cut ones are marked.
+func TestOpenSessionKeepsTheNewestResultsWhole(t *testing.T) {
+	const big = 64 << 10
+	for _, tc := range []struct {
+		name    string
+		sizes   []int
+		clipped []bool
+	}{
+		{name: "all fit", sizes: []int{big, big, big, big}, clipped: []bool{false, false, false, false}},
+		{name: "older ones cut", sizes: []int{big, big, big, big, big, big}, clipped: []bool{true, true, false, false, false, false}},
+		// Once one result is cut, every one before it is too, so the cut is
+		// one line in the history; a short one is left as it is.
+		{name: "cut is a boundary", sizes: []int{big, 10, 200 << 10, 100 << 10}, clipped: []bool{true, false, true, false}},
+		{name: "small results never cut", sizes: []int{transcriptBytes, 300 << 10}, clipped: []bool{false, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, messages, err := OpenSession(toolTranscript(t, SessionVersion, tc.sizes...))
+			if err != nil {
+				t.Fatalf("OpenSession: %v", err)
+			}
+			checkInvariants(t, messages)
+			got := results(messages)
+			if len(got) != len(tc.sizes) {
+				t.Fatalf("results = %d, want %d", len(got), len(tc.sizes))
+			}
+			for i, r := range got {
+				if r.Clipped != tc.clipped[i] {
+					t.Fatalf("result %d clipped = %v, want %v", i, r.Clipped, tc.clipped[i])
+				}
+				switch {
+				case r.Clipped && (len(r.Content) > 2*transcriptBytes || !strings.Contains(r.Content, fmt.Sprintf("%s%d of %d bytes]", clipMarker, transcriptBytes, tc.sizes[i]))):
+					t.Fatalf("result %d = %d bytes, want it cut with a marker", i, len(r.Content))
+				case !r.Clipped && len(r.Content) != tc.sizes[i]:
+					t.Fatalf("result %d = %d bytes, want %d", i, len(r.Content), tc.sizes[i])
+				}
+			}
+		})
+	}
+}
+
+// A version 3 transcript is still read: its results were cut as they were
+// written, so those carrying the marker are marked and not cut again.
 func TestOpenSessionReadsVersion3(t *testing.T) {
+	cut := "head [tau: transcript keeps 1024 of 9000 bytes] tail"
 	path := writeTranscript(t,
 		`{"v":3,"cwd":"/work"}`,
 		`{"role":"user","text":"q"}`,
-		`{"role":"assistant","text":"a"}`,
+		`{"role":"assistant","calls":[{"id":"a","name":"bash"},{"id":"b","name":"bash"}]}`,
+		`{"role":"tool","results":[{"call_id":"a","content":"`+cut+`"}]}`,
+		`{"role":"tool","results":[{"call_id":"b","content":"short"}]}`,
+		`{"role":"assistant","text":"done"}`,
 	)
 
 	_, messages, err := OpenSession(path)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
-	if len(messages) != 2 || messages[1].Text != "a" {
-		t.Fatalf("messages = %+v, want the conversation", messages)
+	got := results(messages)
+	if len(got) != 2 || !got[0].Clipped || got[1].Clipped {
+		t.Fatalf("results = %+v, want the cut one marked", got)
 	}
-	if cwd, err := SessionCwd(path); err != nil || cwd != "/work" {
-		t.Fatalf("SessionCwd = %q, %v", cwd, err)
+	if got[0].Content != cut {
+		t.Fatalf("content = %q, want %q as written", got[0].Content, cut)
+	}
+	if !hasClipped(messages) {
+		t.Fatal("hasClipped = false")
 	}
 }
 

@@ -72,6 +72,10 @@ type ResultPart struct {
 	// Interrupted marks a result tau supplied because the call did not finish:
 	// the user cancelled the run, or the process ended before the tool returned.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Clipped marks a result read back from a transcript that keeps only its
+	// head and tail. It is memory only: the result's text carries its own
+	// marker.
+	Clipped bool `json:"-"`
 	// Images are the pictures this result carries, in order. They are only set
 	// on a successful call, and only a read produces them. Nothing here reaches
 	// a transcript: an image lives in the conversation until the process ends.

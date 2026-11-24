@@ -136,7 +136,7 @@ func compactViews(messages []openai.Message) []compactView {
 		}
 		cut[i].Results = make([]openai.ResultPart, len(m.Results))
 		for j, r := range m.Results {
-			r.Content = clipResult(r.Content)
+			r.Content, _ = clipResult(r.Content, transcriptBytes)
 			r.Images = nil
 			cut[i].Results[j] = r
 		}

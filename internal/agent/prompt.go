@@ -53,3 +53,7 @@ const editRules = `Editing:
 - A message may start with a [review] block: what the user did with your
   changes. A file sent back with a note is still as you left it; revise it.
 `
+
+// clippedNote tells the model that a continued conversation holds tool
+// results its transcript shortened.
+const clippedNote = `Resumed session: this conversation was continued from its transcript, which keeps the newest tool results whole but only the head and tail of older ones, marked "[tau: transcript keeps N of M bytes]". Do not rely on a shortened result: re-read the file or rerun the command when you need what it said.`
