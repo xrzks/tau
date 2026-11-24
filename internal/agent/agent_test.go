@@ -790,27 +790,6 @@ func TestStreamFailureWithCallKeepsAssistantMessage(t *testing.T) {
 	}
 }
 
-func TestResetDropsHistory(t *testing.T) {
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Text: "hi"}}},
-		{chunks: []openai.Chunk{{Text: "again"}}},
-	}}
-	a, _ := newTestAgent(t, p, nil, 5)
-
-	if err := a.Run(context.Background(), "first"); err != nil {
-		t.Fatalf("first run: %v", err)
-	}
-	a.Reset()
-	if err := a.Run(context.Background(), "second"); err != nil {
-		t.Fatalf("second run: %v", err)
-	}
-
-	msgs := p.reqs[1].Messages
-	if len(msgs) != 1 || msgs[0].Role != openai.RoleUser || msgs[0].Text != "second" {
-		t.Fatalf("messages = %+v, want only the new user message", msgs)
-	}
-}
-
 // unboundedTool is a call that waits on a person: it outlives the per-call
 // timeout and ends when the run is cancelled.
 type unboundedTool struct {

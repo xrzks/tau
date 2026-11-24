@@ -14,13 +14,22 @@ import (
 	"github.com/xrzks/tau/internal/openai"
 )
 
-// newSessionPath names the transcript for this process. The timestamp orders
+// newSessionPath names the transcript for a new session. The timestamp orders
 // sessions; the pid keeps two processes started in the same instant out of one
-// file.
+// file. A name another transcript already holds, such as the one /new left a
+// moment ago, moves on to the next millisecond.
 func newSessionPath() string {
-	stem := fmt.Sprintf("%s-%d", time.Now().Format("20060102T150405.000"), os.Getpid())
+	dir := fsutil.SessionDir()
+	now := time.Now()
+	for i := range 1000 {
+		stem := fmt.Sprintf("%s-%d", now.Add(time.Duration(i)*time.Millisecond).Format("20060102T150405.000"), os.Getpid())
+		path := filepath.Join(dir, stem+".jsonl")
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return path
+		}
+	}
 
-	return filepath.Join(fsutil.SessionDir(), stem+".jsonl")
+	return filepath.Join(dir, fmt.Sprintf("%s-%d.jsonl", time.Now().Format("20060102T150405.000"), os.Getpid()))
 }
 
 // latestSession finds the newest transcript recorded in cwd. The timestamp
@@ -44,7 +53,7 @@ func latestSession(cwd string) (string, error) {
 
 // resumableSessions lists the transcripts recorded in cwd that /resume can
 // switch to, the most recently used first, leaving out the session with id
-// exclude and conversations that hold nothing since their last /new.
+// exclude and transcripts no question reached.
 func resumableSessions(cwd, exclude string) ([]agent.SessionInfo, error) {
 	paths, err := filepath.Glob(filepath.Join(fsutil.SessionDir(), "*.jsonl"))
 	if err != nil {

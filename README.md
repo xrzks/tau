@@ -57,7 +57,8 @@ follows it again. Hold `option` (or `shift`,
 depending on the terminal) to select text with the mouse.
 
 tau leaves the screen as it found it when it exits. The conversation is kept in
-its session: `tau -c` brings it back, and `tau -r` picks an earlier one.
+its session: `tau -c` brings it back, and `tau -r` picks an earlier one. `/new`
+starts another session, leaving this one for `tau -r`.
 
 The prompt stays open while tau works. `enter` steers the run: the model reads
 your message as soon as the tool calls it is making are answered, or right
@@ -164,7 +165,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `ctrl+d`                             | quit, on an empty prompt                                                                           |
 | `ctrl+t`                             | cycle the thinking level for the next question, shown at the end of the prompt                     |
 | `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
-| `/new [question]`                    | clear the screen and start over, optionally with a question                                        |
+| `/new [question]`                    | close this session and start a new one, optionally with a question; `/resume` has the old one       |
 | `/compact [focus]`                   | replace the conversation with the model's summary of it, optionally focused                        |
 | `/resume`                            | pick a session in this directory to continue                                                       |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |

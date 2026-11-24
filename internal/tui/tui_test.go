@@ -69,6 +69,9 @@ func (echoTool) Run(context.Context, json.RawMessage) (openai.ToolOutput, error)
 	return openai.ToolOutput{Text: "Darwin"}, nil
 }
 
+// newSessionID names the session /new starts in a test model.
+const newSessionID = "20261124T120000.000-1"
+
 // testModel is a sized model whose agent runs the script and delivers its
 // events straight to the model, so a test drives a run without a program.
 func testModel(t *testing.T, steps ...[]openai.Chunk) *model {
@@ -81,12 +84,23 @@ func testModel(t *testing.T, steps ...[]openai.Chunk) *model {
 func testModelWith(t *testing.T, p *scriptProvider) *model {
 	t.Helper()
 	m := newModel(t.Context(), Options{Model: "test-model", ReasoningEffort: "low"})
-	m.agent = agent.New(agent.Config{
-		Provider: p,
-		Tools:    tool.Tools{echoTool{}},
-		Model:    "test",
-		Events:   func(e agent.Event) { m.handleEvent(e) },
-	})
+	newAgent := func() *agent.Agent {
+		return agent.New(agent.Config{
+			Provider: p,
+			Tools:    tool.Tools{echoTool{}},
+			Model:    "test",
+			Events:   func(e agent.Event) { m.handleEvent(e) },
+		})
+	}
+	m.agent = newAgent()
+	// /new starts a session of its own, empty: the transcript and the lock
+	// behind it are the front end's business, which this model has none of.
+	m.opts.New = func() (Resumed, error) {
+		return Resumed{
+			ID:       newSessionID,
+			NewAgent: func(agent.Events, tool.Asker) *agent.Agent { return newAgent() },
+		}, nil
+	}
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 
 	return m
@@ -454,10 +468,14 @@ func TestErrorsAreReported(t *testing.T) {
 func TestNewStartsAFreshConversation(t *testing.T) {
 	m := testModel(t, []openai.Chunk{{Text: "one"}}, []openai.Chunk{{Text: "two"}})
 	submitRun(t, m, "first")
+	after := m.agent
 	submitRun(t, m, "/new second")
 
+	if m.agent == after {
+		t.Fatal("/new left the agent of the old conversation running")
+	}
 	got := strings.Join(printed(m), "|")
-	if !strings.HasPrefix(got, "· new conversation|› second||two") {
+	if !strings.HasPrefix(got, "· new session "+newSessionID+"|› second||two") {
 		t.Fatalf("scrollback = %q, want the screen cleared down to the boundary before the second question", got)
 	}
 }
@@ -467,7 +485,7 @@ func TestNewAloneStartsNoRun(t *testing.T) {
 	if cmd := m.submit("/new"); cmd != nil || m.run.busy() {
 		t.Fatal("/new started a run")
 	}
-	if got := strings.Join(printed(m), "|"); got != "· new conversation" {
+	if got := strings.Join(printed(m), "|"); got != "· new session "+newSessionID {
 		t.Fatalf("scrollback = %q, want only the boundary", got)
 	}
 }

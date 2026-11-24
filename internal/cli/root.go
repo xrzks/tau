@@ -214,7 +214,22 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 				ws.close()
 				ws = w
 
-				return tui.Resumed{NewAgent: agentFor(ws), History: history, Changes: ws.changes}, nil
+				return tui.Resumed{ID: ws.session.ID(), NewAgent: agentFor(ws), History: history, Changes: ws.changes}, nil
+			},
+			// /new starts a transcript of its own: the old one keeps its
+			// conversation, its lock, its scratch and its snapshots, and
+			// /resume finds it again.
+			New: func() (tui.Resumed, error) {
+				next := agent.NewSession(newSessionPath(), cfg.model, cwd)
+				w, err := openWorkspace(next, nil, cwd, editable, hidden)
+				if err != nil {
+					_ = next.Close()
+					return tui.Resumed{}, err
+				}
+				ws.close()
+				ws = w
+
+				return tui.Resumed{ID: ws.session.ID(), NewAgent: agentFor(ws), Changes: ws.changes}, nil
 			},
 		})
 		// A signal ended the prompt; like an interrupt, it gets no diagnostic.

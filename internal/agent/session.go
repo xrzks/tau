@@ -46,12 +46,14 @@ const recordBytes = defaultToolBudget + transcriptBytes
 const clipMarker = "[tau: transcript keeps "
 
 // Session is the transcript on disk: a header line naming the model and the
-// working directory, then one message per line, with a {"type":"new"} line
-// where /new started over and a {"type":"compact"} line, carrying the summary,
-// where /compact replaced the conversation with it. The file is created with
-// the first record, so a run that sends nothing leaves none behind; a new
-// transcript that never got an answer is removed when it closes, so a question
-// that failed before the model replied leaves none behind either.
+// working directory, then one message per line, with a {"type":"compact"} line,
+// carrying the summary, where /compact replaced the conversation with it. One
+// transcript holds one conversation: /new starts another file, so a
+// {"type":"new"} line only appears in transcripts an earlier tau wrote, and is
+// still read as the boundary it was. The file is created with the first record,
+// so a run that sends nothing leaves none behind; a new transcript that never
+// got an answer is removed when it closes, so a question that failed before the
+// model replied leaves none behind either.
 type Session struct {
 	path string
 	// header is written before the first record of a new transcript.
@@ -69,9 +71,10 @@ type header struct {
 	Cwd   string `json:"cwd"`
 }
 
-// record is one transcript line read back: the header, a /new or /compact
-// boundary, or a message. A /compact boundary carries the summary as its Text,
-// the steer the user gave it as Focus and what it cost as Usage.
+// record is one transcript line read back: the header, a message, or a
+// boundary: a /compact one carries the summary as its Text, the steer the user
+// gave it as Focus and what it cost as Usage, and a /new one is bare, which
+// only transcripts of an earlier tau hold.
 type record struct {
 	header
 	Type  string `json:"type,omitempty"`
@@ -157,14 +160,16 @@ func SessionCwd(path string) (string, error) {
 	return h.Cwd, err
 }
 
-// SessionInfo describes a transcript for the /resume picker.
+// SessionInfo describes a transcript for the /resume picker. A transcript holds
+// one conversation, so the first question and the count cover what the picker
+// offers.
 type SessionInfo struct {
 	Path string
 	Cwd  string
 	// Modified is when a record last reached the transcript.
 	Modified time.Time
-	// First is the first question of the conversation since the last /new,
-	// and Questions counts the messages the user sent in it.
+	// First is the conversation's first question, and Questions counts the
+	// messages the user sent.
 	First     string
 	Questions int
 }
@@ -243,13 +248,6 @@ func (s *Session) recordMessage(m openai.Message) error {
 	return s.write(m)
 }
 
-// recordNew appends the boundary /new leaves behind.
-func (s *Session) recordNew() error {
-	return s.write(struct {
-		Type string `json:"type"`
-	}{"new"})
-}
-
 // recordCompact appends the boundary /compact leaves behind: the summary the
 // conversation continues from, the focus it was asked for and what it cost.
 func (s *Session) recordCompact(focus, summary string, usage *openai.Usage) error {
@@ -320,8 +318,8 @@ func clipOlder(messages []openai.Message, budget int) {
 	}
 }
 
-// conversation is a transcript read back: the messages since its last /new or
-// /compact, and the questions the user asked since the last /new, which a
+// conversation is a transcript read back: the messages it holds since its last
+// boundary, and the questions the user asked since the last /new, which a
 // /compact does not end.
 type conversation struct {
 	messages []openai.Message
@@ -373,6 +371,8 @@ func loadConversation(r io.Reader) (conversation, error) {
 func (c *conversation) add(rec record, open []string, version int) []string {
 	switch {
 	case rec.Type == "new":
+		// A boundary an earlier tau wrote: /new starts a transcript of its
+		// own now, and this tau only reads the line.
 		*c = conversation{}
 
 		return nil

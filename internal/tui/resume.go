@@ -109,17 +109,7 @@ func (m *model) resume(s agent.SessionInfo) tea.Cmd {
 		m.print(errorLine("not resumed "+s.ID()+": "+err.Error()), "")
 		return nil
 	}
-	m.agent = r.NewAgent(m.events.push, m.asker)
-	// The thinking level is the prompt's, not the one tau started with.
-	m.agent.SetReasoningEffort(m.effort)
-	m.opts.History = r.History
-	m.opts.Changes = r.Changes
-	m.report = ""
-	m.log = transcript{}
-	m.inCalls = false
-	m.print(noteLine("resumed session " + s.ID()))
-	m.printHistory(r.History)
-	m.setContext(contextTokens(r.History))
+	m.switchSession(r, "resumed session "+s.ID())
 
 	return nil
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +175,39 @@ func TestStripReviewKeepsPlainQuestions(t *testing.T) {
 		if got := stripReview(in); got != want {
 			t.Errorf("stripReview(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// /new closes the session for another one: the changes waiting for review
+// stand in its way, as they do for /resume, since the snapshots behind them
+// go with the session.
+func TestNewWaitsForPendingChanges(t *testing.T) {
+	m, _ := editModel(t)
+	m.submit("/new")
+	text := strings.Join(printed(m), " ")
+	if m.input.Value() != "/new" || !strings.Contains(text, "✗ keep or revert the changed files with /changes before starting a new session") {
+		t.Fatalf("prompt = %q, transcript = %q; want /new refused and kept", m.input.Value(), text)
+	}
+}
+
+// A front end without sessions to start keeps the one it has.
+func TestNewWithoutSessionsIsRefused(t *testing.T) {
+	m := testModel(t)
+	before := m.agent
+	m.opts.New = nil
+	m.submit("/new")
+	if m.agent != before || !slices.Contains(printed(m), "✗ this tau cannot start a new session") {
+		t.Fatalf("transcript = %q, want /new refused", printed(m))
+	}
+}
+
+// A session that cannot be started leaves the current one as it was.
+func TestNewFailureKeepsTheSession(t *testing.T) {
+	m := testModel(t)
+	before := m.agent
+	m.opts.New = func() (Resumed, error) { return Resumed{}, errors.New("session x is open in another tau") }
+	m.submit("/new")
+	if m.agent != before || !slices.Contains(printed(m), "✗ no new session: session x is open in another tau") {
+		t.Fatalf("transcript = %q, want the failure reported", printed(m))
 	}
 }

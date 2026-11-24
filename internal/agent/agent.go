@@ -92,16 +92,6 @@ func New(cfg Config) *Agent {
 	}
 }
 
-// Reset drops the conversation, so the next Run starts a new context. The
-// transcript records the boundary when there was a conversation to end.
-func (a *Agent) Reset() {
-	hadMessages := len(a.messages) > 0
-	a.messages = nil
-	if hadMessages {
-		a.save(func(s *Session) error { return s.recordNew() })
-	}
-}
-
 // Restore adopts a conversation read back from a session.
 func (a *Agent) Restore(messages []openai.Message) {
 	a.messages = append([]openai.Message(nil), messages...)

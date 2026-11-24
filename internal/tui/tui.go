@@ -57,14 +57,18 @@ type Options struct {
 	Pick bool
 	// Sessions lists the sessions /resume offers, the most recently used
 	// first, and Resume switches to the one at path, closing the current one.
-	// Without them, /resume is refused.
+	// New starts a session of its own and closes the current one. Without
+	// them, /resume and /new are refused.
 	Sessions func() ([]agent.SessionInfo, error)
 	Resume   func(path string) (Resumed, error)
+	New      func() (Resumed, error)
 }
 
-// Resumed is the session /resume switched to: the agent to run it, the
+// Resumed is the session /resume or /new switched to: the agent to run it, the
 // conversation it continues and the changes it will collect.
 type Resumed struct {
+	// ID names the session, as the notice printing the switch says it.
+	ID       string
 	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	History  []openai.Message
 	Changes  *change.Set
@@ -494,18 +498,10 @@ func (m *model) submit(text string) tea.Cmd {
 	case name == "/compact":
 		return m.compact(rest, text)
 	case name == "/new":
-		m.agent.Reset()
-		m.setContext(0)
-		m.report = ""
-		// The old conversation leaves the screen with the model's memory of it.
-		m.log = transcript{}
-		m.inCalls = false
-		m.print(noteLine("new conversation"))
-		if rest == "" {
-			return nil
+		if m.opts.Changes != nil && m.opts.Changes.Len() > 0 {
+			return m.refuse("keep or revert the changed files with /changes before starting a new session", text)
 		}
-
-		return m.submit(rest)
+		return m.newSession(rest)
 	}
 
 	// The transcript shows what was typed; the model gets what /name stands
@@ -549,7 +545,7 @@ var builtins = []catalog.Entry{
 	{Name: "changes", Description: "keep or revert tau's changes"},
 	{Name: "compact", Description: "summarize the conversation and continue from the summary"},
 	{Name: "exit", Description: "quit"},
-	{Name: "new", Description: "clear the screen and start over"},
+	{Name: "new", Description: "start a new session, keeping this one for /resume"},
 	{Name: "quit", Description: "quit"},
 	{Name: "resume", Description: "continue an earlier session in this directory"},
 }

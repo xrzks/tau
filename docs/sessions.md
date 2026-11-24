@@ -2,10 +2,10 @@
 
 Every run that reaches a message writes its transcript to
 `$XDG_STATE_HOME/tau/sessions/` (by default `~/.local/state/tau/sessions/`) as
-one file per session, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never sends
-a message leaves no file. The first line is a header naming the layout version,
-the model and the working directory; every later line is one message, exactly as
-the model saw it:
+one file per conversation, `YYYYMMDDTHHMMSS.mmm-<pid>.jsonl`. A run that never
+sends a message leaves no file. The first line is a header naming the layout
+version, the model and the working directory; every later line is one message,
+exactly as the model saw it:
 
 ```json
 {"v":4,"model":"deepseek-flash","cwd":"/work"}
@@ -16,10 +16,13 @@ the model saw it:
 ```
 
 `usage` sits on the assistant message it paid for and counts the whole prompt,
-so sum it, never diff it. A `{"type":"new"}` line is the `/new` boundary: the
-file keeps the earlier conversation, but continuing starts again there. A
-`/compact` leaves a boundary that carries the summary, the focus it was given
-and what it cost, and continuing starts from the summary:
+so sum it, never diff it. One file holds one conversation: `/new` starts
+another file, and the one it leaves keeps what was said in it, for `/resume`
+to find. A transcript an earlier tau wrote may hold a `{"type":"new"}` line,
+the boundary `/new` used to leave inside the file; it is still read as one, and
+continuing starts again there. A `/compact` leaves a boundary that carries the
+summary, the focus it was given and what it cost, and continuing starts from
+the summary:
 
 ```json
 {"type":"compact","focus":"the parser","text":"Goal: ...","usage":{"in":48000,"out":900}}
@@ -72,9 +75,10 @@ result is closed with an interrupted one.
 `-r` / `--resume`, or `/resume` at the prompt, lists the other sessions
 recorded in the current directory, most recently used first; typing filters
 them and `enter` switches to the chosen one. Each is named by its first
-question since its last `/new`, which a `/compact` does not change. A
-compacted conversation is printed from the boundary on, with the summary as
-its first answer.
+question, which a `/compact` does not change. A compacted conversation is
+printed from the boundary on, with the summary as its first answer. `/new` at
+the prompt closes the session it runs in and starts one of its own, with its own
+transcript, lock and scratch directory, so the old one is offered here.
 
 The session's id, the file stem, also names its scratch directory,
 `$XDG_STATE_HOME/tau/scratch/<id>/`, so a continued session writes where it

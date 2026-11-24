@@ -59,25 +59,25 @@ func TestRunWritesAHeaderThenEveryMessage(t *testing.T) {
 	}
 }
 
+// A transcript an earlier tau wrote still reads from its last /new on: this
+// tau writes no such line, /new starting a transcript of its own.
 func TestOpenSessionContinuesSinceTheLastNew(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.jsonl")
-	p := &fakeProvider{steps: []fakeStep{
-		{chunks: []openai.Chunk{{Text: "one"}}},
-		{chunks: []openai.Chunk{{Text: "two"}}},
-		{chunks: []openai.Chunk{{Text: "three"}}},
-	}}
-	a, _ := newTestAgent(t, p, nil, 5)
-	a.cfg.Session = NewSession(path, "m", "/work")
-	for _, q := range []string{"first", "/new", "second"} {
-		if q == "/new" {
-			a.Reset()
-			continue
-		}
-		if err := a.Run(context.Background(), q); err != nil {
-			t.Fatal(err)
-		}
+	path := writeTranscript(t,
+		`{"v":4,"model":"m","cwd":"/work"}`,
+		`{"role":"user","text":"first"}`,
+		`{"role":"assistant","text":"one"}`,
+		`{"type":"new"}`,
+		`{"role":"user","text":"second"}`,
+		`{"role":"assistant","text":"two"}`,
+	)
+
+	info, err := ReadSessionInfo(path)
+	if err != nil {
+		t.Fatalf("ReadSessionInfo: %v", err)
 	}
-	_ = a.cfg.Session.Close()
+	if info.First != "second" || info.Questions != 1 {
+		t.Fatalf("First = %q, Questions = %d, want the conversation since /new", info.First, info.Questions)
+	}
 
 	s, messages, err := OpenSession(path)
 	if err != nil {
@@ -88,6 +88,7 @@ func TestOpenSessionContinuesSinceTheLastNew(t *testing.T) {
 	}
 
 	// A continued session appends without a second header.
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "three"}}}}}
 	b, _ := newTestAgent(t, p, nil, 5)
 	b.cfg.Session = s
 	b.Restore(messages)
@@ -101,6 +102,24 @@ func TestOpenSessionContinuesSinceTheLastNew(t *testing.T) {
 	}
 	if last := lines[len(lines)-1]; last != `{"role":"assistant","text":"three"}` {
 		t.Fatalf("last line = %s", last)
+	}
+}
+
+// /new starts a transcript of its own, so a session never records a boundary.
+func TestSessionRecordsNoNewBoundary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	p := &fakeProvider{steps: []fakeStep{{chunks: []openai.Chunk{{Text: "hi"}}}}}
+	a, _ := newTestAgent(t, p, nil, 5)
+	s := NewSession(path, "m", "/work")
+	a.cfg.Session = s
+	if err := a.Run(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(readLines(t, path), "\n"); strings.Contains(got, `"type":"new"`) {
+		t.Fatalf("transcript =\n%s\nwant no /new boundary", got)
 	}
 }
 
