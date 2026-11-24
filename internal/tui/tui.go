@@ -46,6 +46,10 @@ type Options struct {
 	// Changes are the files the model changed that the user has not kept or
 	// reverted yet, or nil in a read-only session.
 	Changes *change.Set
+	// ContextWindow is the model's context window in tokens, which the meter
+	// at the end of the prompt measures the conversation against, or zero for
+	// no meter.
+	ContextWindow int
 	// Catalog is the user's commands and skills, run as /name.
 	Catalog *catalog.Catalog
 	// Pick opens the /resume picker as the prompt comes up, with First left
@@ -163,6 +167,12 @@ type model struct {
 	// report is what the user did with the last turn's changes, sent to the
 	// model ahead of the next question.
 	report string
+	// contextUsed is how many tokens the conversation's latest step filled
+	// the context with, or zero before one reported it.
+	contextUsed int
+	// compacting is set while /compact runs, so what is typed meanwhile waits
+	// for it instead of steering it.
+	compacting bool
 	// steers are the messages sent to the run in flight that the model has not
 	// read yet, and followUps the questions queued for after it, oldest first.
 	steers    []string
@@ -310,6 +320,7 @@ func (m *model) start() tea.Cmd {
 		m.print(noteLine(n))
 	}
 	m.printHistory(m.opts.History)
+	m.setContext(contextTokens(m.opts.History))
 	if m.opts.Pick {
 		m.input.SetValue(m.opts.First)
 		return m.openPicker("")
@@ -406,13 +417,14 @@ func (m *model) takeInput() string {
 
 // steer sends text to the run in flight. The model reads it once the calls it
 // is making are answered, or straight after the answer it is giving. A /name
-// waits for the run to end instead: it stands for a prompt of its own.
+// waits for the run to end instead: it stands for a prompt of its own. So
+// does anything sent while /compact runs, which has no turn to steer.
 func (m *model) steer(text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
-	if name, _ := firstWord(text); isCommand(name, m.commandNames()) {
+	if name, _ := firstWord(text); m.compacting || isCommand(name, m.commandNames()) {
 		m.queue(text)
 		return
 	}
@@ -479,8 +491,11 @@ func (m *model) submit(text string) tea.Cmd {
 			return m.refuse("keep or revert the changed files with /changes before resuming another session", text)
 		}
 		return m.openPicker(rest)
+	case name == "/compact":
+		return m.compact(rest, text)
 	case name == "/new":
 		m.agent.Reset()
+		m.setContext(0)
 		m.report = ""
 		// The old conversation leaves the screen with the model's memory of it.
 		m.log = transcript{}
@@ -532,6 +547,7 @@ func (m *model) refuse(reason, text string) tea.Cmd {
 // builtins are the slash words submit handles itself, ahead of the catalog.
 var builtins = []catalog.Entry{
 	{Name: "changes", Description: "keep or revert tau's changes"},
+	{Name: "compact", Description: "summarize the conversation and continue from the summary"},
 	{Name: "exit", Description: "quit"},
 	{Name: "new", Description: "clear the screen and start over"},
 	{Name: "quit", Description: "quit"},
@@ -805,11 +821,18 @@ func errorLine(text string) string {
 // printHistory prints a resumed conversation the way it ran: every question,
 // the steps behind each answer, and the answers. What tau sent with a question
 // on the user's behalf, such as a review's verdicts, stays off the screen as it
-// did when the question was asked.
+// did when the question was asked. A compacted conversation starts with a note
+// in place of the request and the summary as its answer, since the screen no
+// longer holds what it summarizes.
 func (m *model) printHistory(history []openai.Message) {
 	for _, msg := range history {
 		switch msg.Role {
 		case openai.RoleUser:
+			if msg.Text == agent.CompactNote {
+				m.closeCalls()
+				m.print(noteLine("conversation compacted: the model continues from this summary"), "")
+				continue
+			}
 			if q := stripReview(msg.Text); q != "" {
 				m.closeCalls()
 				m.printQuestion(q)

@@ -335,7 +335,7 @@ func (m *model) inputWidth() int {
 // whether the view is scrolled or not, so the arrow coming and going does not
 // reflow what was typed.
 func (m *model) labelRoom() int {
-	room := ansi.StringWidth(scrollMark) + ansi.StringWidth(m.sessionLabel()) + 1
+	room := ansi.StringWidth(scrollMark) + ansi.StringWidth(m.sessionText(m.meterRoom())) + 1
 
 	return min(room, max(1, m.width)/2)
 }
@@ -355,9 +355,36 @@ func (m *model) promptLabel() string {
 	return label
 }
 
-// sessionLabel is the model and the thinking level of the next question.
+// sessionLabel is the model, the thinking level of the next question and, once
+// a step has measured it, how full the context is.
 func (m *model) sessionLabel() string {
-	return styleCallArgs.Render(printable(m.opts.Model) + " · " + m.effort)
+	label := styleCallArgs.Render(m.sessionText(""))
+	if m.meter() != "" {
+		label += styleCallArgs.Render(" · ") + m.meterStyled()
+	}
+
+	return label
+}
+
+// sessionText is the label unstyled, with meter as the context's share, or
+// without one when meter is empty.
+func (m *model) sessionText(meter string) string {
+	text := printable(m.opts.Model) + " · " + m.effort
+	if meter != "" {
+		text += " · " + meter
+	}
+
+	return text
+}
+
+// meterRoom is the meter the prompt keeps room for: none while it is hidden,
+// and the widest one while it shows, so its digits do not reflow the prompt.
+func (m *model) meterRoom() string {
+	if m.meter() == "" {
+		return ""
+	}
+
+	return meterWidest
 }
 
 // footer is the session on the right, under the form.

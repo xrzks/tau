@@ -8,7 +8,7 @@ the model and the working directory; every later line is one message, exactly as
 the model saw it:
 
 ```json
-{"v":3,"model":"deepseek-flash","cwd":"/work"}
+{"v":4,"model":"deepseek-flash","cwd":"/work"}
 {"role":"user","text":"what does x.go export?"}
 {"role":"assistant","calls":[{"id":"call_1","name":"read","args":{"path":"x.go"}}],"usage":{"in":1200,"out":34,"cache_read":900}}
 {"role":"tool","results":[{"call_id":"call_1","content":"package x\n..."}]}
@@ -17,7 +17,13 @@ the model saw it:
 
 `usage` sits on the assistant message it paid for and counts the whole prompt,
 so sum it, never diff it. A `{"type":"new"}` line is the `/new` boundary: the
-file keeps the earlier conversation, but continuing starts again there.
+file keeps the earlier conversation, but continuing starts again there. A
+`/compact` leaves a boundary that carries the summary, the focus it was given
+and what it cost, and continuing starts from the summary:
+
+```json
+{"type":"compact","focus":"the parser","text":"Goal: ...","usage":{"in":48000,"out":900}}
+```
 
 A transcript is an account of the work, not a copy of everything it printed: a
 tool result keeps a 1 KiB head and tail with a
@@ -27,8 +33,10 @@ read's result text names the picture, so a continued session carries that text
 without the pixels.
 
 ```sh
-# tokens per session
+# tokens per session, compactions included
 jq -s '{in: (map(.usage.in // 0)|add), out: (map(.usage.out // 0)|add)}' file.jsonl
+# the summaries /compact wrote
+jq -r 'select(.type=="compact") | .text' file.jsonl
 # every shell command the model ran
 jq -r 'select(.role=="assistant") | .calls[]? | select(.name=="bash") | .args.command' *.jsonl
 # failed tool calls
@@ -44,13 +52,18 @@ session still open in another tau is not continued: the two would write one
 transcript and share one set of snapshots, so tau says so and exits with
 status 2. A running session holds a lock, `snapshots/<id>.lock` in the state
 directory, which also keeps another tau from pruning its snapshots and scratch.
-Transcripts written by another version of tau are skipped. A line that does not
+Transcripts written by another version of tau are skipped, except those of
+layout version 3, which only lack the `/compact` boundary; a continued
+transcript keeps the header it started with. A line that does not
 parse, such as one cut short by a crash, is skipped, and a call that never got a
 result is closed with an interrupted one.
 
 `-r` / `--resume`, or `/resume` at the prompt, lists the other sessions
 recorded in the current directory, most recently used first; typing filters
-them and `enter` switches to the chosen one.
+them and `enter` switches to the chosen one. Each is named by its first
+question since its last `/new`, which a `/compact` does not change. A
+compacted conversation is printed from the boundary on, with the summary as
+its first answer.
 
 The session's id, the file stem, also names its scratch directory,
 `$XDG_STATE_HOME/tau/scratch/<id>/`, so a continued session writes where it

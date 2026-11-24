@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
 )
 
@@ -152,6 +153,9 @@ func (w *onceWriter) Notice(n agent.Notice) {
 	w.clearStatus()
 	_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", text.Printable(n.Text))
 }
+
+// Usage is not shown: a one-shot answer has no prompt to show the context at.
+func (w *onceWriter) Usage(openai.Usage) {}
 
 // Steer never happens: a one-shot answer has no prompt to write to.
 func (w *onceWriter) Steer(string) {}

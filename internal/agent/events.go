@@ -16,6 +16,9 @@ const (
 	// EventNotice carries a harness-facing note about a step, such as a
 	// response truncated by the provider's output limit.
 	EventNotice EventKind = "notice"
+	// EventUsage carries the token accounting of a step the model finished,
+	// in Usage, so a front end can say how full the context is.
+	EventUsage EventKind = "usage"
 	// EventSteer reports that a message the user sent during the run, carried
 	// in Text, was just added to the transcript.
 	EventSteer EventKind = "steer"
@@ -57,6 +60,8 @@ type Event struct {
 	Call Call
 	// Notice is set on EventNotice.
 	Notice Notice
+	// Usage is set on EventUsage.
+	Usage openai.Usage
 	// Err is the terminal error, set on EventDone.
 	Err error
 }

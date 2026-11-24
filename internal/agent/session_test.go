@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func TestRunWritesAHeaderThenEveryMessage(t *testing.T) {
 	}
 
 	want := []string{
-		`{"v":3,"model":"deepseek-flash","cwd":"/work"}`,
+		`{"v":4,"model":"deepseek-flash","cwd":"/work"}`,
 		`{"role":"user","text":"hello"}`,
 		`{"role":"assistant","calls":[{"id":"c1","name":"echo","args":{"x":"hi"}}],"usage":{"in":10,"out":2}}`,
 		`{"role":"tool","results":[{"call_id":"c1","content":"hi"}]}`,
@@ -95,7 +96,7 @@ func TestOpenSessionContinuesSinceTheLastNew(t *testing.T) {
 	}
 	_ = s.Close()
 	lines := readLines(t, path)
-	if n := strings.Count(strings.Join(lines, "\n"), `"v":3`); n != 1 {
+	if n := strings.Count(strings.Join(lines, "\n"), `"v":4`); n != 1 {
 		t.Fatalf("headers = %d, want 1", n)
 	}
 	if last := lines[len(lines)-1]; last != `{"role":"assistant","text":"three"}` {
@@ -192,6 +193,11 @@ func TestFailedTurnKeepsAContinuedTranscript(t *testing.T) {
 }
 
 func TestOpenSessionRejectsAnotherVersion(t *testing.T) {
+	newer := writeTranscript(t, fmt.Sprintf(`{"v":%d,"cwd":"/work"}`, SessionVersion+1), `{"role":"user","text":"q"}`)
+	if _, _, err := OpenSession(newer); err == nil {
+		t.Fatal("OpenSession accepted a newer transcript")
+	}
+
 	path := writeTranscript(t, `{"v":2,"seq":1,"type":"meta","cwd":"/work"}`, `{"seq":2,"role":"user","text":"q"}`)
 
 	if _, _, err := OpenSession(path); err == nil {
@@ -218,6 +224,26 @@ func TestRecordClipsToolOutput(t *testing.T) {
 	line := readLines(t, path)[1]
 	if len(line) > 2*transcriptBytes || !strings.Contains(line, "[tau: transcript keeps 1024 of 10240 bytes]") {
 		t.Fatalf("recorded line = %d bytes: %.200s", len(line), line)
+	}
+}
+
+// A version 3 transcript, which has no /compact boundary, is still read.
+func TestOpenSessionReadsVersion3(t *testing.T) {
+	path := writeTranscript(t,
+		`{"v":3,"cwd":"/work"}`,
+		`{"role":"user","text":"q"}`,
+		`{"role":"assistant","text":"a"}`,
+	)
+
+	_, messages, err := OpenSession(path)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if len(messages) != 2 || messages[1].Text != "a" {
+		t.Fatalf("messages = %+v, want the conversation", messages)
+	}
+	if cwd, err := SessionCwd(path); err != nil || cwd != "/work" {
+		t.Fatalf("SessionCwd = %q, %v", cwd, err)
 	}
 }
 

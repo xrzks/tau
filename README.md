@@ -39,8 +39,9 @@ tau [sandbox options] [options] [question...]
 ```
 
 With a terminal on both stdin and stdout, tau takes over the window: the
-conversation fills the screen, the prompt sits at the bottom with the model and
-its thinking level at its end, and the line above it counts the changed files
+conversation fills the screen, the prompt sits at the bottom with the model,
+its thinking level and how full its context is at its end
+(`deepseek-flash · low · 62%`), and the line above it counts the changed files
 waiting for review. A question given as arguments is sent first. Each
 tool call is added to the conversation as it starts (`● bash uname -a`,
 `● fetch go.dev/doc`) and spins in place while it runs, so you see both the
@@ -65,6 +66,14 @@ instead, sent as a question of its own once the run ends. Both wait under the
 status line (`↳ steering: …`, `↳ queued: …`) until they are sent, and an
 interrupt or a failed run puts whatever was not sent back in the prompt. A
 `/name` typed during a run is always queued.
+
+The share at the end of the prompt is the latest step's prompt and answer
+against the model's context window; it shows once the model has answered and
+turns to a warning colour at 80%. When the conversation grows long,
+`/compact` has the model summarize it — the goal, the decisions, the files it
+touched and what is still open — and continues from that summary, optionally
+focused: `/compact the parser refactor`. Only you start it; tau never
+summarizes on its own.
 
 With piped input or output, tau answers once and exits. Piped stdin is attached
 to the question in a `<stdin>` block, or is the question when there are no
@@ -156,6 +165,7 @@ few seconds for it to stop, so the commands it started end with it.
 | `ctrl+t`                             | cycle the thinking level for the next question, shown at the end of the prompt                     |
 | `pgup`, `pgdn`, mouse wheel          | scroll the conversation                                                                            |
 | `/new [question]`                    | clear the screen and start over, optionally with a question                                        |
+| `/compact [focus]`                   | replace the conversation with the model's summary of it, optionally focused                        |
 | `/resume`                            | pick a session in this directory to continue                                                       |
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
 | `/exit`, `/quit`                     | quit                                                                                               |

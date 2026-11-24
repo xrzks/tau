@@ -143,12 +143,20 @@ func (a *Agent) turnNotice(err error) {
 	a.emit(Event{Kind: EventNotice, Notice: Notice{Text: err.Error()}})
 }
 
-// run is Run without the terminal event.
-func (a *Agent) run(ctx context.Context, input string) error {
+// system is the system prompt of the next request: the run preamble and the
+// base prompt, then the user's skills.
+func (a *Agent) system() string {
 	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Editable, time.Now())
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
 	}
+
+	return system
+}
+
+// run is Run without the terminal event.
+func (a *Agent) run(ctx context.Context, input string) error {
+	system := a.system()
 
 	if input != "" {
 		a.append(openai.Message{Role: openai.RoleUser, Text: input})
@@ -162,6 +170,9 @@ func (a *Agent) run(ctx context.Context, input string) error {
 
 		text, calls, usage, err := a.streamStep(ctx, system)
 		a.normalizeCallIDs(calls)
+		if usage != nil {
+			a.emit(Event{Kind: EventUsage, Usage: *usage})
+		}
 		if err != nil {
 			// A cancelled step keeps the partial generation: the user chose to
 			// stop, and a follow-up turn can continue from what is on screen.
@@ -369,8 +380,8 @@ func (a *Agent) execBatch(ctx context.Context, batch []openai.CallPart) []callOu
 
 // admit decides whether the images a successful call produced fit the active
 // history. A candidate that does not fit is discarded and the call is reported
-// as a failure: there is no compaction to make room, so the way out is a new
-// session. This runs before any success event or session write.
+// as a failure: only the user compacts, so the way out is a new or a compacted
+// conversation. This runs before any success event or session write.
 func (a *Agent) admit(ctx context.Context, out openai.ToolOutput, isErr bool) (openai.ToolOutput, bool) {
 	if isErr || len(out.Images) == 0 {
 		out.Images = nil

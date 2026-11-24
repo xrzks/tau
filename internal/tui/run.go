@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/xrzks/tau/internal/agent"
+	"github.com/xrzks/tau/internal/openai"
 )
 
 // stallAfter is how long the run may go without a word from the model before
@@ -45,7 +46,17 @@ func (r *runner) end() {
 
 // startRun sends input to the model.
 func (m *model) startRun(input string) tea.Cmd {
-	m.status = "thinking"
+	a := m.agent
+
+	return m.startWork("thinking", func(ctx context.Context) error { return a.Run(ctx, input) })
+}
+
+// startWork starts one piece of the agent's work, such as a run, that ends
+// with a Done event, showing status until the work reports what it is doing.
+// work runs on a goroutine of its own, so it must not reach for the model: the
+// agent it drives is taken beforehand.
+func (m *model) startWork(status string, work func(context.Context) error) tea.Cmd {
+	m.status = status
 	m.spinner = 0
 	m.runs++
 	m.answer.Reset()
@@ -57,12 +68,11 @@ func (m *model) startRun(input string) tea.Cmd {
 	m.log.follow()
 
 	ctx := m.run.begin(m.ctx)
-	a := m.agent
 
 	return tea.Batch(spinnerTick(m.runs), func() tea.Msg {
-		// The run's Done event is the completion: it travels through the same
+		// The work's Done event is the completion: it travels through the same
 		// pump as every other event, so it cannot overtake one.
-		_ = a.Run(ctx, input)
+		_ = work(ctx)
 
 		return nil
 	})
@@ -114,6 +124,11 @@ func (s sink) Notice(n agent.Notice) {
 	s.m.print(noteLine(n.Text))
 }
 
+// Usage updates the share of the context the conversation fills.
+func (s sink) Usage(u openai.Usage) {
+	s.m.setContext(u.In + u.Out)
+}
+
 // Steer prints a message sent during the run where the model reads it: after
 // the calls it answers, or after the answer it gave so far.
 func (s sink) Steer(text string) {
@@ -138,6 +153,9 @@ func (s sink) Done(err error) {
 		}
 	case err != nil:
 		m.print(errorLine(agent.ErrorText(err)), "")
+	}
+	if m.compacting {
+		m.compacted(err)
 	}
 	m.run.end()
 	m.runStarted = time.Time{}

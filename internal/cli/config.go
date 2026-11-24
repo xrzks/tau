@@ -18,6 +18,12 @@ const (
 	defaultReasoningEffort = "low"
 )
 
+// contextWindow is the context window, in tokens, the meter at the end of the
+// prompt measures against: DeepSeek gives its current models, deepseek-flash
+// and deepseek-v4-pro, a million tokens
+// (https://api-docs.deepseek.com/quick_start/pricing/).
+const contextWindow = 1_000_000
+
 type config struct {
 	// question is the words after the flags: the first thing to ask.
 	question string

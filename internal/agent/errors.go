@@ -16,7 +16,7 @@ func ErrorText(err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, openai.ErrContext), errors.Is(err, openai.ErrRequestTooLarge):
-		return "the conversation is full; /new starts a fresh one"
+		return "the conversation is full; /compact summarizes it, /new starts a fresh one"
 	case errors.Is(err, ErrStepLimit):
 		return "step limit reached"
 	case errors.Is(err, context.Canceled):

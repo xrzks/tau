@@ -19,6 +19,16 @@ Flags override the environment, which overrides the defaults.
 | `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
 | `TAU_BASH_ENV`           | none (see [Sandbox](sandbox.md#environment)) |
 
+## Context
+
+The end of the prompt shows how full the context is, as a share of the
+model's context window: the prompt tokens and the completion tokens of the
+latest step, as the provider reported them, so it follows the conversation
+step by step. It is hidden until the model has answered once, comes back with
+a continued or resumed conversation from the usage its transcript recorded,
+and is drawn as a warning from 80%. It measures against the million tokens
+DeepSeek gives its current models, `deepseek-flash` and `deepseek-v4-pro`.
+
 ## Advanced: custom endpoints
 
 `--base-url` / `TAU_BASE_URL` is an escape hatch for proxies and compatible test
@@ -98,6 +108,15 @@ reported as a notice, and a run only fails when the retries do.
   [sandbox](sandbox.md), and after the turn you keep or revert each file with
   `/changes`. The snapshots that make that possible skip a launch directory with
   more than 20 000 files, and give up on one that takes over 30 s to record.
-- Nothing is summarized behind your back. A conversation that outgrows the
-  model's context ends its run with `the conversation is full; /new starts a
-  fresh one`.
+- Nothing is summarized behind your back. `/compact [focus]` summarizes the
+  conversation when you ask: the model, offered no tools, writes down the
+  goal, the decisions, the files touched and the open threads, steered by the
+  focus when one is given, and that summary replaces the conversation, so the
+  next question continues from it. The screen and the changes waiting for
+  `/changes` are left as they are. A conversation too long to summarize whole
+  is offered again with its tool results cut to their head and tail, then
+  without its oldest questions, and the summary says what was left out. Typed
+  during a run, `/compact` waits for the run to end, and what is typed while
+  it compacts waits for the summary. A conversation that outgrows the model's
+  context ends its run with `the conversation is full; /compact summarizes
+  it, /new starts a fresh one`.

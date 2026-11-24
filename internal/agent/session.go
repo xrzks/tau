@@ -17,8 +17,13 @@ import (
 	"github.com/xrzks/tau/internal/text"
 )
 
-// SessionVersion is the layout version of a transcript.
-const SessionVersion = 3
+// SessionVersion is the layout version of a transcript this tau writes.
+// Version 4 adds the /compact boundary.
+const SessionVersion = 4
+
+// oldestSessionVersion is the oldest layout this tau still reads. Version 3
+// differs only in having no /compact boundary.
+const oldestSessionVersion = 3
 
 // transcriptBytes is how much of a tool result a transcript keeps. The live
 // context holds the whole result; the file holds its head and tail with a
@@ -28,10 +33,11 @@ const transcriptBytes = 1024
 
 // Session is the transcript on disk: a header line naming the model and the
 // working directory, then one message per line, with a {"type":"new"} line
-// where /new started over. The file is created with the first record, so a run
-// that sends nothing leaves none behind; a new transcript that never got an
-// answer is removed when it closes, so a question that failed before the model
-// replied leaves none behind either.
+// where /new started over and a {"type":"compact"} line, carrying the summary,
+// where /compact replaced the conversation with it. The file is created with
+// the first record, so a run that sends nothing leaves none behind; a new
+// transcript that never got an answer is removed when it closes, so a question
+// that failed before the model replied leaves none behind either.
 type Session struct {
 	path string
 	// header is written before the first record of a new transcript.
@@ -49,12 +55,22 @@ type header struct {
 	Cwd   string `json:"cwd"`
 }
 
-// record is one transcript line read back: the header, a /new boundary or a
-// message.
+// record is one transcript line read back: the header, a /new or /compact
+// boundary, or a message. A /compact boundary carries the summary as its Text,
+// the steer the user gave it as Focus and what it cost as Usage.
 type record struct {
 	header
-	Type string `json:"type,omitempty"`
+	Type  string `json:"type,omitempty"`
+	Focus string `json:"focus,omitempty"`
 	openai.Message
+}
+
+// compactRecord is the /compact boundary as it is written.
+type compactRecord struct {
+	Type  string        `json:"type"`
+	Focus string        `json:"focus,omitempty"`
+	Text  string        `json:"text"`
+	Usage *openai.Usage `json:"usage,omitempty"`
 }
 
 // NewSession returns a transcript that will be written to path.
@@ -63,7 +79,7 @@ func NewSession(path, model, cwd string) *Session {
 }
 
 // OpenSession continues the transcript at path and returns the conversation
-// since its last /new.
+// since its last /new or /compact.
 func OpenSession(path string) (*Session, []openai.Message, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -71,7 +87,7 @@ func OpenSession(path string) (*Session, []openai.Message, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	messages, err := loadMessages(f)
+	conv, err := loadConversation(f)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,7 +95,7 @@ func OpenSession(path string) (*Session, []openai.Message, error) {
 		return nil, nil, err
 	}
 
-	return &Session{path: path}, messages, nil
+	return &Session{path: path}, conv.messages, nil
 }
 
 // endLine ends a transcript that a crash cut off mid-record with a newline,
@@ -158,27 +174,17 @@ func ReadSessionInfo(path string) (SessionInfo, error) {
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	messages, err := loadMessages(bytes.NewReader(data))
+	conv, err := loadConversation(bytes.NewReader(data))
 	if err != nil {
 		return SessionInfo{}, err
 	}
-	s := SessionInfo{Path: path, Cwd: h.Cwd, Modified: info.ModTime()}
-	for _, m := range messages {
-		if m.Role != openai.RoleUser {
-			continue
-		}
-		if s.Questions == 0 {
-			s.First = m.Text
-		}
-		s.Questions++
-	}
 
-	return s, nil
+	return SessionInfo{Path: path, Cwd: h.Cwd, Modified: info.ModTime(), First: conv.first, Questions: conv.questions}, nil
 }
 
 func readHeader(line []byte) (header, error) {
 	var h header
-	if json.Unmarshal(line, &h) != nil || h.V != SessionVersion {
+	if json.Unmarshal(line, &h) != nil || h.V < oldestSessionVersion || h.V > SessionVersion {
 		return h, errors.New("the transcript was written by another version of tau and cannot be continued")
 	}
 
@@ -226,6 +232,12 @@ func (s *Session) recordNew() error {
 	}{"new"})
 }
 
+// recordCompact appends the boundary /compact leaves behind: the summary the
+// conversation continues from, the focus it was asked for and what it cost.
+func (s *Session) recordCompact(focus, summary string, usage *openai.Usage) error {
+	return s.write(compactRecord{Type: "compact", Focus: focus, Text: summary, Usage: usage})
+}
+
 // write appends one record, creating the file and writing its header first.
 func (s *Session) write(v any) error {
 	if s.f == nil {
@@ -263,11 +275,23 @@ func clipResult(s string) string {
 	return cut.Inline(fmt.Sprintf("[tau: transcript keeps %d of %d bytes]", transcriptBytes, len(s)))
 }
 
-// loadMessages reads a transcript back into the conversation since its last
-// /new. A line that does not parse, such as one a crash cut short, is skipped.
-func loadMessages(r io.Reader) ([]openai.Message, error) {
+// conversation is a transcript read back: the messages since its last /new or
+// /compact, and the questions the user asked since the last /new, which a
+// /compact does not end.
+type conversation struct {
+	messages []openai.Message
+	// first is the first question since the last /new, and questions counts
+	// them.
+	first     string
+	questions int
+}
+
+// loadConversation reads a transcript back into the conversation since its
+// last /new or /compact. A line that does not parse, such as one a crash cut
+// short, is skipped.
+func loadConversation(r io.Reader) (conversation, error) {
 	var (
-		messages []openai.Message
+		conv conversation
 		// open holds the calls still waiting for a result.
 		open []string
 	)
@@ -275,36 +299,60 @@ func loadMessages(r io.Reader) ([]openai.Message, error) {
 	for first := true; ; first = false {
 		line, err := br.ReadBytes('\n')
 		if err != nil && err != io.EOF {
-			return nil, err
+			return conversation{}, err
 		}
 		if first {
 			if _, herr := readHeader(line); herr != nil {
-				return nil, herr
+				return conversation{}, herr
 			}
 		} else if len(bytes.TrimSpace(line)) > 0 {
 			var rec record
 			if json.Unmarshal(line, &rec) == nil {
-				switch {
-				case rec.Type == "new":
-					messages, open = nil, nil
-				case rec.Role != "":
-					if rec.Role != openai.RoleTool {
-						messages, open = closeOpen(messages, open), nil
-					}
-					for _, res := range rec.Results {
-						open = slices.DeleteFunc(open, func(id string) bool { return id == res.CallID })
-					}
-					for _, c := range rec.Calls {
-						open = append(open, c.ID)
-					}
-					messages = append(messages, rec.Message)
-				}
+				open = conv.add(rec, open)
 			}
 		}
 		if err == io.EOF {
-			return closeOpen(messages, open), nil
+			conv.messages = closeOpen(conv.messages, open)
+
+			return conv, nil
 		}
 	}
+}
+
+// add applies one record to the conversation, and returns the calls still open
+// after it.
+func (c *conversation) add(rec record, open []string) []string {
+	switch {
+	case rec.Type == "new":
+		*c = conversation{}
+
+		return nil
+	case rec.Type == "compact":
+		c.messages = compactedHistory(rec.Text)
+
+		return nil
+	case rec.Role == "":
+		return open
+	}
+	if rec.Role != openai.RoleTool {
+		c.messages, open = closeOpen(c.messages, open), nil
+	}
+	if rec.Role == openai.RoleUser {
+		if c.questions == 0 {
+			c.first = rec.Text
+		}
+		c.questions++
+	}
+	for _, res := range rec.Results {
+		open = slices.DeleteFunc(open, func(id string) bool { return id == res.CallID })
+	}
+	for _, call := range rec.Calls {
+		open = append(open, call.ID)
+	}
+
+	c.messages = append(c.messages, rec.Message)
+
+	return open
 }
 
 // closeOpen answers the calls a process that died mid-call left without a

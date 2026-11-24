@@ -25,7 +25,7 @@ prompt already reads as it, in which case it runs, and `esc` closes the menu.
 A skill is tagged `skill` in the menu, since the model may also run it on its
 own; a command is not.
 
-When two share a name, the built-ins (`/changes`, `/exit`, `/new`, `/quit`, `/resume`) win, then
+When two share a name, the built-ins (`/changes`, `/compact`, `/exit`, `/new`, `/quit`, `/resume`) win, then
 commands, then skills, and a project's entry wins over your own. Each name
 something else hides is noted once when the prompt comes up, such as
 `· /review: the command hides the skill of the same name` or

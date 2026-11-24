@@ -189,6 +189,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 			NewAgent:        agentFor(ws),
 			Model:           cfg.model,
 			ReasoningEffort: cfg.effort,
+			ContextWindow:   contextWindow,
 			Notices:         notices,
 			History:         history,
 			First:           question,

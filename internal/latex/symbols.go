@@ -304,7 +304,7 @@ var fontCommands = map[string]string{
 	"mathbb": "bb", "Bbb": "bb", "mathds": "bb", "mathcal": "cal", "mathscr": "cal",
 	"mathfrak": "frak", "mathbf": "bf", "boldsymbol": "bf", "bm": "bf", "pmb": "bf",
 	"mathrm": "", "mathit": "", "mathsf": "", "mathtt": "", "mathnormal": "",
-	"overbrace": "",
+	"overbrace":  "",
 	"underbrace": "", "operatorname": "", "hphantom": "",
 }
 

@@ -75,8 +75,10 @@ var (
 	styleIndicator = lipgloss.NewStyle().Foreground(colSubtle)
 	// styleStalled dims the frozen spinner, so a stalled run cannot be read as
 	// one that is still working.
-	styleStalled  = lipgloss.NewStyle().Foreground(colMuted).Faint(true)
-	styleAskLabel = lipgloss.NewStyle().Foreground(colIris).Bold(true)
+	styleStalled = lipgloss.NewStyle().Foreground(colMuted).Faint(true)
+	// styleMeterWarn marks a context close to full at the end of the prompt.
+	styleMeterWarn = lipgloss.NewStyle().Foreground(colRose)
+	styleAskLabel  = lipgloss.NewStyle().Foreground(colIris).Bold(true)
 )
 
 // Review styles: a file's diff and what became of it.

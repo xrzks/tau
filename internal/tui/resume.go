@@ -119,6 +119,7 @@ func (m *model) resume(s agent.SessionInfo) tea.Cmd {
 	m.inCalls = false
 	m.print(noteLine("resumed session " + s.ID()))
 	m.printHistory(r.History)
+	m.setContext(contextTokens(r.History))
 
 	return nil
 }
