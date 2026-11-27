@@ -79,7 +79,6 @@ type Resumed struct {
 var thinkingLevels = []string{"low", "high", "max"}
 
 // spinnerFrames drive the prompt while a run works.
-var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const spinnerInterval = 100 * time.Millisecond
 
@@ -191,6 +190,9 @@ type model struct {
 	// signal is the signal that ended tau, if one did.
 	signal  os.Signal
 	spinner int
+	// frame counts every tick of every run and never wraps, for the pulse,
+	// which flows rather than loops.
+	frame int
 	// runs counts the runs started, so the spinner follows the latest only.
 	runs int
 }
@@ -216,12 +218,12 @@ func newModel(ctx context.Context, opts Options) *model {
 	}
 	// The prompt keeps its > and takes two columns; the run's spinner lives on
 	// the status row at the end of the transcript instead.
-	m.input.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+	m.input.SetPromptFunc(askWidth, func(info textarea.PromptInfo) string {
 		if info.LineNumber != 0 {
-			return "  "
+			return strings.Repeat(" ", askWidth)
 		}
 
-		return "› "
+		return askMark()
 	})
 
 	return m
@@ -269,6 +271,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// current and the spinner resumes on the next event.
 		if !m.stalled() {
 			m.spinner = (m.spinner + 1) % len(spinnerFrames)
+			m.frame++
 		}
 		return m, spinnerTick(msg.run)
 
@@ -708,7 +711,7 @@ func (m *model) queuedLines() []string {
 	var lines []string
 	add := func(label, text string) {
 		first, _, _ := strings.Cut(text, "\n")
-		line := strings.Repeat(" ", gutter) + styleNoteMark.Render("↳ ") + styleIndicator.Render(label+": ") + styleNoteText.Render(first)
+		line := strings.Repeat(" ", gutter) + styleNoteMark.Render(markQueued) + styleIndicator.Render(label+": ") + styleNoteText.Render(first)
 		lines = append(lines, ansi.Truncate(line, max(1, m.width), "…"))
 	}
 	for _, text := range m.steers {
@@ -741,11 +744,11 @@ func (m *model) print(lines ...string) {
 func (m *model) printQuestion(text string) {
 	lines := strings.Split(printable(text), "\n")
 	for i, line := range lines {
-		mark := "  "
+		mark := strings.Repeat(" ", askWidth)
 		if i == 0 {
-			mark = "› "
+			mark = askMark()
 		}
-		lines[i] = styleQuestionMark.Render(mark) + styleQuestion.Render(line)
+		lines[i] = mark + styleQuestion.Render(line)
 	}
 	m.print(append(lines, "")...)
 }
@@ -806,12 +809,12 @@ func (m *model) closeCalls() {
 
 // noteLine is a quiet line about the session, not part of an answer.
 func noteLine(text string) string {
-	return styleNoteMark.Render("· ") + styleNoteText.Render(printable(text))
+	return styleNoteMark.Render(markNote) + styleNoteText.Render(printable(text))
 }
 
 // errorLine reports a run that failed.
 func errorLine(text string) string {
-	return styleNoticeMark.Render("✗ ") + styleNoticeText.Render(printable(text))
+	return styleNoticeMark.Render(markError) + styleNoticeText.Render(printable(text))
 }
 
 // printHistory prints a resumed conversation the way it ran: every question,

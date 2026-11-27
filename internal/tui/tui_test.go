@@ -145,11 +145,11 @@ func TestQuestionAndAnswerReachTheScrollbackInOrder(t *testing.T) {
 	submitRun(t, m, "what is the answer?")
 
 	got := strings.Join(printed(m), "\n")
-	want := "› what is the answer?\n\nIt is 42.\n"
+	want := "> what is the answer?\n\nIt is 42.\n"
 	if got != want {
 		t.Fatalf("scrollback =\n%q\nwant\n%q", got, want)
 	}
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "› "+idlePlaceholder) || strings.Contains(got, spinnerFrames[0]) {
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "> "+idlePlaceholder) || strings.Contains(got, spinnerFrames[0]) {
 		t.Fatalf("view = %q, want an idle prompt", got)
 	}
 	if m.input.Value() != "" || !m.input.Focused() {
@@ -167,7 +167,7 @@ func TestTextBeforeAToolCallIsPrintedFirst(t *testing.T) {
 	submitRun(t, m, "which os?")
 
 	got := strings.Join(printed(m), "|")
-	if want := "› which os?||Checking.||● bash uname -a||macOS.|"; got != want {
+	if want := "> which os?||Checking.||[#] bash uname -a||macOS.|"; got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}
 }
@@ -183,7 +183,7 @@ func TestToolCallsReachTheScrollback(t *testing.T) {
 	submitRun(t, m, "what am I on?")
 
 	got := strings.Join(printed(m), "|")
-	if want := "› what am I on?||● bash uname -a|● bash uname -a||Darwin, twice.|"; got != want {
+	if want := "> what am I on?||[#] bash uname -a|[#] bash uname -a||Darwin, twice.|"; got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}
 }
@@ -204,7 +204,7 @@ func TestQuestionStaysLiteral(t *testing.T) {
 	m := testModel(t, []openai.Chunk{{Text: "ok"}})
 	submitRun(t, m, "is **this** bold?")
 
-	if got := printed(m)[0]; got != "› is **this** bold?" {
+	if got := printed(m)[0]; got != "> is **this** bold?" {
 		t.Fatalf("question = %q, want it literal", got)
 	}
 }
@@ -259,25 +259,25 @@ func TestSpinnerTicksFollowTheLatestRun(t *testing.T) {
 func TestBusyPromptKeepsThePrompt(t *testing.T) {
 	m := testModel(t)
 	idle := ansi.Strip(m.View().Content)
-	if !strings.Contains(idle, "› "+idlePlaceholder) {
+	if !strings.Contains(idle, "> "+idlePlaceholder) {
 		t.Fatalf("view = %q, want an idle prompt", idle)
 	}
 
 	m.startRun("")
 	got := ansi.Strip(m.View().Content)
-	if !strings.Contains(got, "› "+busyPlaceholder) {
+	if !strings.Contains(got, "> "+busyPlaceholder) {
 		t.Fatalf("view = %q, want the prompt to stay >", got)
 	}
-	if n := strings.Count(got, spinnerFrames[m.spinner]); n != 1 {
-		t.Fatalf("view = %q, want one spinner, found %d", got, n)
+	if n := strings.Count(got, pulsePlain(m.frame)); n != 1 {
+		t.Fatalf("view = %q, want one pulse, found %d", got, n)
 	}
-	if !strings.HasPrefix(lastRow(m), spinnerFrames[m.spinner]+" ") {
-		t.Fatalf("last row = %q, want the spinner leading it", lastRow(m))
+	if !strings.HasPrefix(lastRow(m), pulsePlain(m.frame)+" ") {
+		t.Fatalf("last row = %q, want the pulse leading it", lastRow(m))
 	}
 
-	m.spinner = 4
+	m.frame = 4
 	m.Update(spinnerTickMsg{run: m.runs})
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, spinnerFrames[5]+" ") {
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, pulsePlain(5)+" ") {
 		t.Fatalf("view = %q, want the next frame", got)
 	}
 }
@@ -298,7 +298,7 @@ func TestThinkingShowsInTheTranscript(t *testing.T) {
 	}
 
 	m.startRun("")
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" thinking"; got != want {
+	if got, want := lastRow(m), pulsePlain(m.frame)+" thinking"; got != want {
 		t.Fatalf("last row = %q, want %q", got, want)
 	}
 	if got := ansi.Strip(m.bottomView()); strings.Contains(got, "thinking") {
@@ -307,14 +307,14 @@ func TestThinkingShowsInTheTranscript(t *testing.T) {
 
 	// The ticks keep the indicator moving without changing what it says.
 	m.Update(spinnerTickMsg{run: m.runs})
-	if got, want := lastRow(m), spinnerFrames[1]+" thinking"; got != want {
+	if got, want := lastRow(m), pulsePlain(1)+" thinking"; got != want {
 		t.Fatalf("last row = %q, want %q after a tick", got, want)
 	}
 
 	// Once the answer streams, the answer ends the transcript above the status,
 	// which says what the model is doing.
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "42"})
-	if got, want := lastRow(m), spinnerFrames[1]+" writing · ↓ 2"; got != want {
+	if got, want := lastRow(m), pulsePlain(1)+" writing · ↓ 2"; got != want {
 		t.Fatalf("last row = %q, want the model writing", got)
 	}
 	if got := ansi.Strip(m.View().Content); strings.Contains(got, "thinking") {
@@ -342,10 +342,10 @@ func TestRunningCallSpinsOnItsOwnLine(t *testing.T) {
 	// When the call ends, its mark settles and the status row says the model
 	// is thinking again.
 	m.handleEvent(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: openai.CallPart{Name: "bash"}}})
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "● bash go version") {
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "[#] bash go version") {
 		t.Fatalf("view = %q, want the call at rest", got)
 	}
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" thinking"; got != want {
+	if got, want := lastRow(m), pulsePlain(m.frame)+" thinking"; got != want {
 		t.Fatalf("last row = %q, want the model thinking", got)
 	}
 
@@ -355,7 +355,7 @@ func TestRunningCallSpinsOnItsOwnLine(t *testing.T) {
 	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "go1.27") {
 		t.Fatalf("view = %q, want the streamed answer", got)
 	}
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing · ↓ 6"; got != want {
+	if got, want := lastRow(m), pulsePlain(m.frame)+" writing · ↓ 6"; got != want {
 		t.Fatalf("last row = %q, want the model writing", got)
 	}
 }
@@ -377,7 +377,7 @@ func TestParallelCallsSpinUntilTheyFinish(t *testing.T) {
 	if n := strings.Count(got, spinnerFrames[m.spinner]); n != 1 {
 		t.Fatalf("view = %q, want the finished call settled, found %d spinners", got, n)
 	}
-	if !strings.Contains(got, "● bash") {
+	if !strings.Contains(got, "[#] bash") {
 		t.Fatalf("view = %q, want the finished call at rest", got)
 	}
 }
@@ -389,7 +389,7 @@ func TestStatusRowCountsStreamedCharacters(t *testing.T) {
 	m.startRun("")
 	m.handleEvent(agent.Event{Kind: agent.EventText, Text: "héllo"})
 
-	if got, want := lastRow(m), spinnerFrames[m.spinner]+" writing · ↓ 5"; got != want {
+	if got, want := lastRow(m), pulsePlain(m.frame)+" writing · ↓ 5"; got != want {
 		t.Fatalf("last row = %q, want %q", got, want)
 	}
 }
@@ -400,7 +400,7 @@ func TestStatusRowDetectsAStall(t *testing.T) {
 	m := testModel(t)
 	m.startRun("")
 	m.lastEvent = time.Now().Add(-stallAfter - time.Second)
-	frame := m.spinner
+	frame, pulse := m.spinner, m.frame
 
 	if _, cmd := m.Update(spinnerTickMsg{run: m.runs}); cmd == nil {
 		t.Fatal("the stalled run's tick stopped")
@@ -409,7 +409,7 @@ func TestStatusRowDetectsAStall(t *testing.T) {
 		t.Fatalf("spinner advanced to %d while stalled, want it frozen at %d", m.spinner, frame)
 	}
 	got := lastRow(m)
-	if !strings.Contains(got, spinnerFrames[frame]+" waiting on model") {
+	if !strings.Contains(got, pulsePlain(pulse)+" waiting on model") {
 		t.Fatalf("last row = %q, want the frozen spinner and the wait", got)
 	}
 	if !strings.Contains(got, "since last token") {
@@ -460,7 +460,7 @@ func TestErrorsAreReported(t *testing.T) {
 	m := testModel(t)
 	submitRun(t, m, "hi")
 
-	if got := strings.Join(printed(m), "|"); !strings.Contains(got, "✗ script: no more steps") {
+	if got := strings.Join(printed(m), "|"); !strings.Contains(got, "!! script: no more steps") {
 		t.Fatalf("scrollback = %q, want the error", got)
 	}
 }
@@ -475,7 +475,7 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 		t.Fatal("/new left the agent of the old conversation running")
 	}
 	got := strings.Join(printed(m), "|")
-	if !strings.HasPrefix(got, "· new session "+newSessionID+"|› second||two") {
+	if !strings.HasPrefix(got, ":: new session "+newSessionID+"|> second||two") {
 		t.Fatalf("scrollback = %q, want the screen cleared down to the boundary before the second question", got)
 	}
 }
@@ -485,7 +485,7 @@ func TestNewAloneStartsNoRun(t *testing.T) {
 	if cmd := m.submit("/new"); cmd != nil || m.run.busy() {
 		t.Fatal("/new started a run")
 	}
-	if got := strings.Join(printed(m), "|"); got != "· new session "+newSessionID {
+	if got := strings.Join(printed(m), "|"); got != ":: new session "+newSessionID {
 		t.Fatalf("scrollback = %q, want only the boundary", got)
 	}
 }
@@ -495,7 +495,7 @@ func TestUnknownCommandIsRefused(t *testing.T) {
 	if cmd := m.submit("/chang"); cmd != nil || m.run.busy() {
 		t.Fatal("/chang started a run; it should be refused")
 	}
-	if got := strings.Join(printed(m), "|"); got != "✗ unknown command /chang" {
+	if got := strings.Join(printed(m), "|"); got != "!! unknown command /chang" {
 		t.Fatalf("scrollback = %q, want the command refused", got)
 	}
 }
@@ -571,7 +571,7 @@ func TestCommandSendsItsTemplate(t *testing.T) {
 	m.opts.Catalog = testCatalog(t)
 	submitRun(t, m, "/review main.go")
 
-	if got := printed(m)[0]; got != "› /review main.go" {
+	if got := printed(m)[0]; got != "> /review main.go" {
 		t.Fatalf("question = %q, want it as typed", got)
 	}
 	if got := p.sent[0].Messages[0].Text; got != "Review main.go for bugs." {
@@ -611,7 +611,7 @@ func TestCommandMenuCompletes(t *testing.T) {
 	// The prompt is the last row; the menu marks its choice with a › too.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	prompt := len(lines) - 1
-	if !strings.HasPrefix(strings.TrimLeft(lines[prompt], " "), "› /re") || prompt < 3 {
+	if !strings.HasPrefix(strings.TrimLeft(lines[prompt], " "), "> /re") || prompt < 3 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}
 	release, review := lines[prompt-3], lines[prompt-2]
@@ -664,8 +664,8 @@ func TestShadowedEntriesAreNoted(t *testing.T) {
 	m.start()
 
 	got := strings.Join(printed(m), "|")
-	want := "· /changes: the built-in hides your command of the same name|· /deploy: the command hides the skill of the same name" +
-		"|· /release: the project's skill hides your skill of the same name|· /review: the project's command hides your command of the same name"
+	want := ":: /changes: the built-in hides your command of the same name|:: /deploy: the command hides the skill of the same name" +
+		"|:: /release: the project's skill hides your skill of the same name|:: /review: the project's command hides your command of the same name"
 	if got != want {
 		t.Fatalf("notes = %q, want %q", got, want)
 	}
@@ -686,7 +686,7 @@ func TestCommandArgumentsAreRefused(t *testing.T) {
 			t.Fatalf("%q did something; it should be refused", text)
 		}
 		name, _ := firstWord(text)
-		if got, want := strings.Join(printed(m), "|"), "✗ "+name+" takes no arguments"; got != want {
+		if got, want := strings.Join(printed(m), "|"), "!! "+name+" takes no arguments"; got != want {
 			t.Fatalf("scrollback = %q, want %q", got, want)
 		}
 	}
@@ -737,7 +737,7 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 	})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 
-	if got := strings.Join(printed(m), "|"); got != "· continuing session s1|› old question||checking||old answer|" {
+	if got := strings.Join(printed(m), "|"); got != ":: continuing session s1|> old question||checking||old answer|" {
 		t.Fatalf("scrollback = %q", got)
 	}
 	if msg, ok := cmd().(startMsg); !ok || msg.text != "follow up" {
@@ -853,7 +853,7 @@ func TestPromptLineKeepsTheTextAndItsWidth(t *testing.T) {
 
 		return rows, strings.Join(strings.Fields(strings.Join(rows, "")), "")
 	}
-	const typed = "›alphabravocharliedeltaechofoxtrot"
+	const typed = ">alphabravocharliedeltaechofoxtrot"
 	rows, text := prompt()
 	if !strings.Contains(text, typed) {
 		t.Fatalf("prompt = %q, want all that was typed", rows)

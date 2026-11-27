@@ -41,7 +41,7 @@ var (
 var (
 	// A question is echoed into the transcript brighter than the answer's
 	// chrome, so the eye finds where each exchange starts.
-	styleQuestionMark = lipgloss.NewStyle().Foreground(colIris).Bold(true)
+	styleQuestionMark = lipgloss.NewStyle().Foreground(colText).Bold(true)
 	styleQuestion     = lipgloss.NewStyle().Foreground(colText).Bold(true)
 
 	styleNoticeMark = lipgloss.NewStyle().Foreground(colLove)
@@ -49,17 +49,17 @@ var (
 
 	// A note says what the session is doing, not that something failed, so it
 	// stays quiet next to the notice above.
-	styleNoteMark = lipgloss.NewStyle().Foreground(colIris)
+	styleNoteMark = lipgloss.NewStyle().Foreground(colMuted)
 	styleNoteText = lipgloss.NewStyle().Foreground(colSubtle)
 
 	// A tool call is chrome around the answer: its name stands out from what
 	// it was called with, and both stay quieter than the answer itself.
-	styleCallMark = lipgloss.NewStyle().Foreground(colFoam)
+	styleCallMark = lipgloss.NewStyle().Foreground(colSubtle)
 	styleCallName = lipgloss.NewStyle().Foreground(colSubtle).Bold(true)
 	styleCallArgs = lipgloss.NewStyle().Foreground(colMuted)
 
 	// A menu tag, such as skill, sorts the rows without competing with them.
-	styleMenuTag = lipgloss.NewStyle().Foreground(colIris).Faint(true)
+	styleMenuTag = lipgloss.NewStyle().Foreground(colMuted).Italic(true)
 
 	// The Markdown rule is the one piece glamour cannot draw to the full
 	// width, so renderMarkdown fills it in.
@@ -78,7 +78,7 @@ var (
 	styleStalled = lipgloss.NewStyle().Foreground(colMuted).Faint(true)
 	// styleMeterWarn marks a context close to full at the end of the prompt.
 	styleMeterWarn = lipgloss.NewStyle().Foreground(colRose)
-	styleAskLabel  = lipgloss.NewStyle().Foreground(colIris).Bold(true)
+	styleAskLabel  = lipgloss.NewStyle().Foreground(colText).Bold(true).Underline(true)
 )
 
 // Review styles: a file's diff and what became of it.
@@ -100,22 +100,22 @@ var askTheme = huh.ThemeFunc(func(bool) *huh.Styles {
 		Description:         plain.Foreground(colSubtle),
 		ErrorIndicator:      plain.Foreground(colRose).SetString(" *"),
 		ErrorMessage:        plain.Foreground(colRose),
-		SelectSelector:      plain.Foreground(colFoam).SetString("> "),
+		SelectSelector:      plain.Foreground(colText).Bold(true).SetString(markSelect),
 		Option:              plain.Foreground(colText),
 		NextIndicator:       plain.Foreground(colMuted),
 		PrevIndicator:       plain.Foreground(colMuted),
 		Directory:           plain.Foreground(colIris),
 		File:                plain.Foreground(colText),
-		FocusedButton:       button.Foreground(colBase).Background(colIris),
+		FocusedButton:       button.Foreground(colBase).Background(colText),
 		BlurredButton:       button.Foreground(colSubtle).Background(colOverlay),
 		NoteTitle:           plain.Foreground(colIris).Bold(true),
-		Next:                button.Foreground(colBase).Background(colIris),
+		Next:                button.Foreground(colBase).Background(colText),
 		Card:                plain,
-		MultiSelectSelector: plain.Foreground(colFoam).SetString("> "),
-		SelectedOption:      plain.Foreground(colFoam),
-		SelectedPrefix:      plain.Foreground(colFoam).SetString("✓ "),
+		MultiSelectSelector: plain.Foreground(colText).Bold(true).SetString(markSelect),
+		SelectedOption:      plain.Foreground(colText),
+		SelectedPrefix:      plain.Foreground(colText).SetString("[#] "),
 		UnselectedOption:    plain.Foreground(colText),
-		UnselectedPrefix:    plain.Foreground(colMuted).SetString("• "),
+		UnselectedPrefix:    plain.Foreground(colMuted).SetString("[.] "),
 		TextInput: huh.TextInputStyles{
 			// huh colours a text field's cursor from this style's foreground and
 			// a text area's from its background, so both are iris: a cursor set

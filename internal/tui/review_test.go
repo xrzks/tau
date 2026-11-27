@@ -53,7 +53,7 @@ func TestChangesWaitForReview(t *testing.T) {
 		t.Fatal("/changes did not open the panel")
 	}
 	got := viewText(m)
-	for _, want := range []string{"changed files · 2 files", "› M a.txt", "A b.txt", "-old", "+new"} {
+	for _, want := range []string{"changed files · 2 files", "> M a.txt", "A b.txt", "-old", "+new"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("panel =\n%s\nwant it to contain %q", got, want)
 		}
@@ -65,7 +65,7 @@ func TestPanelKeepsRevertsAndReports(t *testing.T) {
 	m.submit("/changes")
 
 	m.handleKey(typeKey("j"))
-	if got := viewText(m); !strings.Contains(got, "› A b.txt") || !strings.Contains(got, "+fresh") {
+	if got := viewText(m); !strings.Contains(got, "> A b.txt") || !strings.Contains(got, "+fresh") {
 		t.Fatalf("panel =\n%s\nwant b.txt selected with its diff", got)
 	}
 	m.handleKey(typeKey("n"))

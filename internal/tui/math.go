@@ -326,7 +326,7 @@ func placeMath(lines []string, blocks [][]string) []string {
 		prefixW := ansi.StringWidth(plain[:start])
 		first := ansi.Truncate(line, prefixW, "") + ansi.ResetStyle
 		next := first
-		if strings.Trim(plain[:start], " │") != "" {
+		if strings.Trim(plain[:start], " "+quoteBar) != "" {
 			next = strings.Repeat(" ", prefixW)
 		}
 		for k, row := range blocks[n] {

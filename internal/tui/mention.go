@@ -199,9 +199,9 @@ func menuView(rows []menuRow, sel, width int) string {
 	lines := make([]string, 0, end-start+1)
 	for i := start; i < end; i++ {
 		r := rows[i]
-		line := "  " + styleIndicator.Render(r.name)
+		line := strings.Repeat(" ", len(markSelect)) + styleIndicator.Render(r.name)
 		if i == sel {
-			line = styleQuestionMark.Render("› ") + styleQuestion.Render(r.name)
+			line = styleQuestionMark.Render(markSelect) + styleQuestion.Render(r.name)
 		}
 		if tagWidth > 0 || r.description != "" {
 			line += strings.Repeat(" ", nameWidth-ansi.StringWidth(r.name)+2)
@@ -213,7 +213,7 @@ func menuView(rows []menuRow, sel, width int) string {
 		lines = append(lines, strings.TrimRight(ansi.Truncate(line, max(1, width), "…"), " "))
 	}
 	if more := len(rows) - end; more > 0 {
-		lines = append(lines, styleIndicator.Render("  …"))
+		lines = append(lines, styleIndicator.Render("  ..."))
 	}
 
 	return strings.Join(lines, "\n")

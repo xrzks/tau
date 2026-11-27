@@ -50,11 +50,11 @@ func TestMeterShowsHowFullTheContextIs(t *testing.T) {
 	}{
 		{name: "fresh session", used: 0, window: 1000, label: "test-model · low"},
 		{name: "no window", used: 500, window: 0, label: "test-model · low"},
-		{name: "barely used", used: 3, window: 1000, label: "test-model · low · 1%"},
-		{name: "in use", used: 620, window: 1000, label: "test-model · low · 62%"},
-		{name: "just below the warning", used: 799, window: 1000, label: "test-model · low · 79%"},
-		{name: "warning", used: 800, window: 1000, label: "test-model · low · 80%", warn: true},
-		{name: "over the window", used: 1500, window: 1000, label: "test-model · low · 100%", warn: true},
+		{name: "barely used", used: 3, window: 1000, label: "test-model · low · " + meterBar(1, 8) + " 1%"},
+		{name: "in use", used: 620, window: 1000, label: "test-model · low · " + meterBar(62, 8) + " 62%"},
+		{name: "just below the warning", used: 799, window: 1000, label: "test-model · low · " + meterBar(79, 8) + " 79%"},
+		{name: "warning", used: 800, window: 1000, label: "test-model · low · " + meterBar(80, 8) + " 80%", warn: true},
+		{name: "over the window", used: 1500, window: 1000, label: "test-model · low · " + meterBar(100, 8) + " 100%", warn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := testModel(t)
@@ -82,7 +82,7 @@ func TestMeterFollowsTheConversation(t *testing.T) {
 	width := m.input.Width()
 
 	submitRun(t, m, "which os?")
-	if row := promptRow(m); !strings.HasSuffix(row, "· 10% ") {
+	if row := promptRow(m); !strings.HasSuffix(row, "] 10% ") {
 		t.Fatalf("prompt = %q, want the latest step's prompt and completion as 10%%", row)
 	}
 	shown := m.input.Width()
@@ -117,7 +117,7 @@ func TestMeterComesBackWithAResumedConversation(t *testing.T) {
 	m.opts.ContextWindow = 1000
 	m.opts.History = history
 	m.start()
-	if row := promptRow(m); !strings.HasSuffix(row, "· 52% ") {
+	if row := promptRow(m); !strings.HasSuffix(row, "] 52% ") {
 		t.Fatalf("prompt = %q, want the continued session's 52%%", row)
 	}
 
@@ -142,7 +142,7 @@ func TestCompactContinuesFromTheSummary(t *testing.T) {
 	m := testModelWith(t, p)
 	m.opts.ContextWindow = 1000
 	submitRun(t, m, "first")
-	if row := promptRow(m); !strings.HasSuffix(row, "· 75% ") {
+	if row := promptRow(m); !strings.HasSuffix(row, "] 75% ") {
 		t.Fatalf("prompt = %q, want 75%%", row)
 	}
 	m.report = "[review]\n- a.go: kept\n[/review]"
@@ -156,7 +156,7 @@ func TestCompactContinuesFromTheSummary(t *testing.T) {
 		t.Fatalf("compaction request = %q, want the focus", ask)
 	}
 	got := strings.Join(printed(m), "|")
-	want := "› first||one||› /compact the server||· conversation compacted: the model continues from its summary|"
+	want := "> first||one||> /compact the server||:: conversation compacted: the model continues from its summary|"
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}
@@ -182,7 +182,7 @@ func TestCompactWithNothingToCompact(t *testing.T) {
 	if cmd := m.submit("/compact"); cmd != nil || m.run.busy() || m.compacting {
 		t.Fatal("/compact started work with no conversation")
 	}
-	if got := strings.Join(printed(m), "|"); got != "· nothing to compact yet|" {
+	if got := strings.Join(printed(m), "|"); got != ":: nothing to compact yet|" {
 		t.Fatalf("scrollback = %q, want the note", got)
 	}
 }
@@ -194,7 +194,7 @@ func TestCompactFailureIsReported(t *testing.T) {
 	submitRun(t, m, "/compact")
 
 	got := strings.Join(printed(m), "|")
-	if !strings.Contains(got, "✗ script: no more steps") || strings.Contains(got, "compacted") {
+	if !strings.Contains(got, "!! script: no more steps") || strings.Contains(got, "compacted") {
 		t.Fatalf("scrollback = %q, want the error and no compaction", got)
 	}
 	if m.compacting {
@@ -240,7 +240,7 @@ func TestResumedCompactionShowsTheBoundary(t *testing.T) {
 	m.start()
 
 	got := strings.Join(printed(m), "|")
-	want := "· conversation compacted: the model continues from this summary||Goal: the server.||› which port?||8080|"
+	want := ":: conversation compacted: the model continues from this summary||Goal: the server.||> which port?||8080|"
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}

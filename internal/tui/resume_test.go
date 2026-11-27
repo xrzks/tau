@@ -67,7 +67,7 @@ func TestResumeFiltersAndSwitchesSessions(t *testing.T) {
 		t.Fatalf("resumed = %q, open = %v, want the filtered session and a new agent", *resumed, m.picker.open)
 	}
 	lines := printed(m)
-	if !slices.Contains(lines, "· resumed session a") || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "renamed it") }) {
+	if !slices.Contains(lines, ":: resumed session a") || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "renamed it") }) {
 		t.Fatalf("transcript = %q, want the notice and the conversation", lines)
 	}
 }
@@ -88,7 +88,7 @@ func TestResumeWithNothingToPick(t *testing.T) {
 	m, _ := resumeModel(t)
 	m.opts.Sessions = func() ([]agent.SessionInfo, error) { return nil, nil }
 	m.submit("/resume")
-	if m.picker.open || !slices.Contains(printed(m), "· no other session to resume in this directory") {
+	if m.picker.open || !slices.Contains(printed(m), ":: no other session to resume in this directory") {
 		t.Fatalf("open = %v, transcript = %q", m.picker.open, printed(m))
 	}
 }
@@ -150,7 +150,7 @@ func TestResumePrintsWholeConversationWithoutReview(t *testing.T) {
 	m.start()
 
 	text := strings.Join(printed(m), "\n")
-	for _, want := range []string{"› first question", "looking", "● echo", "first answer", "› second question", "second answer", "revised"} {
+	for _, want := range []string{"> first question", "looking", "[#] echo", "first answer", "> second question", "second answer", "revised"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("transcript missing %q:\n%s", want, text)
 		}
@@ -185,7 +185,7 @@ func TestNewWaitsForPendingChanges(t *testing.T) {
 	m, _ := editModel(t)
 	m.submit("/new")
 	text := strings.Join(printed(m), " ")
-	if m.input.Value() != "/new" || !strings.Contains(text, "✗ keep or revert the changed files with /changes before starting a new session") {
+	if m.input.Value() != "/new" || !strings.Contains(text, "!! keep or revert the changed files with /changes before starting a new session") {
 		t.Fatalf("prompt = %q, transcript = %q; want /new refused and kept", m.input.Value(), text)
 	}
 }
@@ -196,7 +196,7 @@ func TestNewWithoutSessionsIsRefused(t *testing.T) {
 	before := m.agent
 	m.opts.New = nil
 	m.submit("/new")
-	if m.agent != before || !slices.Contains(printed(m), "✗ this tau cannot start a new session") {
+	if m.agent != before || !slices.Contains(printed(m), "!! this tau cannot start a new session") {
 		t.Fatalf("transcript = %q, want /new refused", printed(m))
 	}
 }
@@ -207,7 +207,7 @@ func TestNewFailureKeepsTheSession(t *testing.T) {
 	before := m.agent
 	m.opts.New = func() (Resumed, error) { return Resumed{}, errors.New("session x is open in another tau") }
 	m.submit("/new")
-	if m.agent != before || !slices.Contains(printed(m), "✗ no new session: session x is open in another tau") {
+	if m.agent != before || !slices.Contains(printed(m), "!! no new session: session x is open in another tau") {
 		t.Fatalf("transcript = %q, want the failure reported", printed(m))
 	}
 }

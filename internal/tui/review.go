@@ -267,7 +267,7 @@ func (m *model) keepAll() tea.Cmd {
 func (m *model) keepOne(path string) {
 	name := m.opts.Changes.Display(path)
 	m.opts.Changes.Keep(path)
-	m.print(styleApplied.Render("✓ ") + styleNoteText.Render("kept "+printable(name)))
+	m.print(styleApplied.Render(markKept) + styleNoteText.Render("kept "+printable(name)))
 	m.review.verdicts = append(m.review.verdicts, "- "+name+": kept")
 }
 
@@ -344,7 +344,7 @@ func (m *model) pendingLine() string {
 	if n == 0 {
 		return ""
 	}
-	line := styleApplied.Render("● ") +
+	line := styleApplied.Render(markPending) +
 		styleNoteText.Render(fmt.Sprintf("%d changed %s", n, plural(n, "file", "files"))) +
 		styleIndicator.Render(" · /changes to keep or revert")
 
@@ -396,14 +396,14 @@ func (m *model) reviewView() string {
 
 	height := m.diffHeight()
 	end := min(len(p.diff), p.scroll+height)
-	rule := strings.Repeat("─", width)
+	rule := strings.Repeat(".", width)
 	if len(p.diff) > height {
 		pos := fmt.Sprintf(" %d–%d of %d ", p.scroll+1, end, len(p.diff))
-		rule = strings.Repeat("─", 2) + pos + strings.Repeat("─", max(0, width-2-len([]rune(pos))))
+		rule = ".." + pos + strings.Repeat(".", max(0, width-2-len([]rune(pos))))
 	}
 	rows = append(rows, styleMdRule.Render(rule))
 	rows = append(rows, p.diff[p.scroll:end]...)
-	rows = append(rows, styleMdRule.Render(strings.Repeat("─", width)))
+	rows = append(rows, styleMdRule.Render(strings.Repeat(".", width)))
 
 	if p.noting {
 		rows = append(rows,
@@ -429,9 +429,9 @@ func (m *model) fileRow(path string, selected bool) string {
 	}
 	// A file name is anything the model or a command chose to write.
 	display := printable(set.Display(path))
-	mark, name := "  ", styleNoteText.Render(display)
+	mark, name := strings.Repeat(" ", len(markSelect)), styleNoteText.Render(display)
 	if selected {
-		mark, name = styleQuestionMark.Render("› "), styleQuestion.Render(display)
+		mark, name = styleQuestionMark.Render(markSelect), styleQuestion.Render(display)
 	}
 	added, removed := change.Stat(c)
 

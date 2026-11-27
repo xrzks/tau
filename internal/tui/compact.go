@@ -15,7 +15,7 @@ const meterWarn = 80
 
 // meterWidest is the meter at its widest, which the prompt keeps room for so
 // the meter growing a digit does not reflow what was typed.
-const meterWidest = "100%"
+const meterWidest = "[########] 100%"
 
 // compactPlaceholder says what typing does while /compact runs: there is no
 // run to steer, so a message waits for the summary.
@@ -53,7 +53,7 @@ func (m *model) meter() string {
 		return ""
 	}
 
-	return fmt.Sprintf("%d%%", pct)
+	return fmt.Sprintf("%s %d%%", meterBar(pct, 8), pct)
 }
 
 // meterWarning reports a context meterWarn percent full or more, which the

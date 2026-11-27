@@ -41,10 +41,10 @@ tau [sandbox options] [options] [question...]
 With a terminal on both stdin and stdout, tau takes over the window: the
 conversation fills the screen, the prompt sits at the bottom with the model,
 its thinking level and how full its context is at its end
-(`deepseek-flash · low · 62%`), and the line above it counts the changed files
+(`deepseek-flash · low · [####=...] 62%`), and the line above it counts the changed files
 waiting for review. A question given as arguments is sent first. Each
-tool call is added to the conversation as it starts (`● bash uname -a`,
-`● fetch go.dev/doc`) and spins in place while it runs, so you see both the
+tool call is added to the conversation as it starts (`[#] bash uname -a`,
+`[#] fetch go.dev/doc`) and spins in place while it runs, so you see both the
 steps behind an answer and which one is going; otherwise the last line of the
 conversation says what the run is doing and how long it has taken, and the
 answer streams into the conversation as rendered Markdown, LaTeX math
@@ -197,7 +197,7 @@ or git repositories nested in the directory: tau says once which nested
 repositories it leaves out, and edits inside them are yours to undo with their
 own git. Nothing opens when the turn
 ends: the line above the prompt counts the changes
-(`● 2 changed files · /changes to keep or revert`). `/changes` opens a panel over
+(`** 2 changed files · /changes to keep or revert`). `/changes` opens a panel over
 the whole screen that lists the files with the selected one's diff under it; the
 mouse wheel scrolls the diff. Only what you decide goes into the conversation;
 the diffs do not.

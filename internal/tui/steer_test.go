@@ -61,7 +61,7 @@ func TestEnterDuringARunSteersIt(t *testing.T) {
 		t.Fatalf("second request ends with %+v, want the steered message", last)
 	}
 	got := strings.Join(printed(m), "|")
-	want := "› which os?||● bash uname -a||› and the kernel||done|"
+	want := "> which os?||[#] bash uname -a||> and the kernel||done|"
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}
@@ -76,7 +76,7 @@ func TestSteeringIsShownUntilTheModelReadsIt(t *testing.T) {
 	m.input.SetValue("also this")
 	m.handleKey(typeKey("enter"))
 
-	if got := viewText(m); !strings.Contains(got, "↳ steering: also this") {
+	if got := viewText(m); !strings.Contains(got, ">> steering: also this") {
 		t.Fatalf("view = %q, want the pending steer", got)
 	}
 	if m.input.Value() != "" {
@@ -104,7 +104,7 @@ func TestTabDuringARunQueuesAFollowUp(t *testing.T) {
 	batch[1]()
 
 	got := strings.Join(printed(m), "|")
-	want := "› first||one||› next||two|"
+	want := "> first||one||> next||two|"
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q", got, want)
 	}

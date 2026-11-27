@@ -37,21 +37,21 @@ func TestMarkdownBlocksAndInline(t *testing.T) {
 
 	got := plainMarkdown(t, text, 80)
 	want := []string{
-		"Title",
+		"% Title",
 		"",
-		"Some bold, italic, code, and link (https://example.com).",
+		"Some bold, italic, code, and link <https://example.com>.",
 		"",
-		"• one",
-		"☑ two",
+		"+ one",
+		"[#] two",
 		"",
 		"1. three",
 		"",
-		"│ quoted",
+		": quoted",
 		"",
 		"  # not a heading",
 		"  **not bold**",
 		"",
-		strings.Repeat("─", 80),
+		ansi.Strip(mdRule(80)),
 	}
 
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -97,7 +97,7 @@ func TestMarkdownWrapsToWidth(t *testing.T) {
 func TestMarkdownListWraps(t *testing.T) {
 	got := plainMarkdown(t, "- an item that wraps to the next row here", 16)
 	want := []string{
-		"• an item that",
+		"+ an item that",
 		"wraps to the",
 		"next row here",
 	}
@@ -124,7 +124,7 @@ func TestMarkdownRendersTable(t *testing.T) {
 		}
 	}
 	joined := strings.Join(lines, "\n")
-	for _, want := range []string{"Name", "Qty", "a", "10", "┼", "│"} {
+	for _, want := range []string{"Name", "Qty", "a", "10", "+", "|"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("table = %q, want %q", joined, want)
 		}

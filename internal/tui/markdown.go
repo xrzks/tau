@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"strings"
 	"sync"
 
@@ -14,6 +15,9 @@ import (
 // rule is drawn to the full transcript width, which a glamour format string
 // cannot express.
 const mdRuleMark = "\x00"
+
+// quoteBar marks each row of a block quote.
+const quoteBar = ":"
 
 // mdRenderers reuses one renderer per width.
 var mdRenderers struct {
@@ -92,7 +96,7 @@ func renderMarkdown(text string, width int) []string {
 		case "":
 			lines[i] = ""
 		case mdRuleMark:
-			lines[i] = styleMdRule.Render(strings.Repeat("─", width))
+			lines[i] = mdRule(width)
 		default:
 			// Glamour pads rows to the full width with styled spaces.
 			lines[i] = trimStyledRight(line, ansi.StringWidth(strings.TrimRight(plain, " ")))
@@ -150,18 +154,20 @@ func markdownStyles() md.StyleConfig {
 		BlockQuote: md.StyleBlock{
 			StylePrimitive: md.StylePrimitive{Color: mdPtr(hexSubtle)},
 			Indent:         mdPtr[uint](1),
-			IndentToken:    mdPtr("│ "),
+			IndentToken:    mdPtr(quoteBar + " "),
 		},
 		List: md.StyleList{LevelIndent: 2},
 		Heading: md.StyleBlock{
 			StylePrimitive: md.StylePrimitive{BlockSuffix: "\n"},
 		},
-		H1: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexIris), Bold: mdPtr(true)}},
-		H2: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexPine), Bold: mdPtr(true)}},
-		H3: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexFoam), Bold: mdPtr(true)}},
-		H4: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexText), Bold: mdPtr(true)}},
-		H5: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexText), Bold: mdPtr(true)}},
-		H6: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexText), Bold: mdPtr(true)}},
+		// A heading's level is its density: the top one the densest mark
+		// short of @, which mentions a file.
+		H1: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: "% ", Color: mdPtr(hexText), Bold: mdPtr(true), Underline: mdPtr(true)}},
+		H2: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: "# ", Color: mdPtr(hexText), Bold: mdPtr(true)}},
+		H3: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: "* ", Color: mdPtr(hexText), Bold: mdPtr(true)}},
+		H4: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: "= ", Color: mdPtr(hexSubtle), Bold: mdPtr(true)}},
+		H5: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: "- ", Color: mdPtr(hexSubtle), Bold: mdPtr(true)}},
+		H6: md.StyleBlock{StylePrimitive: md.StylePrimitive{Prefix: ": ", Color: mdPtr(hexSubtle), Bold: mdPtr(true)}},
 
 		Emph:          md.StylePrimitive{Italic: mdPtr(true)},
 		Strong:        md.StylePrimitive{Bold: mdPtr(true)},
@@ -174,12 +180,12 @@ func markdownStyles() md.StyleConfig {
 		// The marker is a Prefix rather than a BlockPrefix: glamour paints
 		// block prefixes with the document style, and the marker should carry
 		// the list colour.
-		Item:        md.StylePrimitive{Prefix: "• ", Color: mdPtr(hexPine)},
-		Enumeration: md.StylePrimitive{Prefix: ". ", Color: mdPtr(hexPine)},
-		Task:        md.StyleTask{Ticked: "☑ ", Unticked: "☐ "},
+		Item:        md.StylePrimitive{Prefix: "+ ", Color: mdPtr(hexMuted)},
+		Enumeration: md.StylePrimitive{Prefix: ". ", Color: mdPtr(hexMuted)},
+		Task:        md.StyleTask{Ticked: "[#] ", Unticked: "[.] "},
 
-		Link:     md.StylePrimitive{Color: mdPtr(hexMuted), Prefix: "(", Suffix: ")"},
-		LinkText: md.StylePrimitive{Color: mdPtr(hexFoam), Underline: mdPtr(true)},
+		Link:     md.StylePrimitive{Color: mdPtr(hexMuted), Prefix: "<", Suffix: ">"},
+		LinkText: md.StylePrimitive{Color: mdPtr(hexText), Underline: mdPtr(true)},
 		Image:    md.StylePrimitive{Color: mdPtr(hexMuted), Prefix: "(", Suffix: ")"},
 		ImageText: md.StylePrimitive{
 			Color:  mdPtr(hexMuted),
@@ -188,21 +194,22 @@ func markdownStyles() md.StyleConfig {
 
 		Code: md.StyleBlock{
 			StylePrimitive: md.StylePrimitive{
-				Color:           mdPtr(hexRose),
+				Color:           mdPtr(hexText),
 				BackgroundColor: mdPtr(hexOverlay),
 			},
 		},
 		CodeBlock: md.StyleCodeBlock{
 			StyleBlock: md.StyleBlock{
-				StylePrimitive: md.StylePrimitive{Color: mdPtr(hexFoam)},
+				StylePrimitive: md.StylePrimitive{Color: mdPtr(hexSubtle)},
 				Indent:         mdPtr[uint](2),
+				IndentToken:    mdPtr(": "),
 			},
 		},
 
 		Table: md.StyleTable{
-			CenterSeparator: mdPtr("┼"),
-			ColumnSeparator: mdPtr("│"),
-			RowSeparator:    mdPtr("─"),
+			CenterSeparator: mdPtr("+"),
+			ColumnSeparator: mdPtr("|"),
+			RowSeparator:    mdPtr("-"),
 		},
 
 		HTMLBlock: md.StyleBlock{StylePrimitive: md.StylePrimitive{Color: mdPtr(hexSubtle)}},
@@ -240,4 +247,15 @@ func wrapStyled(text string, width int) []string {
 	}
 
 	return out
+}
+
+// mdRule is a Markdown rule: thin at the ends and denser towards the middle.
+func mdRule(width int) string {
+	vs := make([]float64, max(1, width))
+	for i := range vs {
+		d := math.Abs(2*(float64(i)+0.5)/float64(len(vs)) - 1)
+		vs[i] = 0.45 * (1 - d*d)
+	}
+
+	return shade(vs)
 }

@@ -141,7 +141,7 @@ func (m *model) pickerView() string {
 		}
 	}
 
-	filter := pad + styleQuestionMark.Render("› ") + styleQuestion.Render(printable(m.picker.query))
+	filter := pad + askMark() + styleQuestion.Render(printable(m.picker.query))
 	hint := styleIndicator.Render("  type to filter · ↑↓ pick · enter resume · esc close")
 	lines = append(lines, ansi.Truncate(filter+hint, max(1, m.width), "…"))
 

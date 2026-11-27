@@ -73,11 +73,11 @@ func TestMarkdownDisplayMathInQuote(t *testing.T) {
 
 	got := plainMarkdown(t, text, 80)
 	want := []string{
-		"│ Gauss:",
-		"│",
-		"│    n       n(n + 1)",
-		"│    ∑  i = ──────────",
-		"│   i=1         2",
+		": Gauss:",
+		":",
+		":    n       n(n + 1)",
+		":    ∑  i = ──────────",
+		":   i=1         2",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("markdown =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

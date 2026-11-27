@@ -189,14 +189,20 @@ func (m *model) bottomView() string {
 	if line := m.pendingLine(); line != "" {
 		rows = append(rows, line)
 	}
-	rows = append(rows, "", m.inputBox())
+	rows = append(rows, m.promptRule(), m.inputBox())
 
 	return strings.Join(rows, "\n")
 }
 
+// promptRule is the dotted line between the transcript and the prompt,
+// inside the transcript's gutters.
+func (m *model) promptRule() string {
+	return strings.Repeat(" ", gutter) + dottedRule(max(1, m.width)-2*gutter)
+}
+
 // rule is a line across the screen.
 func (m *model) rule(c color.Color) string {
-	return lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("─", max(1, m.width)))
+	return lipgloss.NewStyle().Foreground(c).Render(strings.Repeat(".", max(1, m.width)))
 }
 
 // callRow is a tool call in the transcript that is still running. Its mark
@@ -214,7 +220,7 @@ type callRow struct {
 // time, so the line the command was announced on is also the line that says it
 // is still going.
 func (m *model) callLine(row *callRow, width int) string {
-	mark := "● "
+	mark := markCall
 	if row.running {
 		mark = spinnerFrames[m.spinner] + " "
 	}
@@ -239,12 +245,12 @@ func (m *model) callLine(row *callRow, width int) string {
 // not the model does.
 func (m *model) statusRow(width int) string {
 	if m.stalled() {
-		line := styleStalled.Render(spinnerFrames[m.spinner] + " waiting on model")
+		line := m.pulse() + styleStalled.Render(" waiting on model")
 		line += styleCallArgs.Render(" · " + elapsed(time.Since(m.lastEvent)) + " since last token")
 
 		return ansi.Truncate(line, max(1, width), "…")
 	}
-	line := styleIndicator.Render(spinnerFrames[m.spinner] + " " + m.statusText())
+	line := m.pulse() + styleIndicator.Render(" "+m.statusText())
 	// The timer only comes on once it says something: a run that just started
 	// is not slower for being "0s" old.
 	if !m.runStarted.IsZero() {
