@@ -1,4 +1,4 @@
-// Package files discovers the working directory's files and matches them
+// Package files discovers the working directory's paths and matches them
 // against the @mention being typed at the prompt, and lists directories for a
 // mention that walks a path outside it.
 package files
@@ -72,8 +72,9 @@ func Replace(value string, mt Mention, text string) (string, int, int) {
 	return strings.Join(lines, "\n"), mt.Line, mt.Start + len([]rune(text))
 }
 
-// List returns existing regular files as sorted, working-directory-relative slash
-// paths.
+// List returns the working directory's files, symlinks and directories as
+// sorted, working-directory-relative slash paths; a directory, or a symlink to
+// one, ends in a slash.
 func List(ctx context.Context, root string) []string {
 	// Prune noisy untracked trees inside Git too, rather than enumerating them only
 	// to discard their paths below.
@@ -90,13 +91,21 @@ func List(ctx context.Context, root string) []string {
 			if path == "" || seen[path] || excludedPath(path) {
 				continue
 			}
-			// The index may contain deleted files, symlinks or submodules.
-			info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
-			if err != nil || !info.Mode().IsRegular() {
+			// The index may contain deleted files.
+			entry, ok := listed(root, path)
+			if !ok {
 				continue
 			}
 			seen[path] = true
-			out = append(out, path)
+			out = append(out, entry)
+			// Git lists no directories, so each listed path brings its parents.
+			for dir := filepath.ToSlash(filepath.Dir(path)); dir != "."; dir = filepath.ToSlash(filepath.Dir(dir)) {
+				if seen[dir+"/"] {
+					break
+				}
+				seen[dir+"/"] = true
+				out = append(out, dir+"/")
+			}
 		}
 		sort.Strings(out)
 		return out
@@ -106,6 +115,32 @@ func List(ctx context.Context, root string) []string {
 	}
 
 	return Walk(ctx, root)
+}
+
+// listed is how path appears in a list: a regular file as it is, a directory,
+// submodule or symlink to a directory with a slash, and any other symlink as it
+// is. It reports false for a path that is gone or is a device, pipe or socket.
+func listed(root, path string) (string, bool) {
+	full := filepath.Join(root, filepath.FromSlash(path))
+	info, err := os.Lstat(full)
+	if err != nil {
+		return "", false
+	}
+	mode := info.Mode()
+	if mode&fs.ModeSymlink != 0 {
+		if target, err := os.Stat(full); err == nil && target.IsDir() {
+			return path + "/", true
+		}
+		return path, true
+	}
+	switch {
+	case mode.IsRegular():
+		return path, true
+	case mode.IsDir():
+		return path + "/", true
+	}
+
+	return "", false
 }
 
 func excludedDir(name string) bool {
@@ -136,18 +171,18 @@ func Walk(ctx context.Context, root string) []string {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() {
-			if path != root && excludedDir(d.Name()) {
-				return filepath.SkipDir
-			}
+		if path == root {
 			return nil
 		}
-		if !d.Type().IsRegular() {
-			return nil
+		if d.IsDir() && excludedDir(d.Name()) {
+			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(root, path)
-		if err == nil {
-			out = append(out, filepath.ToSlash(rel))
+		if err != nil {
+			return nil
+		}
+		if entry, ok := listed(root, filepath.ToSlash(rel)); ok {
+			out = append(out, entry)
 		}
 		return nil
 	})
@@ -207,7 +242,8 @@ func scoreRunes(q []rune, target string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	if slash := strings.LastIndex(target, "/"); slash >= 0 {
+	// A directory's base is its last name, not what follows its trailing slash.
+	if slash := strings.LastIndex(strings.TrimSuffix(target, "/"), "/"); slash >= 0 {
 		if baseScore, ok := subsequenceScore(q, target[slash+1:]); ok {
 			score = max(score, baseScore)
 		}

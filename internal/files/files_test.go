@@ -160,7 +160,7 @@ func TestListSkipsHiddenDirectoriesAndIsSorted(t *testing.T) {
 	}
 
 	got := List(t.Context(), root)
-	want := []string{"README.md", "b.go", "dir/a.txt"}
+	want := []string{"README.md", "b.go", "dir/", "dir/a.txt"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("List = %q, want %q", got, want)
 	}
@@ -176,6 +176,33 @@ func TestListSkipsHiddenDirectoriesAndIsSorted(t *testing.T) {
 	}
 	if got := Walk(canceled, root); len(got) != 0 {
 		t.Fatalf("canceled Walk = %q, want nothing", got)
+	}
+}
+
+func TestListOffersDirectoriesAndSymlinks(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, "src/sub/a.go")
+	for link, target := range map[string]string{"linkdir": "src", "linkfile": "src/sub/a.go", "dangling": "gone"} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"dangling", "linkdir/", "linkfile", "src/", "src/sub/", "src/sub/a.go"}
+
+	if got := Walk(t.Context(), root); !slices.Equal(got, want) {
+		t.Fatalf("Walk = %q, want %q", got, want)
+	}
+	git(t, root, "init", "-q")
+	if got := List(t.Context(), root); !slices.Equal(got, want) {
+		t.Fatalf("List (untracked) = %q, want %q", got, want)
+	}
+	git(t, root, "add", "-A")
+	if got := List(t.Context(), root); !slices.Equal(got, want) {
+		t.Fatalf("List (tracked) = %q, want %q", got, want)
+	}
+
+	if got := Match("sub", want); len(got) == 0 || got[0] != "src/sub/" {
+		t.Fatalf("Match(sub) = %q, want the directory first", got)
 	}
 }
 

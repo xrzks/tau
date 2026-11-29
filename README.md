@@ -171,13 +171,13 @@ few seconds for it to stop, so the commands it started end with it.
 | `/changes`                           | keep or revert the files tau changed (see [Edits](#edits))                                         |
 | `/exit`, `/quit`                     | quit                                                                                               |
 | `/name [args]`                       | run one of your commands or skills; `/` opens a menu (see [Commands and skills](docs/commands.md)) |
-| `@path`                              | name a file; a menu completes it (`tab` takes the choice)                                          |
+| `@path`                              | name a file or directory; a menu completes it (`tab` takes the choice)                             |
 
 While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
 and `ctrl+c` interrupts the run. Your answers are echoed into the conversation.
 
-`@` completes the launch directory's files fuzzily (`@revgo` finds
-`internal/tui/review.go`); `@~/`, `@/` and `@../` walk directories instead, one
+`@` completes the launch directory's files, directories and symlinks fuzzily
+(`@revgo` finds `internal/tui/review.go`, `@tui` finds `internal/tui/`); `@~/`, `@/` and `@../` walk directories instead, one
 level at a time. `up`/`down` move through the menu, `tab` or `enter` takes the
 highlighted path, `esc` closes it.
 
