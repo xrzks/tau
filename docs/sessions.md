@@ -86,4 +86,4 @@ wrote before.
 
 A failure to write the transcript is not fatal: tau says so once and carries on
 without it. Transcripts are never pruned; scratch directories are (see the
-[README](../README.md#scratch)).
+[Scratch](edits.md#scratch)).

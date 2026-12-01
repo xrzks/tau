@@ -7,7 +7,7 @@ directory holding a `.git` entry, or the launch directory itself outside a
 repository. Under `--no-cwd` the project's are not read. Both are loaded once,
 at startup.
 
-```
+```text
 ~/.agents/commands/<name>.md
 ~/.agents/skills/<name>/SKILL.md
 <root>/.agents/commands/<name>.md
@@ -25,10 +25,10 @@ prompt already reads as it, in which case it runs, and `esc` closes the menu.
 A skill is tagged `skill` in the menu, since the model may also run it on its
 own; a command is not.
 
-When two share a name, the built-ins (`/changes`, `/compact`, `/exit`, `/new`, `/quit`, `/resume`) win, then
-commands, then skills, and a project's entry wins over your own. Each name
-something else hides is noted once when the prompt comes up, such as
-`· /review: the command hides the skill of the same name` or
+When two share a name, the built-ins (`/changes`, `/compact`, `/exit`, `/new`,
+`/quit`, `/resume`) win, then commands, then skills, and a project's entry wins
+over your own. Each name something else hides is noted once when the prompt
+comes up, such as `· /review: the command hides the skill of the same name` or
 `· /review: the project's command hides your command of the same name`. The
 model still sees a skill a command hides, but not your skill that a project's
 skill replaces. A near miss of any name, such as `/reveiw` for `/review`, is

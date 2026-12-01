@@ -10,13 +10,13 @@ model.
 
 Flags override the environment, which overrides the defaults.
 
-| Variable                 | Default                              |
-| ------------------------ | ------------------------------------ |
-| `DEEPSEEK_API_KEY`       | required                             |
-| `TAU_MODEL`              | `deepseek-flash`                     |
-| `TAU_REASONING_EFFORT`   | `low` (one of `low`, `high`, `max`)  |
-| `TAU_BASE_URL`           | `https://api.deepseek.com`           |
-| `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                      |
+| Variable                 | Default                                      |
+| ------------------------ | -------------------------------------------- |
+| `DEEPSEEK_API_KEY`       | required                                     |
+| `TAU_MODEL`              | `deepseek-flash`                             |
+| `TAU_REASONING_EFFORT`   | `low` (one of `low`, `high`, `max`)          |
+| `TAU_BASE_URL`           | `https://api.deepseek.com`                   |
+| `TAU_SYSTEM_PROMPT_FILE` | built-in prompt                              |
 | `TAU_BASH_ENV`           | none (see [Sandbox](sandbox.md#environment)) |
 
 ## Context
@@ -77,11 +77,11 @@ reported as a notice, and a run only fails when the retries do.
   `glob`, `search` and `fetch` — executes at once, eight at a time, and their
   results still enter the transcript in call order; `edit`, `write`, `bash`
   and `ask` run one by one. It stops at 200 steps.
-- `grep` and `glob` run ripgrep (`rg --json`, `rg --files`) with
-  `--no-config`, so they honour `.gitignore` and skip hidden files. They are only
-  offered when `rg` is on `PATH`. `grep` returns `path:line:col: text` rows,
-  100 by default and at most 1000, each line clipped to 300 characters; `glob`
-  returns up to 500 paths by default and at most 5000.
+- `grep` and `glob` run ripgrep (`rg --json`, `rg --files`) with `--no-config`,
+  so they honour `.gitignore` and skip hidden files. They are only offered when
+  `rg` is on `PATH`. `grep` returns `path:line:col: text` rows, 100 by default
+  and at most 1000, each line clipped to 300 characters; `glob` returns up to
+  500 paths by default and at most 5000.
 - `bash` runs in the launch directory, or in the session's scratch directory
   when the session is read-only or the launch directory is hidden. `edit` and
   `write` write files directly, under the launch directory or in scratch; a
@@ -93,9 +93,10 @@ reported as a notice, and a run only fails when the retries do.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
   out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
   to one second up to ten minutes. A stream that goes silent for 90 s is dropped
-  and, if no answer has shown yet, asked again like any dropped connection. `ask` is the one call without a deadline: it ends when you answer,
-  dismiss it with esc, or cancel the run. Only the prompt offers it — a one-shot
-  answer has no prompt to draw a form in, so piped runs never see the tool.
+  and, if no answer has shown yet, asked again like any dropped connection.
+  `ask` is the one call without a deadline: it ends when you answer, dismiss it
+  with esc, or cancel the run. Only the prompt offers it — a one-shot answer has
+  no prompt to draw a form in, so piped runs never see the tool.
 - Incoming model streams are capped at 1 MiB per SSE line (including line
   endings), 4 MiB per event data payload, and 8 MiB of arguments per tool call.
   Each stream allows at most 128 tool calls and 32 MiB of total arguments.
@@ -103,7 +104,7 @@ reported as a notice, and a run only fails when the retries do.
 - Images read through `read` are normalized before they are sent: orientation
   applied, longest edge capped at 2048 px with a high-quality filter, then
   re-encoded in their own format. Only one image is decoded at a time, and a
-  failed or rejected read attaches no pixels. See [Images](images.md).
+  failed or rejected read attaches no pixels.
 - Nothing waits on approval: changes land as they are made, bounded by the
   [sandbox](sandbox.md), and after the turn you keep or revert each file with
   `/changes`. The snapshots that make that possible skip a launch directory with
