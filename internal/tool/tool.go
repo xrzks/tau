@@ -102,7 +102,7 @@ func (ts Tools) Meta(name string, args json.RawMessage) Meta {
 func decode[T any](name string, args json.RawMessage) (T, error) {
 	var a T
 	if err := json.Unmarshal(args, &a); err != nil {
-		return a, fmt.Errorf("%s: invalid arguments: %w", name, err)
+		return a, fmt.Errorf("failed to parse %s arguments: %w", name, err)
 	}
 
 	return a, nil

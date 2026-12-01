@@ -63,7 +63,7 @@ session's last question and answer before it opens, so a follow-up has its
 context on screen. Model and reasoning effort come from the new invocation. A
 session still open in another tau is not continued: the two would write one
 transcript and share one set of snapshots, so tau says so and exits with
-status 2. A running session holds a lock, `snapshots/<id>.lock` in the state
+status 1. A running session holds a lock, `snapshots/<id>.lock` in the state
 directory, which also keeps another tau from pruning its snapshots and scratch.
 Transcripts written by another version of tau are skipped, except those of
 layout version 3, which clipped every tool result to 1 KiB as it wrote it: they

@@ -273,7 +273,7 @@ func (a *Agent) readOnce(ctx context.Context, req openai.Request, report bool) (
 
 	for {
 		chunk, err := stream.Recv()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return text.String(), calls, usage, nil
 		}
 		if err != nil {

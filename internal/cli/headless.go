@@ -2,8 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -160,10 +158,8 @@ func (w *onceWriter) Usage(openai.Usage) {}
 // Steer never happens: a one-shot answer has no prompt to write to.
 func (w *onceWriter) Steer(string) {}
 
-func (w *onceWriter) Done(err error) {
+// Done clears the status line. A failed run is returned to main, which reports
+// it.
+func (w *onceWriter) Done(error) {
 	w.clearStatus()
-	// An interrupt is the user's own doing, so it gets no diagnostic.
-	if err != nil && !errors.Is(err, context.Canceled) {
-		_, _ = fmt.Fprintf(w.stderr, "tau: %s\n", text.Printable(agent.ErrorText(err)))
-	}
 }

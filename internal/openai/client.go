@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/xrzks/tau/internal/httpx"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xrzks/tau/internal/httpx"
 )
 
 // Timeouts for the default client.
@@ -101,7 +102,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 	}
 	body, err := json.Marshal(wire)
 	if err != nil {
-		return nil, fmt.Errorf("provider: encode request: %w", err)
+		return nil, fmt.Errorf("failed to encode request: %w", err)
 	}
 	if len(body) > c.requestLimit {
 		return nil, requestTooLarge(len(body), c.requestLimit)
@@ -109,7 +110,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("provider: build request: %w", err)
+		return nil, fmt.Errorf("failed to build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
@@ -123,7 +124,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 			err = &TransientError{Err: err}
 		}
 
-		return nil, fmt.Errorf("provider: %w", err)
+		return nil, fmt.Errorf("failed to reach provider: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rc := c.bounded(resp.Body)
@@ -139,7 +140,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 		// A body too large for the provider is the one HTTP rejection that means
 		// the conversation is full. Arbitrary 400s are not.
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
-			return nil, fmt.Errorf("provider: %w (%v)", ErrRequestTooLarge, perr)
+			return nil, fmt.Errorf("failed to send request: %w (%v)", ErrRequestTooLarge, perr) //nolint:errorlint // perr is detail; only the sentinel joins the chain
 		}
 
 		return nil, perr
@@ -150,7 +151,7 @@ func (c *Client) Stream(ctx context.Context, req Request) (Stream, error) {
 
 // requestTooLarge reports a request tau refused to send.
 func requestTooLarge(bytes, limit int) error {
-	return fmt.Errorf("provider: request is %d bytes; the limit is %d bytes: %w", bytes, limit, ErrRequestTooLarge)
+	return fmt.Errorf("failed to send request: it is %d bytes; the limit is %d bytes: %w", bytes, limit, ErrRequestTooLarge)
 }
 
 // hasImages reports whether any result carries an image payload.
@@ -436,7 +437,7 @@ func newWireRequest(req Request) (wireRequest, error) {
 // role rule and the one place a payload is validated.
 func toolContent(text string, images []ImagePart) (any, error) {
 	if err := ValidateImages(images); err != nil {
-		return nil, fmt.Errorf("provider: %w", err)
+		return nil, fmt.Errorf("failed to attach images: %w", err)
 	}
 	if len(images) == 0 {
 		return text, nil

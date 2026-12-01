@@ -5,25 +5,41 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/sandbox"
 )
 
-// once runs Main with stdin and stdout that are not terminals, which is the
+// runMain runs the command as main does: an error is printed as "error: …"
+// and exits 1, and a cancelled context exits 130 without a word.
+func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	cmd := New("test")
+	cmd.Reader, cmd.Writer, cmd.ErrWriter = stdin, stdout, stderr
+	err := cmd.Run(ctx, append([]string{"tau"}, args...))
+	switch {
+	case err == nil:
+		return 0
+	case ctx.Err() != nil:
+		return 130
+	default:
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+}
+
+// once runs tau with stdin and stdout that are not terminals, which is the
 // one-shot path.
 func once(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := Main("test", args, strings.NewReader(stdin), &stdout, &stderr)
+	code := runMain(context.Background(), args, strings.NewReader(stdin), &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
@@ -48,23 +64,23 @@ func TestMainHelpDescribesTau(t *testing.T) {
 		"tau [flags] [question...]",
 		"requires DEEPSEEK_API_KEY",
 		"--continue, -c",
-		"--resume, -r",
+		"--resume ",
 		"--reasoning-effort string, -e string",
 		"default low",
 		"--no-cwd",
 		"scratch directory",
 	} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("usage missing %q:\n%s", want, stderr)
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("usage missing %q:\n%s", want, stdout)
 		}
 	}
-	for _, removed := range []string{"-p ", "--context-budget", "--compact-model", "--tmp"} {
-		if strings.Contains(stderr, removed) {
-			t.Fatalf("usage still advertises %q:\n%s", removed, stderr)
+	for _, removed := range []string{"-p ", "--context-budget", "--compact-model", "--tmp", ", -r"} {
+		if strings.Contains(stdout, removed) {
+			t.Fatalf("usage still advertises %q:\n%s", removed, stdout)
 		}
 	}
-	if stdout != "" {
-		t.Fatalf("unexpected stdout: %q", stdout)
+	if stderr != "" {
+		t.Fatalf("unexpected stderr: %q", stderr)
 	}
 }
 
@@ -74,7 +90,7 @@ func TestMainRequiresDeepSeekAPIKey(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "not-a-deepseek-key")
 
 	code, stdout, stderr := once(t, "", "hi")
-	if code != 2 || stderr != "tau: DEEPSEEK_API_KEY is not set\n" {
+	if code != 1 || stderr != "error: DEEPSEEK_API_KEY is not set\n" {
 		t.Fatalf("exit = %d, stderr = %q; want the missing key error", code, stderr)
 	}
 	if stdout != "" {
@@ -165,7 +181,7 @@ func TestMainWithoutAQuestionNeedsATerminal(t *testing.T) {
 	state := cliEnv(t)
 
 	code, stdout, stderr := once(t, "  \n", "--base-url", srv.URL)
-	if code != 2 || !strings.Contains(stderr, "no question") {
+	if code != 1 || !strings.Contains(stderr, "no question") || !strings.Contains(stderr, "(see tau --help)") {
 		t.Fatalf("exit = %d, stderr = %q; want a usage error", code, stderr)
 	}
 	if stdout != "" {
@@ -233,7 +249,7 @@ func TestInvalidReasoningEffortIsUsageError(t *testing.T) {
 	cliEnv(t)
 
 	code, _, stderr := once(t, "", "-e", "huge", "hi")
-	if code != 2 || !strings.Contains(stderr, "low, high or max") {
+	if code != 1 || !strings.Contains(stderr, "low, high or max") || !strings.Contains(stderr, "(see tau --help)") {
 		t.Fatalf("exit = %d, stderr = %q; want the accepted levels", code, stderr)
 	}
 }
@@ -242,10 +258,10 @@ func TestMainRejectsRemovedFlags(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	for _, args := range [][]string{{"-p", "hi"}, {"--context-budget", "1"}, {"--compact-model", "m"}} {
 		code, stdout, stderr := once(t, "", args...)
-		if code != 2 || !strings.Contains(stderr, "flag provided but not defined") {
+		if code != 1 || !strings.Contains(stderr, "flag provided but not defined") || !strings.Contains(stderr, "(see tau --help)") {
 			t.Fatalf("%q: exit = %d, stderr = %q", args, code, stderr)
 		}
-		// One diagnostic: urfave's banner, its help dump and Main's copy of the
+		// One diagnostic: urfave's banner, its help dump and main's copy of the
 		// same error must not stack up as three ways of saying it.
 		if got := strings.Count(stderr, "flag provided but not defined"); got != 1 {
 			t.Fatalf("%q: stderr says it %d times, want once:\n%s", args, got, stderr)
@@ -285,11 +301,11 @@ func TestMainOutputFailure(t *testing.T) {
 			writeErr := errors.New("output unavailable")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
 			var stderr bytes.Buffer
-			code := Main("test", []string{"--base-url", srv.URL, "hi"}, strings.NewReader(""), stdout, &stderr)
+			code := runMain(context.Background(), []string{"--base-url", srv.URL, "hi"}, strings.NewReader(""), stdout, &stderr)
 			if code != 1 {
 				t.Fatalf("exit = %d, want 1; stderr = %q", code, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "tau: output: "+writeErr.Error()) {
+			if !strings.Contains(stderr.String(), "error: failed to write answer: "+writeErr.Error()) {
 				t.Fatalf("stderr = %q, want the output error", stderr.String())
 			}
 		})
@@ -337,28 +353,22 @@ func TestWithInput(t *testing.T) {
 	}
 }
 
-// A termination or a hang-up cancels the run like an interrupt does, and the
-// exit status names the signal the way a shell would.
-func TestSignalsCancelTheRunAndSetTheStatus(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
-		ctx, caught, stop := notifySignals(context.Background())
-		if err := syscall.Kill(os.Getpid(), sig); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%v did not cancel the run", sig)
-		}
-		if got := caught(); got != sig {
-			t.Fatalf("caught %v, want %v", got, sig)
-		}
-		stop()
+// Cancelling the context, as main does on an interrupt, a termination or a
+// hang-up, stops a one-shot run quietly with 130.
+func TestCancelledRunExitsQuietly(t *testing.T) {
+	cliEnv(t)
+	t.Setenv("DEEPSEEK_API_KEY", "test-key")
+	srv := sseServer(t, "ok", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(ctx, []string{"--base-url", srv.URL, "hi"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 130 {
+		t.Fatalf("exit = %d, want 130; stderr = %q", code, stderr.String())
 	}
-	for sig, want := range map[os.Signal]int{syscall.SIGINT: 130, syscall.SIGTERM: 143, syscall.SIGHUP: 129, nil: 130} {
-		if got := signalStatus(sig); got != want {
-			t.Errorf("signalStatus(%v) = %d, want %d", sig, got, want)
-		}
+	if strings.Contains(stderr.String(), "error:") {
+		t.Fatalf("stderr = %q, want no diagnostic for a cancelled run", stderr.String())
 	}
 }
 

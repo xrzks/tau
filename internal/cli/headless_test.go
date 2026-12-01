@@ -43,9 +43,9 @@ func TestOnceSinkIsQuietOffATerminal(t *testing.T) {
 			stderr: "tau: response truncated\n",
 		},
 		{
+			// A failed run is returned to main, which reports it.
 			name:   "error",
 			events: []agent.Event{{Kind: agent.EventDone, Err: errors.New("provider: 401: bad key")}},
-			stderr: "tau: provider: 401: bad key\n",
 		},
 		{
 			name:   "interrupt",

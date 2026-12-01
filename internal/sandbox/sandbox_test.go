@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -136,10 +137,9 @@ func clearSandboxEnv(t *testing.T) {
 		// The tmux socket directory follows these, which differ per machine.
 		"TMUX_TMPDIR", "TMPDIR",
 	} {
-		if value, ok := os.LookupEnv(name); ok {
-			t.Cleanup(func() { _ = os.Setenv(name, value) })
-			_ = os.Unsetenv(name)
-		}
+		// t.Setenv restores the variable afterwards; unsetting it is the point.
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
 	}
 }
 
@@ -252,10 +252,7 @@ func TestParseLauncherFlags(t *testing.T) {
 		{name: "later flag", args: []string{"hi", "--no-cwd"}, want: Options{Args: []string{"hi", "--no-cwd"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parse(tc.args)
-			if err != nil {
-				t.Fatalf("parse(%q): %v", tc.args, err)
-			}
+			got := parse(tc.args)
 			if strings.Join(got.Args, " ") != strings.Join(tc.want.Args, " ") ||
 				got.Disable != tc.want.Disable ||
 				got.DryRun != tc.want.DryRun || got.NoCwd != tc.want.NoCwd {
@@ -268,10 +265,7 @@ func TestParseLauncherFlags(t *testing.T) {
 // parsed is parse for call sites that only use flags known to be valid.
 func parsed(t *testing.T, args []string) Options {
 	t.Helper()
-	opts, err := parse(args)
-	if err != nil {
-		t.Fatalf("parse(%q): %v", args, err)
-	}
+	opts := parse(args)
 
 	return opts
 }
@@ -309,7 +303,9 @@ func TestNoticeNamesEveryReason(t *testing.T) {
 }
 
 func TestMainRunsInProcessWhenUndesired(t *testing.T) {
-	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
+	// The code under test sets it; t.Setenv restores it afterwards.
+	t.Setenv(NoSandboxEnv, "")
+	_ = os.Unsetenv(NoSandboxEnv)
 	args := []string{"--no-sandbox", "-p", "hi"}
 	code := mainOn(t, host{}, args, io.Discard, io.Discard, func(got []string) int {
 		if strings.Join(got, " ") != "-p hi" {
@@ -332,7 +328,7 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 			t.Errorf("%s reached the inner tau", arg)
 
 			return 0
-		}); code != 2 {
+		}); code != 1 {
 			t.Fatalf("%s with --no-sandbox: Main = %d, want a usage error", arg, code)
 		}
 	}
@@ -343,17 +339,23 @@ func TestMainRunsInProcessWhenUndesired(t *testing.T) {
 // process is in no boundary, wherever the suite runs.
 func mainOn(t *testing.T, h host, args []string, stdout, stderr io.Writer, run func([]string) int) int {
 	t.Helper()
-	opts, err := parse(args)
-	if err != nil {
-		t.Fatalf("parse(%q): %v", args, err)
-	}
+	opts := parse(args)
 	opts.host = h
 
-	return execute(opts, stdout, stderr, run)
+	// Report a launcher error as main does.
+	code, err := execute(opts, nil, stdout, stderr, run)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	return code
 }
 
 func TestMainInsideContainerRunsInProcess(t *testing.T) {
-	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
+	// The code under test sets it; t.Setenv restores it afterwards.
+	t.Setenv(NoSandboxEnv, "")
+	_ = os.Unsetenv(NoSandboxEnv)
 	t.Setenv(SandboxedEnv, "")
 	marker := filepath.Join(t.TempDir(), ".containerenv")
 	putFile(t, marker, "")
@@ -377,7 +379,7 @@ func TestMainInsideContainerRunsInProcess(t *testing.T) {
 		t.Error("--dry-run reached the inner tau")
 
 		return 0
-	}); code != 2 || !strings.Contains(stderr.String(), "launches none") {
+	}); code != 1 || !strings.Contains(stderr.String(), "launches none") {
 		t.Fatalf("Main = %d, stderr = %q", code, stderr.String())
 	}
 
@@ -400,7 +402,9 @@ func TestMainInsideForeignContainerSaysSo(t *testing.T) {
 	putFile(t, marker, "")
 	h := host{markers: []string{marker}}
 	t.Setenv(SandboxedEnv, "")
-	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
+	// The code under test sets it; t.Setenv restores it afterwards.
+	t.Setenv(NoSandboxEnv, "")
+	_ = os.Unsetenv(NoSandboxEnv)
 
 	if code := mainOn(t, h, []string{"-p", "hi"}, io.Discard, io.Discard, func([]string) int { return 0 }); code != 0 {
 		t.Fatalf("Main = %d", code)
@@ -476,7 +480,9 @@ func TestMainDryRun(t *testing.T) {
 // variable the launcher sets, and a variable left exported is not believed
 // without the profile to go with it.
 func TestMainInsideSeatbelt(t *testing.T) {
-	t.Cleanup(func() { _ = os.Unsetenv(NoSandboxEnv) })
+	// The code under test sets it; t.Setenv restores it afterwards.
+	t.Setenv(NoSandboxEnv, "")
+	_ = os.Unsetenv(NoSandboxEnv)
 	confined := host{confined: func() bool { return true }}
 	free := host{confined: func() bool { return false }}
 	run := func(h host, args ...string) (code int, called bool) {

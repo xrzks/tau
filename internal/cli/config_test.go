@@ -8,17 +8,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 )
 
 // parseFlags runs the command with a runner that records the resolved
 // configuration instead of starting an agent.
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var parsed config
-	cmd := newCommand("test", &parsed, stderr, func(cfg config) int {
-		parsed = cfg
+	cmd := newCommand("test", &parsed)
+	cmd.Writer, cmd.ErrWriter = stderr, stderr
+	cmd.Action = func(_ context.Context, cmd *cli.Command) error {
+		parsed.question = strings.TrimSpace(strings.Join(cmd.Args().Slice(), " "))
 
-		return 0
-	})
+		return parsed.resolve()
+	}
 	err := cmd.Run(context.Background(), append([]string{"tau"}, args...))
 
 	return parsed, err
@@ -146,7 +150,7 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 	}{
 		{name: "invalid effort", args: []string{"--reasoning-effort", "huge"}, want: `reasoning effort must be low, high or max, got "huge"`},
 		{name: "missing key", want: "DEEPSEEK_API_KEY is not set"},
-		{name: "missing system prompt", apiKey: "test-key", want: "system prompt: "},
+		{name: "missing system prompt", apiKey: "test-key", want: "failed to load system prompt: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := t.TempDir()
@@ -157,10 +161,10 @@ func TestMainConfigErrorsDoNotCreateState(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 			args := append(tc.args, "hi")
-			if code := Main("test", args, strings.NewReader(""), &stdout, &stderr); code != 2 {
-				t.Fatalf("exit = %d, want 2; stderr = %q", code, stderr.String())
+			if code := runMain(context.Background(), args, strings.NewReader(""), &stdout, &stderr); code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr = %q", code, stderr.String())
 			}
-			if !strings.HasPrefix(stderr.String(), "tau: "+tc.want) {
+			if !strings.HasPrefix(stderr.String(), "error: "+tc.want) {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), tc.want)
 			}
 			if stdout.Len() != 0 {

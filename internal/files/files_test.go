@@ -145,10 +145,10 @@ func TestMatchRanksFuzzyMatches(t *testing.T) {
 }
 
 func TestScoreRequiresOrderedLetters(t *testing.T) {
-	if _, ok := Score("iut", "internal/tui/tui.go"); !ok {
+	if _, ok := scoreRunes([]rune("iut"), "internal/tui/tui.go"); !ok {
 		t.Fatal("Score(iut) rejected, want a subsequence match")
 	}
-	if _, ok := Score("gt", "tui.go"); ok {
+	if _, ok := scoreRunes([]rune("gt"), "tui.go"); ok {
 		t.Fatal("Score(gt) matched, want ordered letters only")
 	}
 }

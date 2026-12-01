@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func TestRunWritesAHeaderThenEveryMessage(t *testing.T) {
 	a.cfg.Session = s
 	defer func() { _ = s.Close() }()
 
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("transcript exists before the first message: %v", err)
 	}
 	if err := a.Run(context.Background(), "hello"); err != nil {
@@ -178,7 +179,7 @@ func TestRunWithoutAnAnswerLeavesNoTranscript(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("transcript with no answer was kept: %v", err)
 	}
 }

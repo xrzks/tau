@@ -211,20 +211,20 @@ func withTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 func (s *Set) Begin() error {
 	s.init.Do(s.setup)
 	if s.initErr != nil {
-		return fmt.Errorf("changes are not tracked: %w", s.initErr)
+		return fmt.Errorf("failed to track changes: %w", s.initErr)
 	}
 	ctx, cancel := withTimeout(snapshotTimeout)
 	defer cancel()
 	commit, err := s.snapshot(ctx)
 	if err != nil {
-		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+		return fmt.Errorf("failed to track this turn's changes: %w", err)
 	}
 	// A file the snapshot leaves out because it is ignored still exists. If
 	// the turn un-ignores and edits it, it would look new, and a revert would
 	// delete it; this list is how the revert knows better.
 	out, err := s.git(ctx, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
-		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+		return fmt.Errorf("failed to track this turn's changes: %w", err)
 	}
 	s.mu.Lock()
 	s.turn = commit
@@ -297,11 +297,11 @@ func (s *Set) End() error {
 	defer cancel()
 	end, err := s.snapshot(ctx)
 	if err != nil {
-		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+		return fmt.Errorf("failed to track this turn's changes: %w", err)
 	}
 	out, err := s.git(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", start, end)
 	if err != nil {
-		return fmt.Errorf("changes in this turn are not tracked: %w", err)
+		return fmt.Errorf("failed to track this turn's changes: %w", err)
 	}
 	s.mu.Lock()
 	last := s.last
@@ -314,7 +314,7 @@ func (s *Set) End() error {
 	if last != "" && last != start {
 		changed, err := s.git(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", last, start)
 		if err != nil {
-			return fmt.Errorf("changes in this turn are not tracked: %w", err)
+			return fmt.Errorf("failed to track this turn's changes: %w", err)
 		}
 		for _, rel := range strings.Split(string(changed), "\x00") {
 			between[rel] = true

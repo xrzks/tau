@@ -1,8 +1,9 @@
-# Build tau. The binary sandboxes itself with macOS Seatbelt, so there is no
-# companion binary or image to build beside it.
+version := `git describe --tags --always --dirty 2>/dev/null || echo "(devel)"`
+
+# Build tau into bin/, stamped with the git version. The binary sandboxes itself
+# with macOS Seatbelt, so there is no companion binary or image to build beside it.
 build:
-    mkdir -p bin
-    CGO_ENABLED=0 go build -trimpath -o bin/tau .
+    CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version={{version}}" -o bin/tau .
 
 # Install tau into GOBIN (or $GOPATH/bin) with the standard Go install path.
 install:
@@ -12,13 +13,12 @@ install:
 test:
     go test ./...
 
-# Static analysis with golangci-lint (https://golangci-lint.run/welcome/install/).
+# Lint and format with golangci-lint (gofmt, go vet and more).
 lint:
     golangci-lint run --max-same-issues=0 --max-issues-per-linter=0 ./...
 
+# Everything that must pass before a commit.
 check: lint
-    test -z "$(gofmt -l .)"
-    go vet ./...
     go test -race ./...
 
 # Fuzz the parsers that read untrusted bytes: the provider's SSE stream, image

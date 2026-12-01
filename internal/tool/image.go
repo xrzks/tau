@@ -82,7 +82,7 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to decode %s: corrupt or truncated %s image: %w", path, format, err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return openai.ToolOutput{}, fmt.Errorf("%s: image dimensions %dx%d are not positive", path, cfg.Width, cfg.Height)
@@ -100,7 +100,7 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 	orientation := 1
 	if format == "jpeg" {
 		if orientation, err = exifOrientation(data); err != nil {
-			return openai.ToolOutput{}, fmt.Errorf("%s: %w", path, err)
+			return openai.ToolOutput{}, fmt.Errorf("failed to read orientation of %s: %w", path, err)
 		}
 	}
 
@@ -110,7 +110,7 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("%s: corrupt or truncated %s image: %w", path, format, err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to decode %s: corrupt or truncated %s image: %w", path, format, err)
 	}
 
 	rotated := orientation > 1
@@ -139,7 +139,7 @@ func readImage(ctx context.Context, path, format string, data []byte, wireLimit 
 			return openai.ToolOutput{}, fmt.Errorf("%s: re-encoded image exceeds the %d byte limit; reduce the image's size or detail", path, wireLimit)
 		}
 
-		return openai.ToolOutput{}, fmt.Errorf("%s: encode image: %w", path, err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to encode image %s: %w", path, err)
 	}
 
 	mime := openai.MIMEPNG

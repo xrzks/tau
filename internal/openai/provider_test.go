@@ -89,7 +89,7 @@ func finishFrame(t *testing.T, reason string) string {
 func collect(t *testing.T, stream Stream) (string, []*CallPart, *Usage) {
 	t.Helper()
 	text, calls, usage, err := collectResult(t, stream)
-	if err != io.EOF {
+	if !errors.Is(err, io.EOF) {
 		t.Fatalf("Recv: %v", err)
 	}
 	return text, calls, usage
@@ -225,7 +225,7 @@ func TestSSELengthIsTruncatedSuccessWithCalls(t *testing.T) {
 				}
 			})
 			text, calls, notices, err := collectNotices(t, start(t, c))
-			if err != io.EOF {
+			if !errors.Is(err, io.EOF) {
 				t.Fatalf("error = %v, want io.EOF", err)
 			}
 			if text != "partial" || len(calls) != 1 || string(calls[0].Args) != `{"path":"x"}` {
@@ -275,7 +275,7 @@ func TestSSEUnsuccessfulFinishReasons(t *testing.T) {
 						}
 					})
 					_, calls, _, err := collectResult(t, start(t, c))
-					if err == nil || err == io.EOF {
+					if err == nil || errors.Is(err, io.EOF) {
 						t.Fatalf("error = %v, want failed completion", err)
 					}
 					if len(calls) != 0 {

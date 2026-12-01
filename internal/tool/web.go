@@ -111,7 +111,7 @@ func (s Search) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutpu
 
 	var resp searchResponse
 	if err := s.cfg.post(ctx, "/v1/tools/search", a, &resp); err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("search: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to search: %w", err)
 	}
 
 	return openai.ToolOutput{Text: formatResults(resp.Results)}, nil
@@ -201,12 +201,12 @@ func (f Fetch) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput
 		return openai.ToolOutput{}, required("fetch", "url")
 	}
 	if err := checkURL(a.URL); err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("fetch: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to fetch: %w", err)
 	}
 
 	var resp fetchResponse
 	if err := f.cfg.post(ctx, "/v1/tools/fetch", fetchArgs{URL: a.URL}, &resp); err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("fetch: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to fetch: %w", err)
 	}
 	if strings.TrimSpace(resp.Content) == "" {
 		return openai.ToolOutput{}, fmt.Errorf("fetch: %s returned no content", a.URL)
@@ -225,7 +225,7 @@ func checkURL(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid url: %w", err)
+		return fmt.Errorf("failed to parse url: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return errors.New("url must use http or https")
@@ -247,7 +247,7 @@ func (c Config) post(ctx context.Context, path string, body, out any) error {
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return fmt.Errorf("encode request: %w", err)
+		return fmt.Errorf("failed to encode request: %w", err)
 	}
 
 	base := strings.TrimRight(c.BaseURL, "/")
@@ -256,7 +256,7 @@ func (c Config) post(ctx context.Context, path string, body, out any) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("failed to build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
@@ -273,7 +273,7 @@ func (c Config) post(ctx context.Context, path string, body, out any) error {
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxWebBytes+1))
 	if err != nil {
-		return fmt.Errorf("read response: %w", err)
+		return fmt.Errorf("failed to read response: %w", err)
 	}
 	if len(data) > maxWebBytes {
 		return fmt.Errorf("response is larger than %d bytes", maxWebBytes)
@@ -283,7 +283,7 @@ func (c Config) post(ctx context.Context, path string, body, out any) error {
 		return &httpx.StatusError{Status: resp.StatusCode, Body: errorMessage(data)}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
 	return nil

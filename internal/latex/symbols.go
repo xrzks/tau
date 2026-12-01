@@ -70,7 +70,7 @@ var symbols = map[string]symbol{
 	"%": ord("%"), "$": ord("$"), "#": ord("#"), "&": ord("&"), "_": ord("_"),
 	"textbackslash": ord("\\"), "backslash": ord("\\"), "slash": ord("/"),
 	"vert": ord("|"), "Vert": ord("‖"), "|": ord("‖"), "mid": rel("∣"),
-	"nmid": rel("∤"), "colon": symbol{text: ":", cls: clsPunct},
+	"nmid": rel("∤"), "colon": {text: ":", cls: clsPunct},
 
 	// Binary operators.
 	"pm": bin("±"), "mp": bin("∓"), "times": bin("×"), "div": bin("÷"),

@@ -249,7 +249,7 @@ func (c *Catalog) Expand(text string) (prompt string, ok bool, err error) {
 	}
 	data, err := os.ReadFile(e.Path)
 	if err != nil {
-		return "", true, fmt.Errorf("/%s: %w", name, err)
+		return "", true, fmt.Errorf("failed to expand /%s: %w", name, err)
 	}
 	_, body := parse(string(data))
 	if e.Kind == Skill {

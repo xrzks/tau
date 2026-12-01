@@ -14,11 +14,11 @@ import (
 func executable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("cannot locate tau: %w", err)
+		return "", fmt.Errorf("failed to locate tau: %w", err)
 	}
 	exe, err = filepath.EvalSymlinks(exe)
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve tau executable: %w", err)
+		return "", fmt.Errorf("failed to resolve tau executable: %w", err)
 	}
 
 	return exe, nil

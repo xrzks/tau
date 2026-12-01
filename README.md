@@ -5,20 +5,6 @@ DeepSeek. Start it, ask something, and it works for a moment — thinks, runs a
 command, reads a file, looks something up — then answers, in a full-screen view
 you leave with `ctrl+c` or `/exit`.
 
-tau can **read and write** the directory you start it in, except its `.git`
-directories and `.env` files, so it can make small **edits** — replace `x` with
-`y` everywhere, fix a typo, run a formatter, add a parameter and update its
-callers. Changes land on disk as tau makes them; after each turn you **keep or
-revert** each file it changed (see [Edits](#edits)). `-ro` keeps the directory
-read-only, and `--no-cwd` hides it. Bigger coding tasks are for a coding agent.
-
-Its tools are `bash` (run in the launch directory), `read`, `grep` and `glob`
-(through ripgrep, when it is installed), `edit` and `write`, `search` and `fetch`
-against the DeepSeek web APIs, and `ask`, which puts a clarifying question to
-you as a small form.
-Read-only calls in one step run at the same time. The chat transport uses the
-OpenAI `chat/completions` wire format; this is not a multi-provider client.
-
 ## Install
 
 ```sh
@@ -38,27 +24,39 @@ Set `DEEPSEEK_API_KEY` to your DeepSeek API key.
 tau [sandbox options] [options] [question...]
 ```
 
+tau can **read and write** the directory you start it in, except its `.git`
+directories and `.env` files, so it can make small **edits** — replace `x` with
+`y` everywhere, fix a typo, run a formatter, add a parameter and update its
+callers. Changes land on disk as tau makes them; after each turn you **keep or
+revert** each file it changed (see [Edits](#edits)). `-ro` keeps the directory
+read-only, and `--no-cwd` hides it. Bigger coding tasks are for a coding agent.
+
+Its tools are `bash` (run in the launch directory), `read`, `grep` and `glob`
+(through ripgrep, when it is installed), `edit` and `write`, `search` and
+`fetch` against the DeepSeek web APIs, and `ask`, which puts a clarifying
+question to you as a small form. Read-only calls in one step run at the same
+time. The chat transport uses the OpenAI `chat/completions` wire format; this is
+not a multi-provider client.
+
 With a terminal on both stdin and stdout, tau takes over the window: the
-conversation fills the screen, the prompt sits at the bottom with the model,
-its thinking level and how full its context is at its end
-(`deepseek-flash · low · [####=...] 62%`), and the line above it counts the changed files
-waiting for review. A question given as arguments is sent first. Each
-tool call is added to the conversation as it starts (`[#] bash uname -a`,
+conversation fills the screen, the prompt sits at the bottom with the model, its
+thinking level and how full its context is at its end
+(`deepseek-flash · low · [####=...] 62%`), and the line above it counts the
+changed files waiting for review. A question given as arguments is sent first.
+Each tool call is added to the conversation as it starts (`[#] bash uname -a`,
 `[#] fetch go.dev/doc`) and spins in place while it runs, so you see both the
 steps behind an answer and which one is going; otherwise the last line of the
 conversation says what the run is doing and how long it has taken, and the
-answer streams into the conversation as rendered Markdown, LaTeX math
-included. The prompt stays
-for a follow-up in the same conversation. The mouse wheel, `pgup` and `pgdn`
-scroll the conversation;
-an arrow at the end of the prompt shows you are scrolled up, where new output
-does not move the view, and scrolling back to the end or sending a message
-follows it again. Hold `option` (or `shift`,
-depending on the terminal) to select text with the mouse.
+answer streams into the conversation as rendered Markdown, LaTeX math included.
+The prompt stays for a follow-up in the same conversation. The mouse wheel,
+`pgup` and `pgdn` scroll the conversation; an arrow at the end of the prompt
+shows you are scrolled up, where new output does not move the view, and
+scrolling back to the end or sending a message follows it again. Hold `option`
+(or `shift`, depending on the terminal) to select text with the mouse.
 
 tau leaves the screen as it found it when it exits. The conversation is kept in
-its session: `tau -c` brings it back, and `tau -r` picks an earlier one. `/new`
-starts another session, leaving this one for `tau -r`.
+its session: `tau -c` brings it back, and `tau --resume` picks an earlier one.
+`/new` starts another session, leaving this one for `tau --resume`.
 
 The prompt stays open while tau works. `enter` steers the run: the model reads
 your message as soon as the tool calls it is making are answered, or right
@@ -88,7 +86,7 @@ to undo them.
 | Flag                         | Alias | Description                                                                        |
 | ---------------------------- | ----- | ---------------------------------------------------------------------------------- |
 | `--continue`                 | `-c`  | continue the newest session in this directory                                      |
-| `--resume`                   | `-r`  | pick a session in this directory to continue                                       |
+| `--resume`                   |       | pick a session in this directory to continue                                       |
 | `--reasoning-effort <level>` | `-e`  | thinking level: `low`, `high` or `max` (default: `low`, or `TAU_REASONING_EFFORT`) |
 | `--read-only`                | `-ro` | answer only: the launch directory stays read-only (implied by `--no-cwd`)          |
 | `--model <name>`             |       | DeepSeek model (default: `deepseek-flash`, or `TAU_MODEL`)                         |
@@ -141,14 +139,13 @@ tau -e high
 
 ## Exit status
 
-| Code  | Meaning                    |
-| ----- | -------------------------- |
-| `0`   | success                    |
-| `1`   | the run failed             |
-| `2`   | usage or environment error |
-| `130` | interrupted                |
-| `143` | terminated (`SIGTERM`)     |
-| `129` | the terminal hung up       |
+| Code  | Meaning                                                     |
+| ----- | ----------------------------------------------------------- |
+| `0`   | success                                                     |
+| `1`   | the run failed, or a usage or environment error             |
+| `130` | interrupted, terminated (`SIGTERM`) or the terminal hung up |
+
+Errors are printed on stderr as one `error: …` line.
 
 An interrupt, a termination or a hang-up cancels the run in flight and waits a
 few seconds for it to stop, so the commands it started end with it.
@@ -177,9 +174,9 @@ While the `ask` form is open it owns the keyboard; `esc` dismisses it unanswered
 and `ctrl+c` interrupts the run. Your answers are echoed into the conversation.
 
 `@` completes the launch directory's files, directories and symlinks fuzzily
-(`@revgo` finds `internal/tui/review.go`, `@tui` finds `internal/tui/`); `@~/`, `@/` and `@../` walk directories instead, one
-level at a time. `up`/`down` move through the menu, `tab` or `enter` takes the
-highlighted path, `esc` closes it.
+(`@revgo` finds `internal/tui/review.go`, `@tui` finds `internal/tui/`); `@~/`,
+`@/` and `@../` walk directories instead, one level at a time. `up`/`down` move
+through the menu, `tab` or `enter` takes the highlighted path, `esc` closes it.
 
 ## Edits
 
@@ -195,12 +192,11 @@ that differ are the turn's changes. Gitignored files are not snapshotted, so a
 rebuilt `dist/` or `node_modules/` is not listed, and neither are `.env*` files
 or git repositories nested in the directory: tau says once which nested
 repositories it leaves out, and edits inside them are yours to undo with their
-own git. Nothing opens when the turn
-ends: the line above the prompt counts the changes
-(`** 2 changed files · /changes to keep or revert`). `/changes` opens a panel over
-the whole screen that lists the files with the selected one's diff under it; the
-mouse wheel scrolls the diff. Only what you decide goes into the conversation;
-the diffs do not.
+own git. Nothing opens when the turn ends: the line above the prompt counts the
+changes (`** 2 changed files · /changes to keep or revert`). `/changes` opens a
+panel over the whole screen that lists the files with the selected one's diff
+under it; the mouse wheel scrolls the diff. Only what you decide goes into the
+conversation; the diffs do not.
 
 | Key              | Effect                                              |
 | ---------------- | --------------------------------------------------- |
@@ -231,13 +227,12 @@ does `--no-cwd`.
 ## Scratch
 
 Each session has its own scratch directory,
-`~/.local/state/tau/scratch/<session-id>/`, for files that do not belong in
-your tree: the model can try code, download and convert files, or draw a plot
-there, and point you at the absolute path of anything worth keeping. In a
-read-only session `bash` runs there. Scratch
-directories outlive their session; one untouched for 30 days, or left empty for
-an hour, is removed the next time tau starts, unless its session is still
-running.
+`~/.local/state/tau/scratch/<session-id>/`, for files that do not belong in your
+tree: the model can try code, download and convert files, or draw a plot there,
+and point you at the absolute path of anything worth keeping. In a read-only
+session `bash` runs there. Scratch directories outlive their session; one
+untouched for 30 days, or left empty for an hour, is removed the next time tau
+starts, unless its session is still running.
 
 ## Sandbox
 
@@ -286,28 +281,27 @@ profile rules. The full list of paths and the probe tests are in
 ## Development
 
 ```sh
-go test ./...
-go vet ./...
-go build .
+just check    # golangci-lint (with gofmt and go vet), go test -race
+just build    # bin/tau, stamped with git describe
+just fuzz     # fuzz the parsers of untrusted input
 ```
 
-The [justfile](justfile) wraps the rest: `just build` writes `bin/tau`,
-`just check` runs golangci-lint, `gofmt`, `go vet` and the race-enabled tests as
-CI does, and `just fuzz` fuzzes the parsers of untrusted input. The sandbox
-tests apply the Seatbelt profile for real, so the suite runs on macOS.
+The sandbox tests apply the Seatbelt profile for real, so the suite runs on
+macOS.
 
 `tau --version` reports the version Go records at install time. To stamp a
 version into a local build, use `go build -ldflags "-X main.version=v1.0.0" .`.
 
-The root `main.go` is a thin entry point that hands the arguments to
-`internal/sandbox`, which applies the Seatbelt profile and runs a second copy of
-tau as its child. `internal/cli` defines the command and flags using
-`urfave/cli/v3` and wires the agent to the full-screen prompt in `internal/tui` or to
-a one-shot answer on stdout. `internal/agent` owns the run loop and session
-transcripts, `internal/openai` the DeepSeek transport, and `internal/tool` the
-tools. `internal/change` snapshots each turn and keeps or reverts the files it
-changed. `internal/catalog`
-loads your commands and skills.
+The root `main.go` hands the arguments to `internal/sandbox`, which applies
+the Seatbelt profile and runs a second copy of tau as its child; in that copy,
+`main.go` runs the command from `internal/cli` as the other tools do, with a
+context cancelled on an interrupt, a termination or a hang-up. `internal/cli`
+defines the command and flags using `urfave/cli/v3` and wires the agent to the
+full-screen prompt in `internal/tui` or to a one-shot answer on stdout.
+`internal/agent` owns the run loop and session transcripts, `internal/openai`
+the DeepSeek transport, and `internal/tool` the tools. `internal/change`
+snapshots each turn and keeps or reverts the files it changed.
+`internal/catalog` loads your commands and skills.
 
 ## License
 

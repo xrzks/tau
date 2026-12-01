@@ -16,12 +16,14 @@ import (
 // and exit code are still the child's: it inherits our terminal and process
 // group, so the kernel delivers ctrl-c and resizes to it directly, and its
 // status becomes ours.
-func (p *launch) run(stdout, stderr io.Writer) int {
+// run launches the sandboxed tau and returns its exit status. An error means
+// it could not be run.
+func (p *launch) run(stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	argv := p.argv()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), p.Env...)
 	cmd.Dir = p.Dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 
 	// Keep the shell's prompt from overtaking the child's cleanup: an interrupt
 	// arrives at the child through the terminal, and a termination signal is
@@ -37,9 +39,7 @@ func (p *launch) run(stdout, stderr io.Writer) int {
 	// signal falls through to the default disposition, and a signal that arrives
 	// before the child exists waits in the buffer for the forwarder below.
 	if err := cmd.Start(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: cannot start %s: %v\n", argv[0], err)
-
-		return 1
+		return 0, fmt.Errorf("failed to start %s: %w", argv[0], err)
 	}
 	go func() {
 		for sig := range signals {
@@ -54,15 +54,14 @@ func (p *launch) run(stdout, stderr io.Writer) int {
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0
+		return 0, nil
 	case errors.As(err, &exit):
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal())
+			return 128 + int(status.Signal()), nil
 		}
 
-		return exit.ExitCode()
+		return exit.ExitCode(), nil
 	}
-	_, _ = fmt.Fprintf(stderr, "tau: %s: %v\n", argv[0], err)
 
-	return 1
+	return 0, fmt.Errorf("failed to run %s: %w", argv[0], err)
 }

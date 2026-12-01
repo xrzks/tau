@@ -1,6 +1,6 @@
 module github.com/xrzks/tau
 
-go 1.27.2
+go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.1

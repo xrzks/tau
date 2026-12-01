@@ -77,14 +77,14 @@ func (s *sseStream) Recv() (Chunk, error) {
 		case err == nil && strings.TrimSpace(frame) == "[DONE]":
 			s.pending, s.err = s.finalize()
 			continue
-		case err != nil && err != errSSELineLimit && s.finishReason != "":
+		case err != nil && !errors.Is(err, errSSELineLimit) && s.finishReason != "":
 			// The answer is complete once a finish reason arrived: only usage and
 			// [DONE] can follow, and a connection lost waiting for them must not
 			// throw away what the model said.
 			s.pending, s.err = s.finalize()
 			continue
-		case err == io.EOF:
-			s.err = &TransientError{Err: fmt.Errorf("provider: stream ended without a completion signal: %w", io.ErrUnexpectedEOF)}
+		case errors.Is(err, io.EOF):
+			s.err = &TransientError{Err: fmt.Errorf("failed to read stream: it ended without a completion signal: %w", io.ErrUnexpectedEOF)}
 			continue
 		case err != nil:
 			s.err = readError(err)
@@ -105,7 +105,7 @@ func (s *sseStream) Recv() (Chunk, error) {
 // readError wraps a failed body read and marks connection trouble as
 // transient, so the agent can ask again instead of ending the run.
 func readError(err error) error {
-	werr := fmt.Errorf("provider: read stream: %w", err)
+	werr := fmt.Errorf("failed to read stream: %w", err)
 	if transientRead(err) {
 		return &TransientError{Err: werr}
 	}
@@ -132,7 +132,7 @@ func (s *sseStream) nextData() (string, error) {
 	hasData := false
 	for {
 		line, err := s.readLine()
-		if err == errSSELineLimit {
+		if errors.Is(err, errSSELineLimit) {
 			s.readErr = err
 			return "", err
 		}
@@ -173,7 +173,7 @@ func (s *sseStream) nextData() (string, error) {
 			// skip the final blank line expect. Any other error may have cut the
 			// event short, so it is the error that is reported, and the agent can
 			// tell a dropped connection from a bad frame.
-			if hasData && err == io.EOF {
+			if hasData && errors.Is(err, io.EOF) {
 				return data.String(), nil
 			}
 
@@ -192,7 +192,7 @@ func (s *sseStream) readLine() (string, error) {
 			return "", errSSELineLimit
 		}
 		line.Write(fragment)
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line.String(), err
 		}
 	}
@@ -231,7 +231,7 @@ type sseFrame struct {
 func (s *sseStream) handleFrame(frame []byte) (string, error) {
 	var f sseFrame
 	if err := json.Unmarshal(frame, &f); err != nil {
-		return "", fmt.Errorf("provider: invalid SSE frame: %w", err)
+		return "", fmt.Errorf("failed to parse SSE frame: %w", err)
 	}
 	if f.Error != nil {
 		if s.redact {

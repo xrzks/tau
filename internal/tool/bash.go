@@ -120,7 +120,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 
 	if b.dir != "" {
 		if err := os.MkdirAll(b.dir, 0o700); err != nil {
-			return openai.ToolOutput{}, fmt.Errorf("bash: scratch directory: %w", err)
+			return openai.ToolOutput{}, fmt.Errorf("failed to create scratch directory: %w", err)
 		}
 	}
 	cmd := exec.Command(Shell(), "-c", a.Command)
@@ -135,7 +135,7 @@ func (b Bash) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 	cmd.Stderr = buf
 
 	if err := cmd.Start(); err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("bash: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to run bash: %w", err)
 	}
 
 	done := make(chan struct{})

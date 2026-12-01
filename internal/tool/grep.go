@@ -141,7 +141,7 @@ func (g Grep) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return true
 	})
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("grep: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to grep: %w", err)
 	}
 
 	switch {
@@ -283,7 +283,7 @@ func (g Glob) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		return true
 	})
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("glob: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to glob: %w", err)
 	}
 
 	switch {
@@ -394,7 +394,7 @@ func runRg(ctx context.Context, rg string, argv []string, path string, row func(
 		return "", err
 	}
 	if scanErr != nil {
-		return "", fmt.Errorf("reading rg output: %w", scanErr)
+		return "", fmt.Errorf("failed to read rg output: %w", scanErr)
 	}
 	cut, _ := errBuf.Cut()
 	stderr := strings.TrimSpace(cut.Head + cut.Tail)

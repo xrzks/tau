@@ -130,7 +130,7 @@ func dottedRule(width int) string {
 // meterBar draws how full the context is, pct of 100, in width cells: dense
 // where it is used, the ramp for the cell it is part way through, and dots for
 // the rest.
-func meterBar(pct, width int) string {
+func meterBar(pct, width int) string { //nolint:unparam // width is part of the helper, not the one caller
 	var b strings.Builder
 	fill := float64(clamp(pct, 0, 100)) / 100 * float64(width)
 	for i := range width {

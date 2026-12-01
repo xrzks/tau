@@ -3,7 +3,9 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,11 +190,11 @@ func (e Edit) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, e
 		return openai.ToolOutput{}, err
 	}
 	data, err := readFileBounded(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return openai.ToolOutput{}, fmt.Errorf("edit: %s does not exist; use write to create it", a.Path)
 	}
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("edit: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to edit: %w", err)
 	}
 	if fsutil.IsBinary(data) {
 		return openai.ToolOutput{}, fmt.Errorf("edit: %s is binary", a.Path)
@@ -213,7 +215,7 @@ func (e Edit) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, e
 	}
 	stat, err := writeText(path, data, true, []byte(strings.ReplaceAll(content, old, replacement)))
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("edit: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to edit: %w", err)
 	}
 
 	return openai.ToolOutput{Text: fmt.Sprintf("%s: %d replaced (%s)", a.Path, n, stat)}, nil

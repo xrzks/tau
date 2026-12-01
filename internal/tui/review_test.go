@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,7 +79,7 @@ func TestPanelKeepsRevertsAndReports(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "new\n" {
 		t.Fatalf("a.txt = %q, want it kept", data)
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("b.txt exists (%v), want it reverted", err)
 	}
 	if m.opts.Changes.Len() != 0 || strings.Contains(viewText(m), "changed") {

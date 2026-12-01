@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func writeLines(t *testing.T, name string, n int) string {
+func writeLines(t *testing.T, name string, n int) string { //nolint:unparam // name kept for readable call sites
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), name)

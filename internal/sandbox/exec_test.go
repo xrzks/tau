@@ -24,8 +24,8 @@ func TestRunStaysAsParent(t *testing.T) {
 
 	p := &launch{Binary: "/bin/tau", Args: []string{"-p", "hi"}, Env: []string{"ADDED=launch value"}}
 	var stdout, stderr bytes.Buffer
-	if code := p.run(&stdout, &stderr); code != 3 {
-		t.Fatalf("run = %d, want the child's exit code 3; stderr = %q", code, stderr.String())
+	if code, err := p.run(nil, &stdout, &stderr); err != nil || code != 3 {
+		t.Fatalf("run = %d, %v, want the child's exit code 3; stderr = %q", code, err, stderr.String())
 	}
 	got, err := os.ReadFile(log)
 	if err != nil {
@@ -47,10 +47,10 @@ func TestRunWithoutSandboxExec(t *testing.T) {
 
 	p := &launch{Binary: "/bin/tau"}
 	var stdout, stderr bytes.Buffer
-	if code := p.run(&stdout, &stderr); code != 1 {
-		t.Fatalf("run = %d, want 1", code)
+	if _, err := p.run(nil, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "failed to start") {
+		t.Fatalf("run error = %v, want the start failure", err)
 	}
-	if !strings.Contains(stderr.String(), "cannot start") {
-		t.Fatalf("stderr = %q, want the start failure", stderr.String())
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want nothing: main reports the error", stderr.String())
 	}
 }

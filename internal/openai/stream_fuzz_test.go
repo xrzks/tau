@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func FuzzSSEParser(f *testing.F) {
 				t.Fatalf("event exceeds limit: %d bytes", len(frame))
 			}
 			if err != nil {
-				if _, again := s.nextData(); again != err {
+				if _, again := s.nextData(); !errors.Is(again, err) {
 					t.Fatalf("terminal error changed: %v -> %v", err, again)
 				}
 				break
@@ -62,7 +63,7 @@ func FuzzSSEParser(f *testing.F) {
 				}
 			}
 			if err != nil {
-				if _, again := s.Recv(); again != err {
+				if _, again := s.Recv(); !errors.Is(again, err) {
 					t.Fatalf("terminal error changed: %v -> %v", err, again)
 				}
 				break

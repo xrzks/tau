@@ -82,7 +82,7 @@ func TestSearchErrorBody(t *testing.T) {
 
 	_, err := Search{Config{APIKey: "k", BaseURL: srv.URL}}.Run(context.Background(),
 		json.RawMessage(`{"query":"x","count":99}`))
-	if err == nil || err.Error() != "search: 400: 'count' must be between 1 and 50" {
+	if err == nil || err.Error() != "failed to search: 400: 'count' must be between 1 and 50" {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -117,9 +117,9 @@ func TestFetchReturnsMarkdown(t *testing.T) {
 func TestFetchRejectsBadURL(t *testing.T) {
 	cases := map[string]string{
 		`{}`:                                 "fetch: url is required",
-		`{"url":"file:///etc/passwd"}`:       "fetch: url must use http or https",
-		`{"url":"/relative"}`:                "fetch: url must use http or https",
-		`{"url":"https://u:p@example.com/"}`: "fetch: url must not contain a username or password",
+		`{"url":"file:///etc/passwd"}`:       "failed to fetch: url must use http or https",
+		`{"url":"/relative"}`:                "failed to fetch: url must use http or https",
+		`{"url":"https://u:p@example.com/"}`: "failed to fetch: url must not contain a username or password",
 	}
 	for args, want := range cases {
 		_, err := Fetch{Config{APIKey: "k"}}.Run(context.Background(), json.RawMessage(args))

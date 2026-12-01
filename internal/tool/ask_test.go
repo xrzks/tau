@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -90,7 +91,7 @@ func TestAskPropagatesADismissal(t *testing.T) {
 	a := Ask{ask: func(context.Context, []Question) (string, error) { return "", ErrDismissed }}
 
 	_, err := a.Run(context.Background(), json.RawMessage(`{"questions":[{"question":"Q?","type":"confirm"}]}`))
-	if err != ErrDismissed {
+	if !errors.Is(err, ErrDismissed) {
 		t.Errorf("err = %v, want ErrDismissed", err)
 	}
 }

@@ -66,10 +66,10 @@ type launch struct {
 func newLaunch(opts Options, binary string) (*launch, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("cannot resolve $HOME: %w", err)
+		return nil, fmt.Errorf("failed to resolve $HOME: %w", err)
 	}
 	if home, err = filepath.EvalSymlinks(home); err != nil {
-		return nil, fmt.Errorf("cannot resolve $HOME: %w", err)
+		return nil, fmt.Errorf("failed to resolve $HOME: %w", err)
 	}
 
 	work, err := os.Getwd()
@@ -82,7 +82,7 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 
 	state := fsutil.StateDir()
 	if err := os.MkdirAll(state, 0o700); err != nil {
-		return nil, fmt.Errorf("state directory: %w", err)
+		return nil, fmt.Errorf("failed to resolve state directory: %w", err)
 	}
 	if state, err = filepath.EvalSymlinks(state); err != nil {
 		return nil, err

@@ -9,11 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -31,6 +30,10 @@ import (
 
 // Options wires the front end to the agent factory.
 type Options struct {
+	// Input and Output are the terminal the prompt reads keys from and draws
+	// on.
+	Input    io.Reader
+	Output   io.Writer
 	NewAgent func(agent.Events, tool.Asker) *agent.Agent
 	Model    string
 	// ReasoningEffort is the thinking level ctrl+t cycles from.
@@ -102,8 +105,10 @@ type eventMsg struct{ event agent.Event }
 // startMsg sends the question tau was started with.
 type startMsg struct{ text string }
 
-// signalMsg carries a signal that ends tau.
-type signalMsg struct{ signal os.Signal }
+// stopMsg reports that Run's context was cancelled, as main does on an
+// interrupt sent by another process (the terminal's ctrl+c is a key), a
+// termination, or the terminal going away.
+type stopMsg struct{}
 
 // quitNowMsg ends the wait for an interrupted run to finish.
 type quitNowMsg struct{}
@@ -112,15 +117,6 @@ type quitNowMsg struct{}
 // once it is cancelled: long enough for its commands to be killed and its
 // turn recorded, short enough that a stuck one does not keep tau open.
 const quitGrace = 5 * time.Second
-
-// StopSignals end tau early: an interrupt sent by another process, since the
-// terminal's ctrl+c is a key, a termination, and the terminal going away.
-var StopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
-
-// SignalError is what Run returns when one of StopSignals ended it.
-type SignalError struct{ Signal os.Signal }
-
-func (e *SignalError) Error() string { return "stopped by " + e.Signal.String() }
 
 type model struct {
 	ctx  context.Context
@@ -187,8 +183,8 @@ type model struct {
 
 	started  bool
 	quitting bool
-	// signal is the signal that ended tau, if one did.
-	signal  os.Signal
+	// stopped reports that Run's context ended tau.
+	stopped bool
 	spinner int
 	// frame counts every tick of every run and never wraps, for the pulse,
 	// which flows rather than loops.
@@ -275,8 +271,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, spinnerTick(msg.run)
 
-	case signalMsg:
-		m.signal = msg.signal
+	case stopMsg:
+		m.stopped = true
 		return m, m.quit()
 
 	case quitNowMsg:
@@ -861,37 +857,38 @@ func spinnerTick(run int) tea.Cmd {
 	return tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return spinnerTickMsg{run: run} })
 }
 
-// Run starts the prompt and returns when the user leaves it.
-func Run(opts Options) error {
+// Run starts the prompt and returns when the user leaves it. Cancelling stop
+// quits as an interrupt would, waiting a moment for the run in flight, and Run
+// then returns stop's error.
+func Run(stop context.Context, opts Options) error {
+	// The program gets a context of its own: stop's cancellation is a request
+	// to quit gracefully, not to kill the program at once.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	m := newModel(ctx, opts)
-	// tau handles the signals itself: bubbletea's handler would leave at once,
-	// with the run and its commands still going.
-	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithColorProfile(colorProfile(os.Environ())), tea.WithoutSignalHandler())
+	// main handles the signals and cancels stop: bubbletea's handler would
+	// leave at once, with the run and its commands still going.
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(opts.Input), tea.WithOutput(opts.Output),
+		tea.WithColorProfile(colorProfile(opts.Output, os.Environ())), tea.WithoutSignalHandler())
 	m.asker = asker(p)
 	m.agent = opts.NewAgent(m.events.push, m.asker)
-
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, StopSignals...)
-	defer signal.Stop(signals)
 
 	done := make(chan struct{})
 	defer close(done)
 	go m.events.run(done, func(e agent.Event) { p.Send(eventMsg{event: e}) })
 	go func() {
 		select {
-		case sig := <-signals:
-			p.Send(signalMsg{signal: sig})
+		case <-stop.Done():
+			p.Send(stopMsg{})
 		case <-done:
 		}
 	}()
 
 	_, err := p.Run()
 	// The model is only touched by the event loop, which has ended.
-	if m.signal != nil {
-		return &SignalError{Signal: m.signal}
+	if m.stopped {
+		return stop.Err()
 	}
 	if errors.Is(err, tea.ErrProgramKilled) {
 		return nil
@@ -901,8 +898,8 @@ func Run(opts Options) error {
 }
 
 // colorProfile picks the profile the renderer downsamples to.
-func colorProfile(env []string) colorprofile.Profile {
-	p := colorprofile.Detect(os.Stdout, env)
+func colorProfile(output io.Writer, env []string) colorprofile.Profile {
+	p := colorprofile.Detect(output, env)
 	if p < colorprofile.ANSI {
 		return p // no tty, or TERM=dumb: nothing to upgrade
 	}

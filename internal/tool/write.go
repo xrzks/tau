@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/xrzks/tau/internal/openai"
@@ -71,8 +73,8 @@ func (w Write) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, 
 	data := []byte(*a.Content)
 	old, err := readFileBounded(path)
 	existed := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return openai.ToolOutput{}, fmt.Errorf("write: %w", err)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return openai.ToolOutput{}, fmt.Errorf("failed to write: %w", err)
 	}
 	// A file that uses \r\n keeps it.
 	if existed {
@@ -83,7 +85,7 @@ func (w Write) Run(_ context.Context, args json.RawMessage) (openai.ToolOutput, 
 	}
 	stat, err := writeText(path, old, existed, data)
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("write: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to write: %w", err)
 	}
 
 	return openai.ToolOutput{Text: fmt.Sprintf("%s: %s", a.Path, stat)}, nil

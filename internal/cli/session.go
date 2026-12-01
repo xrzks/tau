@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,7 +25,7 @@ func newSessionPath() string {
 	for i := range 1000 {
 		stem := fmt.Sprintf("%s-%d", now.Add(time.Duration(i)*time.Millisecond).Format("20060102T150405.000"), os.Getpid())
 		path := filepath.Join(dir, stem+".jsonl")
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			return path
 		}
 	}

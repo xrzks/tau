@@ -219,6 +219,6 @@ func menuView(rows []menuRow, sel, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-func clamp(v, lo, hi int) int {
+func clamp(v, lo, hi int) int { //nolint:unparam // a general clamp
 	return max(lo, min(v, hi))
 }

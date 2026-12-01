@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -21,10 +22,10 @@ func TestSSELineLimit(t *testing.T) {
 					defer func() { _ = s.Close() }()
 					frame, err := s.nextData()
 					if size > maxSSELineBytes {
-						if err != errSSELineLimit || frame != "" {
+						if !errors.Is(err, errSSELineLimit) || frame != "" {
 							t.Fatalf("frame length = %d, error = %v; want line limit error and no data", len(frame), err)
 						}
-						if _, again := s.nextData(); again != err {
+						if _, again := s.nextData(); !errors.Is(again, err) {
 							t.Fatalf("second error = %v, want %v", again, err)
 						}
 						return
@@ -35,7 +36,7 @@ func TestSSELineLimit(t *testing.T) {
 					} else if ending == "" {
 						want, wantErr = "", io.EOF
 					}
-					if frame != want || err != wantErr {
+					if frame != want || !errors.Is(err, wantErr) {
 						t.Fatalf("frame length = %d, error = %v; want length %d, error %v", len(frame), err, len(want), wantErr)
 					}
 				})
@@ -92,7 +93,7 @@ func TestSSEEventLimit(t *testing.T) {
 					if err == nil || !strings.Contains(err.Error(), "SSE event exceeds") || frame != "" {
 						t.Fatalf("frame length = %d, error = %v; want event limit error and no data", len(frame), err)
 					}
-					if _, again := s.nextData(); again != err {
+					if _, again := s.nextData(); !errors.Is(again, err) {
 						t.Fatalf("second error = %v, want %v", again, err)
 					}
 				} else if err != nil || len(frame) != size {
@@ -130,7 +131,7 @@ func TestSSEToolArgumentLimit(t *testing.T) {
 			s := newSSEStream(io.NopCloser(strings.NewReader(body.String())), false)
 			_, calls, _, err := collectResult(t, s)
 			if extra == 0 {
-				if err != io.EOF || len(calls) != 2 || len(calls[1].Args) != maxToolArgumentBytes {
+				if !errors.Is(err, io.EOF) || len(calls) != 2 || len(calls[1].Args) != maxToolArgumentBytes {
 					t.Fatalf("error = %v, calls = %d; want two calls at argument limit", err, len(calls))
 				}
 			} else {
@@ -140,7 +141,7 @@ func TestSSEToolArgumentLimit(t *testing.T) {
 				if s.calls[0].args.Len() > maxToolArgumentBytes {
 					t.Fatal("oversized argument fragment was buffered")
 				}
-				if _, again := s.Recv(); again != err {
+				if _, again := s.Recv(); !errors.Is(again, err) {
 					t.Fatalf("second error = %v, want %v", again, err)
 				}
 			}
@@ -176,10 +177,10 @@ func TestSSETotalArgumentLimit(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "total tool arguments exceed") || len(calls) != 0 {
 					t.Fatalf("error = %v, calls = %d; want total argument limit error and no calls", err, len(calls))
 				}
-				if _, again := s.Recv(); again != err {
+				if _, again := s.Recv(); !errors.Is(again, err) {
 					t.Fatalf("second error = %v, want %v", again, err)
 				}
-			} else if err != io.EOF || len(calls) != 8 {
+			} else if !errors.Is(err, io.EOF) || len(calls) != 8 {
 				t.Fatalf("error = %v, calls = %d; want 8 calls", err, len(calls))
 			}
 			if s.argumentBytes != maxTotalArgumentBytes {
@@ -207,7 +208,7 @@ func TestSSEToolCallLimit(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "tool call limit") || len(calls) != 0 {
 					t.Fatalf("error = %v, calls = %d; want call limit error and no calls", err, len(calls))
 				}
-			} else if err != io.EOF || len(calls) != maxStreamToolCalls {
+			} else if !errors.Is(err, io.EOF) || len(calls) != maxStreamToolCalls {
 				t.Fatalf("error = %v, calls = %d; want %d calls", err, len(calls), maxStreamToolCalls)
 			}
 			if len(s.calls) != maxStreamToolCalls {

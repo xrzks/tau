@@ -229,14 +229,9 @@ func Match(query string, files []string) []string {
 	return out
 }
 
-// Score matches query against target as an ordered subsequence, case-
-// insensitively.
-func Score(query, target string) (int, bool) {
-	return scoreRunes([]rune(strings.ToLower(query)), target)
-}
-
-// scoreRunes is Score with an already-lowercased query, so ranking a whole list
-// pays that cost once.
+// scoreRunes matches the already-lowercased query q against target as an
+// ordered subsequence, case-insensitively. Lowercasing once lets ranking a whole
+// list pay that cost once.
 func scoreRunes(q []rune, target string) (int, bool) {
 	score, ok := subsequenceScore(q, target)
 	if !ok {

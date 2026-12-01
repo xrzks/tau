@@ -24,7 +24,7 @@ func TestSSELengthIsTruncatedSuccess(t *testing.T) {
 	body := "data: " + textFrame(t, "partial") + "\n\ndata: " + finishFrame(t, "length") + "\n\ndata: [DONE]\n\n"
 	stream := newSSEStream(io.NopCloser(strings.NewReader(body)), false)
 	text, calls, notices, err := collectNotices(t, stream)
-	if err != io.EOF {
+	if !errors.Is(err, io.EOF) {
 		t.Fatalf("error = %v, want io.EOF", err)
 	}
 	if text != "partial" || len(calls) != 0 {
@@ -34,7 +34,7 @@ func TestSSELengthIsTruncatedSuccess(t *testing.T) {
 		t.Fatalf("notices = %q, want one truncation notice", notices)
 	}
 	// The truncation is terminal, so another receive must not repeat it.
-	if _, again := stream.Recv(); again != io.EOF {
+	if _, again := stream.Recv(); !errors.Is(again, io.EOF) {
 		t.Fatalf("second error = %v, want io.EOF", again)
 	}
 }
@@ -92,7 +92,7 @@ func TestSSEConnectionLostAfterFinishKeepsTheAnswer(t *testing.T) {
 	body := "data: " + textFrame(t, "complete answer") + "\n\ndata: " + finishFrame(t, "stop") + "\n\n"
 	reader := io.MultiReader(strings.NewReader(body), &onceErrorReader{err: io.ErrUnexpectedEOF})
 	text, _, _, err := collectResult(t, newSSEStream(io.NopCloser(reader), false))
-	if err != io.EOF || text != "complete answer" {
+	if !errors.Is(err, io.EOF) || text != "complete answer" {
 		t.Fatalf("text = %q, error = %v; want the answer and io.EOF", text, err)
 	}
 }

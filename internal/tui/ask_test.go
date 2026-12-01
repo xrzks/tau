@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 // askModel is a model mid-run with a form open, which is the state the input
 // area is in while the ask tool waits.
-func askModel(t *testing.T, width int, questions ...tool.Question) (*model, chan askReply) {
+func askModel(t *testing.T, width int, questions ...tool.Question) (*model, chan askReply) { //nolint:unparam // width kept for readable call sites
 	t.Helper()
 
 	m := newModel(t.Context(), Options{Model: "test-model"})
@@ -222,7 +223,7 @@ func TestAskEscDismisses(t *testing.T) {
 
 	select {
 	case r := <-reply:
-		if r.err != tool.ErrDismissed {
+		if !errors.Is(r.err, tool.ErrDismissed) {
 			t.Errorf("reply err = %v, want ErrDismissed", r.err)
 		}
 	default:

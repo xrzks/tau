@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -526,7 +525,7 @@ func TestIsCommand(t *testing.T) {
 		"/chang":     true,
 		"/c":         true,
 		"/exti":      true,
-		"/chnages":   true,
+		"/chnages":   true, //nolint:misspell // deliberate typo
 		"/exitt":     true,
 		"/quiz":      true,
 		"/nwe":       true,
@@ -537,7 +536,7 @@ func TestIsCommand(t *testing.T) {
 		"/etc/hosts": false,
 		"/":          false,
 		"what":       false,
-		"/reveiw":    true,
+		"/reveiw":    true, //nolint:misspell // deliberate typo
 	} {
 		if got := isCommand(name, []string{"/changes", "/exit", "/new", "/quit", "/review"}); got != want {
 			t.Errorf("isCommand(%q) = %v, want %v", name, got, want)
@@ -596,8 +595,8 @@ func TestSkillSendsItsInstructions(t *testing.T) {
 func TestNearMissOfACommandIsRefused(t *testing.T) {
 	m := testModel(t)
 	m.opts.Catalog = testCatalog(t)
-	if cmd := m.submit("/reveiw x"); cmd != nil {
-		t.Fatal("/reveiw started a run; it should be refused")
+	if cmd := m.submit("/reveiw x"); cmd != nil { //nolint:misspell // deliberate typo
+		t.Fatal("/reveiw started a run; it should be refused") //nolint:misspell // deliberate typo
 	}
 }
 
@@ -747,15 +746,16 @@ func TestStartPrintsNoticesHistoryAndSendsTheFirstQuestion(t *testing.T) {
 
 // The printer keeps the order lines were queued in and quits only once what
 // was queued before the quit is out.
-// A signal during a run cancels it and waits for it to finish before leaving,
-// so its commands are killed and its transcript completed first.
-func TestSignalWaitsForTheRunToFinish(t *testing.T) {
+// Stopping during a run, as a signal does through Run's context, cancels it
+// and waits for it to finish before leaving, so its commands are killed and its
+// transcript completed first.
+func TestStopWaitsForTheRunToFinish(t *testing.T) {
 	m := testModel(t)
 	m.startRun("hi")
 
-	_, cmd := m.Update(signalMsg{signal: syscall.SIGTERM})
-	if cmd == nil || !m.quitting || m.signal != syscall.SIGTERM {
-		t.Fatalf("cmd = %v, quitting = %v, signal = %v; want a wait for the run", cmd != nil, m.quitting, m.signal)
+	_, cmd := m.Update(stopMsg{})
+	if cmd == nil || !m.quitting || !m.stopped {
+		t.Fatalf("cmd = %v, quitting = %v, stopped = %v; want a wait for the run", cmd != nil, m.quitting, m.stopped)
 	}
 	if m.run.cancel == nil {
 		t.Fatal("the run was dropped before it finished")
@@ -773,7 +773,7 @@ func TestSignalWaitsForTheRunToFinish(t *testing.T) {
 func TestQuitGivesUpOnAStuckRun(t *testing.T) {
 	m := testModel(t)
 	m.startRun("hi")
-	m.Update(signalMsg{signal: syscall.SIGHUP})
+	m.Update(stopMsg{})
 	if _, cmd := m.Update(quitNowMsg{}); !isQuit(cmd) {
 		t.Fatal("the grace ran out but tau stays")
 	}

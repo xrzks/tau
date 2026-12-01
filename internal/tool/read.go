@@ -91,7 +91,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 
 	data, err := readFileBounded(expandHome(a.Path))
 	if err != nil {
-		return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
+		return openai.ToolOutput{}, fmt.Errorf("failed to read: %w", err)
 	}
 
 	// Images are recognized by their bytes, never by their extension, and are
@@ -102,7 +102,7 @@ func (r Read) Run(ctx context.Context, args json.RawMessage) (openai.ToolOutput,
 		}
 		out, err := readImage(ctx, a.Path, format, data, r.wireLimit)
 		if err != nil {
-			return openai.ToolOutput{}, fmt.Errorf("read: %w", err)
+			return openai.ToolOutput{}, fmt.Errorf("failed to read: %w", err)
 		}
 		return out, nil
 	} else if unsupported != "" {

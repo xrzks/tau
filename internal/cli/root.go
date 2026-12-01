@@ -8,10 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -23,32 +20,90 @@ import (
 	"github.com/xrzks/tau/internal/fsutil"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/sandbox"
+	"github.com/xrzks/tau/internal/text"
 	"github.com/xrzks/tau/internal/tool"
 	"github.com/xrzks/tau/internal/tui"
 )
 
-// maxInputBytes bounds what piped input attaches to a question.
-const maxInputBytes = 1 << 20
-
-// Main runs tau and returns the process exit code. version is reported by
-// --version.
-func Main(version string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// ReadOnly reports whether args, tau's own arguments, ask for a read-only
+// session. The launcher asks before it applies the profile, so it parses the
+// flags exactly as tau will; arguments tau would refuse ask for nothing.
+func ReadOnly(args []string) bool {
 	var cfg config
-	cmd := newCommand(version, &cfg, stderr, func(cfg config) int { return run(cfg, stdin, stdout, stderr) })
-	// Parsing and running are one step: the command's action resolves the
-	// configuration and starts the agent, after help and usage errors have
-	// taken their leave.
-	err := cmd.Run(context.Background(), append([]string{"tau"}, args...))
-	var exit cli.ExitCoder
-	switch {
-	case errors.As(err, &exit):
-		return exit.ExitCode()
-	case err != nil:
-		return fail(stderr, 2, err.Error())
+	cmd := newCommand("", &cfg)
+	cmd.Writer, cmd.ErrWriter = io.Discard, io.Discard
+	readOnly := false
+	cmd.Action = func(context.Context, *cli.Command) error {
+		readOnly = cfg.readOnly
+		return nil
+	}
+	cmd.OnUsageError = func(_ context.Context, _ *cli.Command, err error, _ bool) error { return err }
+	_ = cmd.Run(context.Background(), append([]string{"tau"}, args...))
+
+	return readOnly
+}
+
+// questionStart is the number of positional arguments after which flag parsing
+// stops: the first word of the question ends the options.
+var questionStart = 1
+
+// New builds the tau command. version is reported by --version. The question
+// is read from the command's Reader when it is piped, the answer goes to its
+// Writer, and notices and progress to its ErrWriter.
+func New(version string) *cli.Command {
+	var cfg config
+	cmd := newCommand(version, &cfg)
+	cmd.Action = func(ctx context.Context, cmd *cli.Command) error {
+		cfg.question = strings.TrimSpace(strings.Join(cmd.Args().Slice(), " "))
+		if err := cfg.resolve(); err != nil {
+			return err
+		}
+		r := cmd.Root()
+
+		return run(ctx, cfg, r.Reader, r.Writer, r.ErrWriter)
 	}
 
-	return 0
+	return cmd
 }
+
+// newCommand builds the tau command without its action, which New and ReadOnly
+// supply. Parsed flags land in cfg.
+func newCommand(version string, cfg *config) *cli.Command {
+	return &cli.Command{
+		Name:    "tau",
+		Usage:   "ask DeepSeek a quick question from the terminal; requires DEEPSEEK_API_KEY",
+		Version: version,
+		UsageText: "tau [flags] [question...]\n\n" +
+			"   Ask DeepSeek a quick question from the terminal; requires DEEPSEEK_API_KEY.\n" +
+			"   With a terminal, opens a prompt (sending the question first, if given)\n" +
+			"   and stays open for follow-ups. With piped input or output, answers once:\n" +
+			"   stdin is attached to the question and the answer goes to stdout.\n\n" +
+			"   tau reads and writes the current directory, except its .git and .env\n" +
+			"   files, and its own scratch directory. After each turn you keep or revert\n" +
+			"   each file it changed (/changes).\n" +
+			"   flags come before the question; -- ends them for one that starts with -\n" +
+			"   sandbox flags, before any other flag: --no-cwd, --no-sandbox, --dry-run",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "continue", Aliases: []string{"c"}, Destination: &cfg.continueSession, Usage: "continue the newest session in this directory"},
+			&cli.BoolFlag{Name: "resume", Destination: &cfg.resumeSession, Usage: "pick a session in this directory to continue"},
+			&cli.StringFlag{Name: "reasoning-effort", Aliases: []string{"e"}, Destination: &cfg.effort, Usage: "thinking level: low, high or max (default low; overrides TAU_REASONING_EFFORT)"},
+			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: the current directory stays read-only (implied by --no-cwd)"},
+			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
+			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
+		},
+		// Flags come before the question: a question is free text, and its
+		// words, such as the -c in "what does grep -c do", are not options.
+		StopOnNthArg: &questionStart,
+		// Return usage errors instead of printing them with the full help; main
+		// prints the returned error, so this keeps it to a single line.
+		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+			return fmt.Errorf("%w (see tau --help)", err)
+		},
+	}
+}
+
+// maxInputBytes bounds what piped input attaches to a question.
+const maxInputBytes = 1 << 20
 
 func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 	root := ""
@@ -73,7 +128,10 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 	return agent.New(opts)
 }
 
-func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
+// run answers cfg's question, at a prompt when stdin and stdout are terminals
+// and once otherwise. Cancelling ctx stops the run in flight, waits for it to
+// wind down, and returns.
+func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Writer) error {
 	// A prompt needs a terminal to type in and one to draw on; anything else
 	// gets one answer.
 	interactive := isTerminal(stdin) && isTerminal(stdout)
@@ -81,12 +139,12 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !isTerminal(stdin) {
 		input, err := readInput(stdin)
 		if err != nil {
-			return fail(stderr, 2, fmt.Sprintf("read stdin: %v", err))
+			return fmt.Errorf("failed to read stdin: %w", err)
 		}
 		question = withInput(question, input)
 	}
 	if !interactive && question == "" {
-		return fail(stderr, 2, "no question: pass one as arguments or pipe it on stdin")
+		return errors.New("no question: pass one as arguments or pipe it on stdin (see tau --help)")
 	}
 
 	// Leaving the boundary is per invocation, so each one says so once.
@@ -99,7 +157,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	cwd, hidden := launchDir()
 
 	if cfg.resumeSession && !interactive {
-		return fail(stderr, 2, "--resume picks a session at the prompt, which needs a terminal: use -c to continue the newest")
+		return errors.New("--resume picks a session at the prompt, which needs a terminal: use -c to continue the newest (see tau --help)")
 	}
 
 	var (
@@ -109,11 +167,11 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	if cfg.continueSession {
 		path, err := latestSession(cwd)
 		if err != nil {
-			return fail(stderr, 2, err.Error())
+			return err
 		}
 		session, history, err = agent.OpenSession(path)
 		if err != nil {
-			return fail(stderr, 2, fmt.Sprintf("continue session %s: %v", path, err))
+			return fmt.Errorf("failed to continue session %s: %w", path, err)
 		}
 		notices = append(notices, "continuing session "+session.ID())
 	} else {
@@ -132,7 +190,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	ws, err := openWorkspace(session, history, cwd, editable, hidden)
 	if err != nil {
 		_ = session.Close()
-		return fail(stderr, 2, fmt.Sprintf("session %s is open in another tau: continue it there, or start a new one without -c", session.ID()))
+		return fmt.Errorf("session %s is open in another tau: continue it there, or start a new one without -c", session.ID())
 	}
 	// /resume replaces ws, so the session closed at exit is the one open then.
 	defer func() { ws.close() }()
@@ -157,7 +215,7 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !interactive {
 		prompt, ok, err := cat.Expand(question)
 		if err != nil {
-			return fail(stderr, 2, err.Error())
+			return err
 		}
 		if ok {
 			question = prompt
@@ -185,7 +243,9 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if interactive {
-		err := tui.Run(tui.Options{
+		return tui.Run(ctx, tui.Options{
+			Input:           stdin,
+			Output:          stdout,
 			NewAgent:        agentFor(ws),
 			Model:           cfg.model,
 			ReasoningEffort: cfg.effort,
@@ -232,42 +292,32 @@ func run(cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 				return tui.Resumed{ID: ws.session.ID(), NewAgent: agentFor(ws), Changes: ws.changes}, nil
 			},
 		})
-		// A signal ended the prompt; like an interrupt, it gets no diagnostic.
-		var stopped *tui.SignalError
-		if errors.As(err, &stopped) {
-			return signalStatus(stopped.Signal)
-		}
-		if err != nil {
-			return fail(stderr, 1, err.Error())
-		}
-
-		return 0
 	}
 
 	for _, n := range notices {
 		_, _ = fmt.Fprintf(stderr, "tau: %s\n", n)
 	}
 
-	ctx, caught, stop := notifySignals(context.Background())
-	defer stop()
-
 	sink, finish := onceSink(stdout, stderr)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
 	err = agentFor(ws)(sink, nil).Run(ctx, question)
 	outputErr := finish()
-	if outputErr != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: output: %v\n", outputErr)
-	}
 	reportChanges(ws.changes, stderr)
 	switch {
-	case errors.Is(err, context.Canceled):
-		return signalStatus(caught())
-	case err != nil || outputErr != nil:
-		return 1
-	default:
-		return 0
+	case err != nil:
+		return runError{err}
+	case outputErr != nil:
+		return fmt.Errorf("failed to write answer: %w", outputErr)
 	}
+
+	return nil
 }
+
+// runError is a failed run, reported in the agent's words.
+type runError struct{ err error }
+
+func (e runError) Error() string { return text.Printable(agent.ErrorText(e.err)) }
+func (e runError) Unwrap() error { return e.err }
 
 // reportChanges lists on stderr the files a one-shot run changed. There is no
 // prompt to review them in; git is the way back.
@@ -323,59 +373,4 @@ func isTerminal(stream any) bool {
 	f, ok := stream.(*os.File)
 
 	return ok && term.IsTerminal(f.Fd())
-}
-
-// notifySignals returns a context that tui.StopSignals cancel, and a function
-// that reports which of them did, or nil. A signal cancels the run instead of
-// killing tau, so the commands it started are killed with it and what it
-// changed is still reported.
-func notifySignals(parent context.Context) (context.Context, func() os.Signal, func()) {
-	ctx, cancel := context.WithCancel(parent)
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, tui.StopSignals...)
-
-	var (
-		mu     sync.Mutex
-		caught os.Signal
-	)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case sig := <-signals:
-			mu.Lock()
-			caught = sig
-			mu.Unlock()
-			cancel()
-		case <-done:
-		}
-	}()
-	stop := func() {
-		signal.Stop(signals)
-		close(done)
-		cancel()
-	}
-
-	return ctx, func() os.Signal {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return caught
-	}, stop
-}
-
-// signalStatus is the exit status for a run a signal ended: 128 plus the
-// signal's number, as a shell reports it, so an interrupt is 130 and a
-// termination 143.
-func signalStatus(sig os.Signal) int {
-	if s, ok := sig.(syscall.Signal); ok {
-		return 128 + int(s)
-	}
-
-	return 128 + int(syscall.SIGINT)
-}
-
-func fail(stderr io.Writer, code int, msg string) int {
-	_, _ = fmt.Fprintf(stderr, "tau: %s\n", msg)
-
-	return code
 }

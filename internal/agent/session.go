@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,7 +153,7 @@ func SessionCwd(path string) (string, error) {
 	defer func() { _ = f.Close() }()
 
 	line, err := bufio.NewReader(f).ReadBytes('\n')
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
 	h, err := readHeader(line)
@@ -268,7 +269,7 @@ func (s *Session) write(v any) error {
 			return err
 		}
 		s.f = f
-		s.created = os.IsNotExist(statErr)
+		s.created = errors.Is(statErr, fs.ErrNotExist)
 	}
 	enc := json.NewEncoder(s.f)
 	if s.header != nil {
@@ -358,7 +359,7 @@ func loadConversation(r io.Reader) (conversation, error) {
 				open = conv.add(rec, open, version)
 			}
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			conv.messages = closeOpen(conv.messages, open)
 
 			return conv, nil

@@ -6,6 +6,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -112,29 +113,26 @@ func (o Options) describesLaunch() bool {
 	return o.NoCwd || o.DryRun
 }
 
-// Main runs tau, or launches it inside the sandbox. run executes tau in this
+// Main runs tau, or launches it inside the sandbox, and returns the exit status
+// to leave with: run's, or the sandboxed tau's. run executes tau in this
 // process and is only called when the boundary is unwanted or already present.
+// An error means nothing was run; the caller reports it.
 // readOnly reports whether tau's own arguments ask for a read-only session, so
 // the profile can keep the launch directory closed.
-func Main(args []string, stdout, stderr io.Writer, run func([]string) int, readOnly func([]string) bool) int {
-	opts, err := parse(args)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
-
-		return 2
-	}
+func Main(args []string, stdin io.Reader, stdout, stderr io.Writer, run func([]string) int, readOnly func([]string) bool) (int, error) {
+	opts := parse(args)
 	opts.ReadOnly = readOnly != nil && readOnly(opts.Args)
 
-	return execute(opts, stdout, stderr, run)
+	return execute(opts, stdin, stdout, stderr, run)
 }
 
 // execute runs one parsed launch request. It is separate from Main so a test can
 // hand it the host it observed itself.
-func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int {
+func execute(opts Options, stdin io.Reader, stdout, stderr io.Writer, run func([]string) int) (int, error) {
 	// Asking for help or the version gets an answer, even where sandbox-exec is
 	// unavailable.
 	if isHelp(opts.Args) {
-		return run(opts.Args)
+		return run(opts.Args), nil
 	}
 	inside := opts.host.inside()
 	// Nothing is launched from inside a boundary, and --no-sandbox asks for no
@@ -142,9 +140,7 @@ func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int
 	// it silently would make a --dry-run print nothing, which looks like a dry
 	// run that allowed everything, and a --no-cwd hide nothing.
 	if (inside || opts.Disable) && opts.describesLaunch() {
-		_, _ = fmt.Fprintln(stderr, "tau: --no-cwd and --dry-run need tau's own sandbox, and this invocation launches none")
-
-		return 2
+		return 0, errors.New("--no-cwd and --dry-run need tau's own sandbox, and this invocation launches none (see tau --help)")
 	}
 	if inside {
 		// --no-sandbox needs no error here: tau launches no sandbox inside one,
@@ -161,33 +157,30 @@ func execute(opts Options, stdout, stderr io.Writer, run func([]string) int) int
 			_ = os.Setenv(NoSandboxEnv, ForeignReason)
 		}
 
-		return run(opts.Args)
+		return run(opts.Args), nil
 	}
 	if opts.Disable {
 		_ = os.Setenv(NoSandboxEnv, DisabledReason)
 
-		return run(opts.Args)
+		return run(opts.Args), nil
 	}
 	binary, err := executable()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
-		return 2
+		return 0, err
 	}
 	p, err := newLaunch(opts, binary)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
-		return 2
+		return 0, err
 	}
 	if opts.DryRun {
-		_, _ = fmt.Fprintln(stdout, p.command())
-		return 0
+		_, err := fmt.Fprintln(stdout, p.command())
+		return 0, err
 	}
 	if err := p.prepare(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "tau: %v\n", err)
-		return 2
+		return 0, err
 	}
 
-	return p.run(stdout, stderr)
+	return p.run(stdin, stdout, stderr)
 }
 
 // containerMarkers are the files engines leave behind inside a container:
@@ -199,7 +192,7 @@ func containerMarkers() []string {
 }
 
 // parse consumes the launcher flags that precede tau's own.
-func parse(args []string) (Options, error) {
+func parse(args []string) Options {
 	opts := Options{host: thisHost()}
 	for len(args) > 0 {
 		arg := args[0]
@@ -213,12 +206,12 @@ func parse(args []string) (Options, error) {
 		default:
 			opts.Args = args
 
-			return opts, nil
+			return opts
 		}
 		args = args[1:]
 	}
 
-	return opts, nil
+	return opts
 }
 
 func isHelp(args []string) bool {

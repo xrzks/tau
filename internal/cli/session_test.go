@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -124,7 +125,7 @@ func TestContinueWithoutASession(t *testing.T) {
 	cliEnv(t)
 
 	code, _, stderr := once(t, "", "--continue", "again")
-	if code != 2 || !strings.Contains(stderr, "no session to continue") {
+	if code != 1 || !strings.Contains(stderr, "no session to continue") {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr)
 	}
 }
@@ -145,7 +146,7 @@ func TestContinueRefusesASessionInUse(t *testing.T) {
 	defer lock.release()
 
 	code, stdout, stderr := once(t, "", "-c", "again")
-	if code != 2 || !strings.Contains(stderr, "is open in another tau") || stdout != "" {
+	if code != 1 || !strings.Contains(stderr, "is open in another tau") || stdout != "" {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q; want the session refused", code, stdout, stderr)
 	}
 }
@@ -225,7 +226,7 @@ func TestWorkspaceSwitch(t *testing.T) {
 	if w.changes == nil || w.scratch != fsutil.ScratchDir("20261028T120000.000-1") {
 		t.Fatalf("workspace = %+v, want the resumed session's scratch and changes", w)
 	}
-	if _, err := os.Stat(filepath.Join(fsutil.SnapshotRoot(), "20261029T120000.000-2"+lockSuffix)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(fsutil.SnapshotRoot(), "20261029T120000.000-2"+lockSuffix)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("old lock: %v, want it released", err)
 	}
 }
@@ -238,11 +239,12 @@ func TestResumeFlagIsRefused(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"-r", "hi"}, "needs a terminal"},
-		{[]string{"-c", "-r", "hi"}, "pass one of them"},
+		{[]string{"--resume", "hi"}, "needs a terminal"},
+		{[]string{"-c", "--resume", "hi"}, "pass one of them"},
+		{[]string{"-r", "hi"}, "flag provided but not defined: -r"},
 	} {
 		code, stdout, stderr := once(t, "", tc.args...)
-		if code != 2 || !strings.Contains(stderr, tc.want) || stdout != "" {
+		if code != 1 || !strings.Contains(stderr, tc.want) || stdout != "" {
 			t.Fatalf("%q: exit = %d, stdout = %q, stderr = %q; want %q", tc.args, code, stdout, stderr, tc.want)
 		}
 	}

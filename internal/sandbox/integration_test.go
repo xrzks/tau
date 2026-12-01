@@ -38,7 +38,7 @@ func TestSeatbelt(t *testing.T) {
 
 			// The temporary folder is writable, so a home or a project inside it
 			// would prove nothing about what is closed. /Users/Shared is outside it.
-			root, err := os.MkdirTemp("/Users/Shared", "tau-seatbelt-")
+			root, err := os.MkdirTemp("/Users/Shared", "tau-seatbelt-") //nolint:usetesting // t.TempDir is inside the temporary folder this test must stay out of
 			if err != nil {
 				t.Skipf("no place outside the temporary folder for a home directory: %v", err)
 			}

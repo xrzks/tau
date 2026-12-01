@@ -2,6 +2,7 @@ package change
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,7 +120,7 @@ func TestRevertRestoresEachKind(t *testing.T) {
 	if get(t, mod) != "old\n" || get(t, gone) != "x\n" {
 		t.Fatal("revert did not restore the files")
 	}
-	if _, err := os.Stat(added); !os.IsNotExist(err) {
+	if _, err := os.Stat(added); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("revert left the added file")
 	}
 	if s.Len() != 0 {
@@ -278,7 +279,7 @@ func TestRevertLeavesAFileThatWasIgnored(t *testing.T) {
 	if err := s.Revert(added); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(added); !os.IsNotExist(err) {
+	if _, err := os.Stat(added); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("revert left the added file")
 	}
 }

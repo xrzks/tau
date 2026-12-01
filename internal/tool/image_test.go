@@ -384,7 +384,7 @@ func TestBoundedBufferStopsAtTheLimit(t *testing.T) {
 	if _, err := w.Write(make([]byte, 10)); err != nil {
 		t.Fatalf("exact limit: %v", err)
 	}
-	if _, err := w.Write([]byte("x")); err != errImageTooLarge {
+	if _, err := w.Write([]byte("x")); !errors.Is(err, errImageTooLarge) {
 		t.Fatalf("over limit: %v", err)
 	}
 	if w.buf.Len() != 10 {
