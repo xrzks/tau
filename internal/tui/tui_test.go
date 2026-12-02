@@ -105,6 +105,48 @@ func testModelWith(t *testing.T, p *scriptProvider) *model {
 	return m
 }
 
+// column is the screen column sub starts in within line.
+func column(line, sub string) int {
+	i := strings.Index(line, sub)
+	if i < 0 {
+		return -1
+	}
+
+	return ansi.StringWidth(line[:i])
+}
+
+// The prompt sits in its box at the foot of the screen from the start, and
+// the menu opens over it.
+func TestPromptSitsAtTheFoot(t *testing.T) {
+	m := testModel(t)
+	lines := strings.Split(viewText(m), "\n")
+	if len(lines) != 20 {
+		t.Fatalf("view is %d rows, want the screen's 20", len(lines))
+	}
+	prompt := len(lines) - 2
+	if last := promptRow(m); !strings.Contains(last, "│  > ") || !strings.HasSuffix(last, "test-model · low ") ||
+		!strings.Contains(lines[prompt-1], "╭─") || !strings.HasPrefix(lines[prompt+1], "  ╰─") {
+		t.Fatalf("view = %q, want the prompt boxed at the foot", lines)
+	}
+
+	m.opts.Catalog = testCatalog(t)
+	m.input.SetValue("/re")
+	menu := strings.Split(viewText(m), "\n")
+	if !strings.Contains(menu[prompt], "> /re") || !strings.Contains(menu[prompt-1], "╭─") ||
+		!strings.Contains(menu[prompt-4], "> /resume") ||
+		column(menu[prompt-4], "/resume") != column(menu[prompt-3], "/release") ||
+		column(menu[prompt-3], "/release") != column(menu[prompt-2], "/review") {
+		t.Fatalf("view = %q, want the menu over the box, lined up with the prompt", menu)
+	}
+
+	m.printQuestion("hi")
+	lines = strings.Split(viewText(m), "\n")
+	if last := promptRow(m); !strings.Contains(last, "│  > ") || !strings.HasSuffix(last, "test-model · low ") ||
+		!strings.HasPrefix(lines[len(lines)-1], "  ╰─") {
+		t.Fatalf("view = %q, want the prompt still at the foot after a question", lines)
+	}
+}
+
 // printed is the transcript, without styling.
 func printed(m *model) []string {
 	var out []string
@@ -607,10 +649,11 @@ func TestCommandMenuCompletes(t *testing.T) {
 	m.input.SetValue("/re")
 
 	// A skill is tagged, and the descriptions line up past the tag column.
-	// The prompt is the last row; the menu marks its choice with a › too.
+	// The prompt is the row over the box's foot; the menu over the box marks
+	// its choice with a › too.
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	prompt := len(lines) - 1
-	if !strings.HasPrefix(strings.TrimLeft(lines[prompt], " "), "> /re") || prompt < 3 {
+	prompt := len(lines) - 2
+	if !strings.Contains(lines[prompt], "│  > /re") || prompt < 4 {
 		t.Fatalf("view = %q, want the menu over the prompt", lines)
 	}
 	release, review := lines[prompt-3], lines[prompt-2]
@@ -833,25 +876,26 @@ func TestScrollHoldsTheViewUntilItReachesTheEnd(t *testing.T) {
 // not reflow the prompt.
 func TestPromptLineKeepsTheTextAndItsWidth(t *testing.T) {
 	m := testModel(t)
-	m.Update(tea.WindowSizeMsg{Width: 30, Height: 20})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
 	for i := range 50 {
 		m.print(fmt.Sprintf("line %d", i))
 	}
 	m.input.SetValue("alpha bravo\ncharlie delta echo foxtrot")
 
-	// prompt is the prompt's rows at the foot of the screen, with what was
-	// typed in them run together.
+	// prompt is the prompt's rows in the box at the foot of the screen, with
+	// what was typed in them run together.
 	prompt := func() ([]string, string) {
 		t.Helper()
 		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-		rows := lines[len(lines)-m.input.Height():]
+		rows := lines[len(lines)-1-m.input.Height() : len(lines)-1]
 		for _, row := range rows {
-			if w := ansi.StringWidth(row); w > 30 {
-				t.Fatalf("prompt row %q is %d wide, want at most the screen's 30", row, w)
+			if w := ansi.StringWidth(row); w > 40 {
+				t.Fatalf("prompt row %q is %d wide, want at most the screen's 40", row, w)
 			}
 		}
+		joined := strings.ReplaceAll(strings.Join(rows, ""), "│", "")
 
-		return rows, strings.Join(strings.Fields(strings.Join(rows, "")), "")
+		return rows, strings.Join(strings.Fields(joined), "")
 	}
 	const typed = ">alphabravocharliedeltaechofoxtrot"
 	rows, text := prompt()

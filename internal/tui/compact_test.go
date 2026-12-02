@@ -18,7 +18,9 @@ func usage(in, out int) openai.Chunk {
 func promptRow(m *model) string {
 	lines := strings.Split(viewText(m), "\n")
 
-	return lines[len(lines)-1]
+	// The last row is the box's foot; the label ends the row over it, a
+	// space short of the frame.
+	return strings.TrimSuffix(lines[len(lines)-2], " │")
 }
 
 func TestContextPercent(t *testing.T) {

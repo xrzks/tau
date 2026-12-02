@@ -40,4 +40,5 @@ func (m *model) switchSession(r Resumed, label string) {
 	m.print(noteLine(label))
 	m.printHistory(r.History)
 	m.setContext(contextTokens(r.History))
+	m.resizeInput()
 }

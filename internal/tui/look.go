@@ -122,11 +122,6 @@ func askMark() string {
 	return styleQuestionMark.Foreground(colIris).Render(strings.TrimRight(markAsk, " ")) + " "
 }
 
-// dottedRule is the rule over the prompt: a faint dotted line.
-func dottedRule(width int) string {
-	return lipgloss.NewStyle().Foreground(colOverlay).Render(strings.Repeat(".", max(1, width)))
-}
-
 // meterBar draws how full the context is, pct of 100, in width cells: dense
 // where it is used, the ramp for the cell it is part way through, and dots for
 // the rest.
