@@ -141,6 +141,9 @@ func (a *Agent) system() string {
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
 	}
+	if len(a.cfg.Tools) == 0 {
+		system = strings.TrimRight(system, "\n") + "\n\n" + noToolsNote
+	}
 	if hasClipped(a.messages) {
 		system = strings.TrimRight(system, "\n") + "\n\n" + clippedNote
 	}

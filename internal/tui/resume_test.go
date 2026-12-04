@@ -135,6 +135,18 @@ func TestPickOpensThePickerFirst(t *testing.T) {
 	}
 }
 
+// --draft leaves its text in the prompt, unsent.
+func TestDraftFillsThePromptUnsent(t *testing.T) {
+	m := testModel(t)
+	m.opts.Draft = "From a.go line 3:\n\nfoo()\n"
+	if cmd := m.start(); cmd != nil {
+		t.Fatalf("start returned %T, want nothing sent", cmd())
+	}
+	if m.input.Value() != m.opts.Draft {
+		t.Fatalf("prompt = %q, want the draft", m.input.Value())
+	}
+}
+
 func TestResumePrintsWholeConversationWithoutReview(t *testing.T) {
 	m := testModel(t)
 	m.opts.History = []openai.Message{

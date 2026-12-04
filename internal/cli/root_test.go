@@ -65,6 +65,8 @@ func TestMainHelpDescribesTau(t *testing.T) {
 		"requires DEEPSEEK_API_KEY",
 		"--continue, -c",
 		"--resume ",
+		"--no-tools",
+		"--draft string, -d string",
 		"--reasoning-effort string, -e string",
 		"default low",
 		"--no-cwd",
@@ -422,5 +424,57 @@ func TestOneShotExpandsACommand(t *testing.T) {
 	}
 	if !strings.Contains(system, "- release: cut a release\n  "+filepath.Join(home, ".agents", "skills", "release", "SKILL.md")) {
 		t.Fatalf("system prompt = %q, want the skill listed", system)
+	}
+}
+
+// --no-tools offers the model nothing to call, tells it so, and keeps the
+// launch directory read-only.
+func TestMainWithoutTools(t *testing.T) {
+	url, body := requestBody(t, "ok")
+	cliEnv(t)
+
+	code, stdout, stderr := once(t, "code\n", "--base-url", url, "--no-tools", "edit", "this")
+	if code != 0 || stdout != "ok\n" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	var req struct {
+		Tools    []json.RawMessage `json:"tools"`
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body()), &req); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if len(req.Tools) != 0 {
+		t.Fatalf("tools = %d offered, want none", len(req.Tools))
+	}
+	system := req.Messages[0].Content
+	for _, want := range []string{"No tools", "(read-only)"} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt missing %q:\n%s", want, system)
+		}
+	}
+	if strings.Contains(system, "Editing:") {
+		t.Fatalf("system prompt carries the editing rules:\n%s", system)
+	}
+}
+
+// --draft fills the prompt, so it needs one, and leaves no question to send.
+func TestDraftIsRefusedWithoutAPrompt(t *testing.T) {
+	srv := sseServer(t, "ok", func(*http.Request) { t.Error("a draft reached the provider") })
+	cliEnv(t)
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--draft", "fix this"}, "needs a terminal"},
+		{[]string{"-d", "fix this", "and", "send"}, "pass one of them"},
+	} {
+		code, stdout, stderr := once(t, "", append([]string{"--base-url", srv.URL}, tc.args...)...)
+		if code != 1 || !strings.Contains(stderr, tc.want) || stdout != "" {
+			t.Fatalf("%q: exit = %d, stdout = %q, stderr = %q; want %q", tc.args, code, stdout, stderr, tc.want)
+		}
 	}
 }

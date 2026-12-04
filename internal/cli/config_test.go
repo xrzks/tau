@@ -111,6 +111,7 @@ func TestReadOnlyParsesLikeTau(t *testing.T) {
 		{nil, false},
 		{[]string{"-ro"}, true},
 		{[]string{"-e", "high", "--read-only", "hi"}, true},
+		{[]string{"--no-tools", "hi"}, true},
 		// The question ends the options, so a dash-word in it is text.
 		{[]string{"explain", "-ro"}, false},
 		{[]string{"--", "explain", "-ro"}, false},

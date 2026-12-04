@@ -46,6 +46,8 @@ type Options struct {
 	History []openai.Message
 	// First is a question to send as soon as the prompt is up.
 	First string
+	// Draft is text left in the prompt, unsent, as it comes up.
+	Draft string
 	// Changes are the files the model changed that the user has not kept or
 	// reverted yet, or nil in a read-only session.
 	Changes *change.Set
@@ -324,8 +326,13 @@ func (m *model) start() tea.Cmd {
 	}
 	m.printHistory(m.opts.History)
 	m.setContext(contextTokens(m.opts.History))
+	if m.opts.Draft != "" {
+		m.input.SetValue(m.opts.Draft)
+	}
 	if m.opts.Pick {
-		m.input.SetValue(m.opts.First)
+		if m.opts.First != "" {
+			m.input.SetValue(m.opts.First)
+		}
 		return m.openPicker("")
 	}
 	if m.opts.First == "" {

@@ -34,6 +34,11 @@ type config struct {
 	// readOnly keeps the launch directory read-only and withholds the editing
 	// tools.
 	readOnly bool
+	// draft is text left in the prompt, unsent, as it comes up.
+	draft string
+	// noTools withholds every tool, so the model answers from the message
+	// alone; the launch directory stays read-only.
+	noTools bool
 }
 
 func (cfg *config) resolve() error {
@@ -51,6 +56,10 @@ func (cfg *config) resolve() error {
 	}
 	if cfg.continueSession && cfg.resumeSession {
 		return fmt.Errorf("--continue continues the newest session and --resume picks one: pass one of them (see tau --help)")
+	}
+
+	if cfg.draft != "" && cfg.question != "" {
+		return fmt.Errorf("--draft fills the prompt and a question is sent: pass one of them (see tau --help)")
 	}
 
 	cfg.apiKey = os.Getenv("DEEPSEEK_API_KEY")

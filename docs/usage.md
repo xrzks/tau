@@ -30,6 +30,15 @@ are listed on stderr (`tau: changed M main.go`); use git to undo them.
 
 ## Arguments
 
+`--draft <text>` opens the prompt with the text already in it, unsent, for
+editors and scripts that hand tau some context to finish the question from. It
+needs a terminal and takes no question.
+
+`--no-tools` offers the model no tools at all: it answers from what it knows and
+what the question holds, and the launch directory stays read-only. Use it for
+one-shot transformations whose output another program parses, such as
+`printf '%s' "$code" | tau --no-tools 'add type hints; reply with one code block'`.
+
 Options come before the question: its first word ends them, so
 `tau what does grep -c do` asks about `-c` rather than continuing a session.
 Put `--` in front of a question that starts with a dash: `tau -- -x means?`.

@@ -34,7 +34,7 @@ func ReadOnly(args []string) bool {
 	cmd.Writer, cmd.ErrWriter = io.Discard, io.Discard
 	readOnly := false
 	cmd.Action = func(context.Context, *cli.Command) error {
-		readOnly = cfg.readOnly
+		readOnly = cfg.readOnly || cfg.noTools
 		return nil
 	}
 	cmd.OnUsageError = func(_ context.Context, _ *cli.Command, err error, _ bool) error { return err }
@@ -88,6 +88,8 @@ func newCommand(version string, cfg *config) *cli.Command {
 			&cli.BoolFlag{Name: "resume", Destination: &cfg.resumeSession, Usage: "pick a session in this directory to continue"},
 			&cli.StringFlag{Name: "reasoning-effort", Aliases: []string{"e"}, Destination: &cfg.effort, Usage: "thinking level: low, high or max (default low; overrides TAU_REASONING_EFFORT)"},
 			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: the current directory stays read-only (implied by --no-cwd)"},
+			&cli.BoolFlag{Name: "no-tools", Destination: &cfg.noTools, Usage: "answer from the question alone: no tools, and the current directory stays read-only"},
+			&cli.StringFlag{Name: "draft", Aliases: []string{"d"}, Destination: &cfg.draft, Usage: "open the prompt with this text in it, unsent (needs a terminal)"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
 		},
@@ -114,13 +116,15 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 	})
-	opts.Tools = tool.Default(tool.Config{
-		APIKey:  cfg.apiKey,
-		BaseURL: cfg.baseURL,
-		Scratch: opts.Scratch,
-		Root:    root,
-		Ask:     ask,
-	})
+	if !cfg.noTools {
+		opts.Tools = tool.Default(tool.Config{
+			APIKey:  cfg.apiKey,
+			BaseURL: cfg.baseURL,
+			Scratch: opts.Scratch,
+			Root:    root,
+			Ask:     ask,
+		})
+	}
 	opts.Model = cfg.model
 	opts.System = cfg.system
 	opts.ReasoningEffort = cfg.effort
@@ -142,6 +146,9 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 			return fmt.Errorf("failed to read stdin: %w", err)
 		}
 		question = withInput(question, input)
+	}
+	if cfg.draft != "" && !interactive {
+		return errors.New("--draft fills the prompt, which needs a terminal (see tau --help)")
 	}
 	if !interactive && question == "" {
 		return errors.New("no question: pass one as arguments or pipe it on stdin (see tau --help)")
@@ -180,8 +187,9 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 
 	// A hidden launch directory leaves nothing to edit, and neither does one
 	// that holds $HOME, which the sandbox keeps read-only too.
-	editable := !cfg.readOnly && !hidden && fsutil.Editable(cwd)
-	if !cfg.readOnly && !hidden && !editable {
+	readOnly := cfg.readOnly || cfg.noTools
+	editable := !readOnly && !hidden && fsutil.Editable(cwd)
+	if !readOnly && !hidden && !editable {
 		notices = append(notices, "read-only: "+cwd+" holds your home directory, so tau does not write it")
 	}
 
@@ -222,13 +230,19 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 		}
 	}
 
+	// Skills are read with tools, so a session without them lists none.
+	skills := cat.Section()
+	if cfg.noTools {
+		skills = ""
+	}
+
 	agentFor := func(w *workspace) func(agent.Events, tool.Asker) *agent.Agent {
 		return func(events agent.Events, ask tool.Asker) *agent.Agent {
 			opts := agent.Config{
 				Cwd:      visible,
 				Scratch:  w.scratch,
 				Editable: editable,
-				Skills:   cat.Section(),
+				Skills:   skills,
 				Events:   events,
 				Session:  w.session,
 			}
@@ -253,6 +267,7 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 			Notices:         notices,
 			History:         history,
 			First:           question,
+			Draft:           cfg.draft,
 			Changes:         ws.changes,
 			Catalog:         cat,
 			Pick:            cfg.resumeSession,
