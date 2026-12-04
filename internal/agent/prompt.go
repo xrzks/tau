@@ -19,7 +19,7 @@ func buildSystem(base, cwd, scratch, shell string, editable bool, now time.Time)
 	runs := "bash runs here"
 	switch {
 	case cwd != "" && editable:
-		where = fmt.Sprintf("cwd: %s (writable, except .git and .env files; bash runs here)\n", cwd)
+		where = fmt.Sprintf("cwd: %s (writable, except .env files and git config and hooks; bash runs here)\n", cwd)
 		runs = "for throwaway files"
 	case cwd != "":
 		where = fmt.Sprintf("cwd: %s (read-only)\n", cwd)
@@ -45,8 +45,8 @@ const editRules = `Editing:
 - Changes land on disk at once. After your turn the user sees every file you
   changed and keeps or reverts each one. Do not paste the diff; the user sees
   it. Say in a line or two what you changed.
-- Only cwd and scratch are writable. You cannot commit: .git is read-only, and
-  so are .env files.
+- Only cwd and scratch are writable. You can commit with git when asked, but
+  not change git config or hooks. .env files are read-only.
 - Read a file before editing it.
 - Check an edit with a build or the tests when it is cheap to; say so if you
   did not.

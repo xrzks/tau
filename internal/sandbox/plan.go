@@ -33,8 +33,8 @@ type launch struct {
 	// scratch directories, the temporary directories, the caches it shares with
 	// the host, and the launch directory when it is editable.
 	Writable []string
-	// Project is the launch directory when it is writable, whose .git and .env
-	// files stay protected; empty otherwise.
+	// Project is the launch directory when it is writable, whose .env files
+	// and git config and hooks stay protected; empty otherwise.
 	Project string
 	// Creatable are directories tau may create but not otherwise change: the
 	// parents of a shared cache that a fresh machine does not have yet, such as
@@ -96,8 +96,8 @@ func newLaunch(opts Options, binary string) (*launch, error) {
 		Args:    opts.Args,
 		Extra:   os.Getenv("TAU_SANDBOX_PROFILE"),
 		Env: []string{
-			// The launch directory is read-only, so Git must not try to refresh
-			// its index.
+			// A read such as git status must not take the index lock, which
+			// would race the user's own git.
 			"GIT_OPTIONAL_LOCKS=0",
 			// The profile the launcher sets is the one boundary tau can vouch for.
 			SandboxedEnv + "=1",

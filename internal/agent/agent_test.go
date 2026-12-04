@@ -204,7 +204,7 @@ func TestSystemPromptNamesCwdAndScratch(t *testing.T) {
 
 func TestSystemPromptForEditing(t *testing.T) {
 	got := buildSystem("base", "/project", "/scratch", "bash", true, time.Now())
-	for _, want := range []string{"cwd: /project (writable", "Editing:", "keeps or reverts", ".git is read-only"} {
+	for _, want := range []string{"cwd: /project (writable", "Editing:", "keeps or reverts", "You can commit"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("system prompt lacks %q:\n%s", want, got)
 		}

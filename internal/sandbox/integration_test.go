@@ -51,6 +51,9 @@ func TestSeatbelt(t *testing.T) {
 			putFile(t, filepath.Join(f.home, "home-file"), "the user's own file\n")
 			putFile(t, filepath.Join(f.cwd, "notes.txt"), "project file\n")
 			putFile(t, filepath.Join(f.cwd, ".git", "HEAD"), "ref: refs/heads/main\n")
+			putFile(t, filepath.Join(f.cwd, ".git", "config"), "[core]\n")
+			putFile(t, filepath.Join(f.cwd, ".git", "hooks", "pre-commit"), "#!/bin/sh\n")
+			putFile(t, filepath.Join(f.cwd, ".git", "modules", "lib", "config"), "[core]\n")
 			putFile(t, filepath.Join(f.cwd, "sub", ".git"), "gitdir: elsewhere\n")
 			putFile(t, filepath.Join(f.cwd, ".env"), "SECRET=1\n")
 			putFile(t, filepath.Join(f.cwd, "web", ".env.local"), "SECRET=1\n")
@@ -96,10 +99,26 @@ printf new > new-file
 mkdir new-directory
 mv new-file new-directory/moved
 rm new-directory/moved
-# ...except its git directories and .env files, at any depth.
-blocked sh -c 'printf x > .git/HEAD'
-blocked mkdir .git/refs
-blocked rm .git/HEAD
+# Git may commit: objects, refs, the index and the logs are writable...
+printf x > .git/HEAD
+mkdir -p .git/refs/heads/config
+printf x > .git/refs/heads/config/hooks
+rm .git/HEAD
+# ...but not what git runs or follows outside the sandbox: the .git entry, its
+# config, hooks and commondir, of submodules too. Nor .env files, at any depth.
+blocked sh -c 'printf x >> .git/config'
+blocked sh -c 'printf x > .git/config.lock'
+blocked sh -c 'printf x > .git/config.worktree'
+blocked sh -c 'printf x > .git/commondir'
+blocked sh -c 'printf x > .git/hooks/pre-commit'
+blocked sh -c 'printf x > .git/hooks/post-checkout'
+blocked rm .git/hooks/pre-commit
+blocked mv .git/hooks .git/old-hooks
+blocked sh -c 'printf x >> .git/modules/lib/config'
+blocked mkdir -p .git/worktrees/w/hooks
+blocked mv .git .git-moved
+mkdir fresh
+blocked mkdir fresh/.git
 blocked sh -c 'printf x > sub/.git'
 blocked sh -c 'printf x >> .env'
 blocked rm .env

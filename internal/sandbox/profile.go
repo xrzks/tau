@@ -14,8 +14,11 @@ var devices = []string{
 // profile renders the Seatbelt profile. It guards against accidental writes and,
 // under --no-cwd, against reading the launch directory: the rest of the
 // filesystem, the network, processes and the environment are the host's. In a
-// writable launch directory, the .git directories and .env files stay closed:
-// git is the user's way back, and .env files hold secrets no snapshot keeps.
+// writable launch directory, tau may commit, but what git runs or follows when
+// the user runs it outside the sandbox stays closed: the .git entry itself, so
+// it cannot be swapped for a pointer elsewhere, and the config, hooks and
+// commondir inside, of submodules and worktrees too. .env files stay closed as
+// well: they hold secrets no snapshot keeps.
 // Seatbelt lets the last matching rule win, which is how a cache inside a hidden
 // directory stays readable.
 func (p *launch) profile() string {
@@ -39,8 +42,10 @@ func (p *launch) profile() string {
 	}
 	if p.Project != "" {
 		root := regexQuote(p.Project)
-		rule("(deny file-write* (regex %s) (regex %s))",
-			quote("^"+root+`/(.*/)?\.git(/|$)`), quote("^"+root+`/(.*/)?\.env[^/]*$`))
+		rule("(deny file-write* (regex %s) (regex %s) (regex %s))",
+			quote("^"+root+`/(.*/)?\.git$`),
+			quote("^"+root+`/(.*/)?\.git/((modules|worktrees)/.*/)?(config[^/]*|commondir|hooks(/.*)?)$`),
+			quote("^"+root+`/(.*/)?\.env[^/]*$`))
 	}
 	if len(p.Hidden) > 0 {
 		rule("(deny file-read-data %s)", subpaths(p.Hidden))
