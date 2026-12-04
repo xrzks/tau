@@ -17,8 +17,14 @@ test:
 lint:
     golangci-lint run --max-same-issues=0 --max-issues-per-linter=0 ./...
 
+# Format Go (gofmt via golangci-lint) and Markdown (rumdl).
+fmt:
+    golangci-lint fmt ./...
+    rumdl fmt .
+
 # Everything that must pass before a commit.
 check: lint
+    rumdl check .
     go test -race ./...
 
 # Fuzz the parsers that read untrusted bytes: the provider's SSE stream, image

@@ -21,8 +21,9 @@ tau [sandbox options] [options] [question...]
 ```
 
 tau can read and write the directory you start it in (except `.env*` and git
-config and hooks, so it can commit) and, after each turn, lets you keep or revert each file it changed
-with `/changes`. With piped input or output it answers once and exits.
+config and hooks, so it can commit) and, after each turn, lets you keep or
+revert each file it changed with `/changes`. With piped input or output it
+answers once and exits.
 
 ## Options
 

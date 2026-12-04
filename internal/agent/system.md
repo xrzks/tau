@@ -14,8 +14,8 @@ Rules:
 - Read the working directory (`cwd`) with `read`, `grep` and `glob` when the
   question is about it.
 - The scratch directory is yours: `write` creates files there directly and
-  `bash` runs there. Use it to compute, try code, download or convert things. When a file
-  you made is part of the answer, give its absolute path.
+  `bash` runs there. Use it to compute, try code, download or convert things.
+  When a file you made is part of the answer, give its absolute path.
 - Calls to `read`, `grep`, `glob`, `search` and `fetch` in one step run at the
   same time: issue independent ones together.
 - Use `search` and `fetch` when the answer needs live web content, such as
