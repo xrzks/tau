@@ -90,6 +90,7 @@ func newCommand(version string, cfg *config) *cli.Command {
 			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: the current directory stays read-only (implied by --no-cwd)"},
 			&cli.BoolFlag{Name: "no-tools", Destination: &cfg.noTools, Usage: "answer from the question alone: no tools, and the current directory stays read-only"},
 			&cli.BoolFlag{Name: "web", Destination: &cfg.web, Usage: "answer from the web: only the search and fetch tools, and the current directory stays read-only"},
+			&cli.BoolFlag{Name: "math", Destination: &cfg.math, Usage: "write the LaTeX in a piped answer as Unicode text, for programs that render its Markdown"},
 			&cli.StringFlag{Name: "draft", Aliases: []string{"d"}, Destination: &cfg.draft, Usage: "open the prompt with this text in it, unsent (needs a terminal)"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
@@ -319,7 +320,7 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 		_, _ = fmt.Fprintf(stderr, "tau: %s\n", n)
 	}
 
-	sink, finish := onceSink(stdout, stderr)
+	sink, finish := onceSink(stdout, stderr, cfg.math)
 	// There is no prompt to draw a form in, so the ask tool is withheld.
 	err = agentFor(ws)(sink, nil).Run(ctx, question)
 	outputErr := finish()

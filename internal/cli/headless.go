@@ -13,6 +13,7 @@ import (
 	"github.com/xrzks/tau/internal/agent"
 	"github.com/xrzks/tau/internal/openai"
 	"github.com/xrzks/tau/internal/text"
+	"github.com/xrzks/tau/internal/tui"
 )
 
 // onceWriter is the sink for a one-shot answer: the answer on stdout, and on
@@ -33,6 +34,8 @@ type onceWriter struct {
 	// next text starts a paragraph of its own.
 	parted    bool
 	outputErr error
+	// math rewrites the answer's LaTeX as Unicode on its way out, or is nil.
+	math *tui.MathStream
 }
 
 var _ agent.Sink = (*onceWriter)(nil)
@@ -40,13 +43,19 @@ var _ agent.Sink = (*onceWriter)(nil)
 // onceSink returns the event sink for a one-shot answer plus a finish function
 // that terminates the answer with a newline so it does not run into the shell
 // prompt.
-func onceSink(stdout, stderr io.Writer) (agent.Events, func() error) {
+func onceSink(stdout, stderr io.Writer, math bool) (agent.Events, func() error) {
 	w := &onceWriter{out: bufio.NewWriter(stdout), stderr: stderr, newline: true, width: terminalWidth(stderr)}
+	if math {
+		w.math = &tui.MathStream{}
+	}
 	w.status("thinking")
 	sink := func(e agent.Event) { e.Present(w) }
 
 	finish := func() error {
 		w.clearStatus()
+		if w.math != nil {
+			w.write(w.math.Flush())
+		}
 		if w.wrote && !w.newline {
 			w.write("\n")
 		}
@@ -104,6 +113,16 @@ func (w *onceWriter) write(text string) {
 	}
 }
 
+// answer writes answer text, rewriting its math when asked to.
+func (w *onceWriter) answer(text string) {
+	if w.math != nil {
+		text = w.math.Write(text)
+	}
+	if text != "" {
+		w.write(text)
+	}
+}
+
 // Text writes answer text. Stdout may be a terminal too, so the model's control
 // characters are dropped on the way.
 func (w *onceWriter) Text(chunk string) {
@@ -117,12 +136,12 @@ func (w *onceWriter) Text(chunk string) {
 		// as it is at the prompt, not the start of the answer's first line.
 		w.parted = false
 		if w.newline {
-			w.write("\n")
+			w.answer("\n")
 		} else {
-			w.write("\n\n")
+			w.answer("\n\n")
 		}
 	}
-	w.write(chunk)
+	w.answer(chunk)
 	w.wrote, w.newline = true, strings.HasSuffix(chunk, "\n")
 }
 

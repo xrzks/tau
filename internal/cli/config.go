@@ -42,6 +42,8 @@ type config struct {
 	// web offers only the search and fetch tools; the launch directory stays
 	// read-only.
 	web bool
+	// math rewrites the LaTeX in a piped answer as Unicode.
+	math bool
 }
 
 func (cfg *config) resolve() error {

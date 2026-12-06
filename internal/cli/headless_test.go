@@ -54,7 +54,7 @@ func TestOnceSinkIsQuietOffATerminal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			sink, finish := onceSink(&stdout, &stderr)
+			sink, finish := onceSink(&stdout, &stderr, false)
 			for _, e := range tc.events {
 				sink(e)
 			}
@@ -79,7 +79,7 @@ func TestOnceSinkSeparatesTextAroundCalls(t *testing.T) {
 		{"Let me check the file.\n", "Let me check the file.\n\nIt exports Foo.\n"},
 	} {
 		var stdout, stderr bytes.Buffer
-		sink, finish := onceSink(&stdout, &stderr)
+		sink, finish := onceSink(&stdout, &stderr, false)
 		sink(agent.Event{Kind: agent.EventText, Text: tc.before})
 		sink(agent.Event{Kind: agent.EventCall, Call: call})
 		sink(agent.Event{Kind: agent.EventCall, Call: agent.Call{Part: call.Part}})
@@ -96,7 +96,7 @@ func TestOnceSinkSeparatesTextAroundCalls(t *testing.T) {
 
 func TestOnceSinkDropsControlCharacters(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	sink, finish := onceSink(&stdout, &stderr)
+	sink, finish := onceSink(&stdout, &stderr, false)
 	sink(agent.Event{Kind: agent.EventText, Text: "a\x1b]52;c;eA==\x07b"})
 	sink(agent.Event{Kind: agent.EventNotice, Notice: agent.Notice{Text: "bad\x1b[2Jnews"}})
 	if err := finish(); err != nil {

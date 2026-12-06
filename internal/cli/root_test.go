@@ -329,7 +329,7 @@ func TestOnceSinkReturnsFirstOutputError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeErr := errors.New("first output error")
 			stdout := &failingWriter{writesBeforeFailure: tc.writesBeforeFailure, err: writeErr}
-			sink, finish := onceSink(stdout, io.Discard)
+			sink, finish := onceSink(stdout, io.Discard, false)
 			sink(agent.Event{Kind: agent.EventText, Text: tc.text})
 			if err := finish(); !errors.Is(err, writeErr) {
 				t.Fatalf("finish() = %v, want %v", err, writeErr)
