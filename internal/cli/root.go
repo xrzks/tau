@@ -34,7 +34,7 @@ func ReadOnly(args []string) bool {
 	cmd.Writer, cmd.ErrWriter = io.Discard, io.Discard
 	readOnly := false
 	cmd.Action = func(context.Context, *cli.Command) error {
-		readOnly = cfg.readOnly || cfg.noTools
+		readOnly = cfg.readOnly || cfg.noTools || cfg.web
 		return nil
 	}
 	cmd.OnUsageError = func(_ context.Context, _ *cli.Command, err error, _ bool) error { return err }
@@ -89,6 +89,7 @@ func newCommand(version string, cfg *config) *cli.Command {
 			&cli.StringFlag{Name: "reasoning-effort", Aliases: []string{"e"}, Destination: &cfg.effort, Usage: "thinking level: low, high or max (default low; overrides TAU_REASONING_EFFORT)"},
 			&cli.BoolFlag{Name: "read-only", Aliases: []string{"ro"}, Destination: &cfg.readOnly, Usage: "answer only: the current directory stays read-only (implied by --no-cwd)"},
 			&cli.BoolFlag{Name: "no-tools", Destination: &cfg.noTools, Usage: "answer from the question alone: no tools, and the current directory stays read-only"},
+			&cli.BoolFlag{Name: "web", Destination: &cfg.web, Usage: "answer from the web: only the search and fetch tools, and the current directory stays read-only"},
 			&cli.StringFlag{Name: "draft", Aliases: []string{"d"}, Destination: &cfg.draft, Usage: "open the prompt with this text in it, unsent (needs a terminal)"},
 			&cli.StringFlag{Name: "model", Destination: &cfg.model, Usage: "DeepSeek model (default deepseek-flash; overrides TAU_MODEL)"},
 			&cli.StringFlag{Name: "base-url", Destination: &cfg.baseURL, Usage: "advanced: override the DeepSeek API base URL for chat, search and fetch (default https://api.deepseek.com; overrides TAU_BASE_URL)"},
@@ -116,14 +117,19 @@ func newAgent(cfg config, opts agent.Config, ask tool.Asker) *agent.Agent {
 		APIKey:  cfg.apiKey,
 		BaseURL: cfg.baseURL,
 	})
-	if !cfg.noTools {
-		opts.Tools = tool.Default(tool.Config{
-			APIKey:  cfg.apiKey,
-			BaseURL: cfg.baseURL,
-			Scratch: opts.Scratch,
-			Root:    root,
-			Ask:     ask,
-		})
+	tc := tool.Config{
+		APIKey:  cfg.apiKey,
+		BaseURL: cfg.baseURL,
+		Scratch: opts.Scratch,
+		Root:    root,
+		Ask:     ask,
+	}
+	switch {
+	case cfg.web:
+		opts.Tools = tool.Web(tc)
+		opts.WebOnly = true
+	case !cfg.noTools:
+		opts.Tools = tool.Default(tc)
 	}
 	opts.Model = cfg.model
 	opts.System = cfg.system
@@ -187,7 +193,7 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 
 	// A hidden launch directory leaves nothing to edit, and neither does one
 	// that holds $HOME, which the sandbox keeps read-only too.
-	readOnly := cfg.readOnly || cfg.noTools
+	readOnly := cfg.readOnly || cfg.noTools || cfg.web
 	editable := !readOnly && !hidden && fsutil.Editable(cwd)
 	if !readOnly && !hidden && !editable {
 		notices = append(notices, "read-only: "+cwd+" holds your home directory, so tau does not write it")
@@ -230,9 +236,9 @@ func run(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Wri
 		}
 	}
 
-	// Skills are read with tools, so a session without them lists none.
+	// Skills are read with read, so a session without it lists none.
 	skills := cat.Section()
-	if cfg.noTools {
+	if cfg.noTools || cfg.web {
 		skills = ""
 	}
 

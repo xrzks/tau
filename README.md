@@ -34,6 +34,7 @@ answers once and exits.
 | `--reasoning-effort <level>` | `-e`  | thinking level: `low`, `high` or `max` (default: `low`, or `TAU_REASONING_EFFORT`) |
 | `--read-only`                | `-ro` | answer only: the launch directory stays read-only (implied by `--no-cwd`)          |
 | `--no-tools`                 |       | answer from the question alone, with no tools; implies `-ro`                       |
+| `--web`                      |       | answer from the web, with only the `search` and `fetch` tools; implies `-ro`       |
 | `--draft <text>`             | `-d`  | open the prompt with `<text>` in it, unsent, to edit before sending                |
 | `--model <name>`             |       | DeepSeek model (default: `deepseek-flash`, or `TAU_MODEL`)                         |
 | `--base-url <url>`           |       | DeepSeek API base URL (default: `https://api.deepseek.com`, or `TAU_BASE_URL`)     |

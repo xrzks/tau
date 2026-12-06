@@ -61,6 +61,11 @@ func Default(cfg Config) Tools {
 	}
 }
 
+// Web returns only the tools that look things up on the web.
+func Web(cfg Config) Tools {
+	return Tools{Search{cfg}, Fetch{cfg}}
+}
+
 // Schemas returns the tool schemas in the order they were declared, leaving out
 // the tools the session withholds: the model is not offered what it cannot run.
 func (ts Tools) Schemas() []openai.Schema {

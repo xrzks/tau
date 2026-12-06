@@ -24,8 +24,11 @@ type Provider interface {
 type Config struct {
 	Provider Provider
 	Tools    tool.Tools
-	Model    string
-	System   string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
+	// WebOnly reports that Tools holds only the web tools, which the system
+	// prompt then says.
+	WebOnly bool
+	Model   string
+	System  string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
 	// Skills is the system prompt's list of the user's skills, or empty.
 	Skills string
 	// Cwd is the directory the model may read, or empty when it is hidden.
@@ -141,8 +144,11 @@ func (a *Agent) system() string {
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
 	}
-	if len(a.cfg.Tools) == 0 {
+	switch {
+	case len(a.cfg.Tools) == 0:
 		system = strings.TrimRight(system, "\n") + "\n\n" + noToolsNote
+	case a.cfg.WebOnly:
+		system = strings.TrimRight(system, "\n") + "\n\n" + webOnlyNote
 	}
 	if hasClipped(a.messages) {
 		system = strings.TrimRight(system, "\n") + "\n\n" + clippedNote

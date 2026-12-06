@@ -39,6 +39,9 @@ type config struct {
 	// noTools withholds every tool, so the model answers from the message
 	// alone; the launch directory stays read-only.
 	noTools bool
+	// web offers only the search and fetch tools; the launch directory stays
+	// read-only.
+	web bool
 }
 
 func (cfg *config) resolve() error {
@@ -56,6 +59,10 @@ func (cfg *config) resolve() error {
 	}
 	if cfg.continueSession && cfg.resumeSession {
 		return fmt.Errorf("--continue continues the newest session and --resume picks one: pass one of them (see tau --help)")
+	}
+
+	if cfg.noTools && cfg.web {
+		return fmt.Errorf("--no-tools offers no tools and --web the web ones: pass one of them (see tau --help)")
 	}
 
 	if cfg.draft != "" && cfg.question != "" {

@@ -66,6 +66,7 @@ func TestMainHelpDescribesTau(t *testing.T) {
 		"--continue, -c",
 		"--resume ",
 		"--no-tools",
+		"--web ",
 		"--draft string, -d string",
 		"--reasoning-effort string, -e string",
 		"default low",
@@ -451,6 +452,47 @@ func TestMainWithoutTools(t *testing.T) {
 	}
 	system := req.Messages[0].Content
 	for _, want := range []string{"No tools", "(read-only)"} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt missing %q:\n%s", want, system)
+		}
+	}
+	if strings.Contains(system, "Editing:") {
+		t.Fatalf("system prompt carries the editing rules:\n%s", system)
+	}
+}
+
+// --web offers the model only search and fetch, tells it so, and keeps the
+// launch directory read-only.
+func TestMainWebOnly(t *testing.T) {
+	url, body := requestBody(t, "go 1.27")
+	cliEnv(t)
+
+	code, stdout, stderr := once(t, "", "--base-url", url, "--web", "latest", "go")
+	if code != 0 || stdout != "go 1.27\n" {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	var req struct {
+		Tools []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body()), &req); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	var names []string
+	for _, tl := range req.Tools {
+		names = append(names, tl.Function.Name)
+	}
+	if strings.Join(names, ",") != "search,fetch" {
+		t.Fatalf("tools = %q, want search and fetch", names)
+	}
+	system := req.Messages[0].Content
+	for _, want := range []string{"Web only", "(read-only)"} {
 		if !strings.Contains(system, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, system)
 		}
