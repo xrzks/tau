@@ -11,6 +11,9 @@ import (
 //go:embed system.md
 var systemMD string // the embedded system prompt
 
+//go:embed system_web.md
+var systemWebMD string // the embedded system prompt of a web-only session
+
 // buildSystem prepends the run preamble to base: where the model may read and
 // write, and what it runs on. An editing session gets the editing rules
 // appended.
@@ -54,12 +57,18 @@ const editRules = `Editing:
   changes. A file sent back with a note is still as you left it; revise it.
 `
 
+// buildWebSystem prepends the date to base: a web-only session has no
+// directories, shell or files to describe.
+func buildWebSystem(base string, now time.Time) string {
+	return fmt.Sprintf("date: %s\n\n%s", now.Format("2006-01-02"), base)
+}
+
 // noToolsNote overrides the tool rules of the system prompt when the session
 // offers no tools.
 const noToolsNote = `No tools: the user started tau with --no-tools, so this session has none, whatever the rules above say. Answer from what you know and what the message holds, and follow its instructions on the shape of the answer exactly.`
 
-// webOnlyNote overrides the tool rules of the system prompt when the session
-// offers only the web tools.
+// webOnlyNote overrides the tool rules of a system prompt from
+// TAU_SYSTEM_PROMPT_FILE when the session offers only the web tools.
 const webOnlyNote = `Web only: the user started tau with --web, so this session has only ` + "`search`" + ` and ` + "`fetch`" + `, whatever the rules above say. Look things up when the answer needs current or exact facts, and cite the URL an answer rests on.`
 
 // clippedNote tells the model that a continued conversation holds tool

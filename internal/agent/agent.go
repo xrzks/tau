@@ -24,8 +24,8 @@ type Provider interface {
 type Config struct {
 	Provider Provider
 	Tools    tool.Tools
-	// WebOnly reports that Tools holds only the web tools, which the system
-	// prompt then says.
+	// WebOnly reports that Tools holds only the web tools: the system prompt
+	// describes just those, with no directories or shell.
 	WebOnly bool
 	Model   string
 	System  string // system.md contents; TAU_SYSTEM_PROMPT_FILE may have replaced it
@@ -83,6 +83,9 @@ func New(cfg Config) *Agent {
 	}
 	if cfg.System == "" {
 		cfg.System = systemMD
+		if cfg.WebOnly {
+			cfg.System = systemWebMD
+		}
 	}
 
 	return &Agent{
@@ -140,14 +143,19 @@ func (a *Agent) turnNotice(err error) {
 // base prompt, the user's skills, and, while the history holds tool results a
 // transcript shortened, the note that says so.
 func (a *Agent) system() string {
-	system := buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Editable, time.Now())
+	var system string
+	if a.cfg.WebOnly {
+		system = buildWebSystem(a.cfg.System, time.Now())
+	} else {
+		system = buildSystem(a.cfg.System, a.cfg.Cwd, a.cfg.Scratch, tool.Shell(), a.cfg.Editable, time.Now())
+	}
 	if a.cfg.Skills != "" {
 		system = strings.TrimRight(system, "\n") + "\n\n" + a.cfg.Skills
 	}
 	switch {
 	case len(a.cfg.Tools) == 0:
 		system = strings.TrimRight(system, "\n") + "\n\n" + noToolsNote
-	case a.cfg.WebOnly:
+	case a.cfg.WebOnly && a.cfg.System != systemWebMD:
 		system = strings.TrimRight(system, "\n") + "\n\n" + webOnlyNote
 	}
 	if hasClipped(a.messages) {

@@ -492,13 +492,13 @@ func TestMainWebOnly(t *testing.T) {
 		t.Fatalf("tools = %q, want search and fetch", names)
 	}
 	system := req.Messages[0].Content
-	for _, want := range []string{"Web only", "(read-only)"} {
-		if !strings.Contains(system, want) {
-			t.Fatalf("system prompt missing %q:\n%s", want, system)
-		}
+	if !strings.Contains(system, "Your only tools are `search`") {
+		t.Fatalf("system prompt does not describe the web tools:\n%s", system)
 	}
-	if strings.Contains(system, "Editing:") {
-		t.Fatalf("system prompt carries the editing rules:\n%s", system)
+	for _, absent := range []string{"cwd:", "scratch:", "bash", "Editing:", "Web only"} {
+		if strings.Contains(system, absent) {
+			t.Fatalf("system prompt carries %q:\n%s", absent, system)
+		}
 	}
 }
 
