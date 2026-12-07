@@ -13,14 +13,12 @@ func usage(in, out int) openai.Chunk {
 	return openai.Chunk{Usage: &openai.Usage{In: in, Out: out}}
 }
 
-// promptRow is the last row of the screen: the prompt with the session at its
-// end.
+// promptRow is the prompt's last row, with the session at its end: the row
+// over the rule at the foot of the screen.
 func promptRow(m *model) string {
 	lines := strings.Split(viewText(m), "\n")
 
-	// The last row is the box's foot; the label ends the row over it, a
-	// space short of the frame.
-	return strings.TrimSuffix(lines[len(lines)-2], " │")
+	return lines[len(lines)-2]
 }
 
 func TestContextPercent(t *testing.T) {

@@ -137,20 +137,12 @@ func (m *model) viewportHeight() int {
 	return max(0, m.screenHeight()-lipgloss.Height(m.bottomView()))
 }
 
-// promptBox is the prompt in its box.
+// promptBox is the prompt as a bar across the screen, between two rules, with
+// the session at the end of its last line.
 func (m *model) promptBox() string {
-	width := m.promptWidth() + 1
-	lines := strings.Split(m.inputBox(), "\n")
-	for i, line := range lines {
-		if pad := width - ansi.StringWidth(line); pad > 0 {
-			lines[i] = line + strings.Repeat(" ", pad)
-		}
-	}
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colHighlightHigh).
-		Render(strings.Join(lines, "\n"))
-	pad := strings.Repeat(" ", gutter)
+	rule := lipgloss.NewStyle().Foreground(colHighlightHigh).Render(strings.Repeat("─", max(1, m.width)))
 
-	return pad + strings.ReplaceAll(box, "\n", "\n"+pad)
+	return rule + "\n" + m.inputBox() + "\n" + rule
 }
 
 // screen draws the whole window: the transcript over the prompt and its
@@ -307,12 +299,11 @@ func elapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", s/60, s%60)
 }
 
-// promptWidth is the columns the prompt, its padding and its label take inside
-// its box. The box spans the transcript's gutters. The label ends a column
-// short of the frame, so one column less leaves the box as much room after it
-// as before the prompt.
+// promptWidth is the columns the prompt, its padding and its label take. The
+// label is followed by a space, so one column less leaves as much room after it
+// as the gutter before the prompt.
 func (m *model) promptWidth() int {
-	return max(1, max(1, m.width)-2*gutter-3)
+	return max(1, max(1, m.width)-1)
 }
 
 // inputBox is the prompt, set in on its padding, with the model and its
