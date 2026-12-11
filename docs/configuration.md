@@ -21,13 +21,13 @@ Flags override the environment, which overrides the defaults.
 
 ## Context
 
-The end of the prompt shows how full the context is, as a share of the
-model's context window: the prompt tokens and the completion tokens of the
-latest step, as the provider reported them, so it follows the conversation
-step by step. It is hidden until the model has answered once, comes back with
-a continued or resumed conversation from the usage its transcript recorded,
-and is drawn as a warning from 80%. It measures against the million tokens
-DeepSeek gives its current models, `deepseek-flash` and `deepseek-v4-pro`.
+The end of the prompt shows how full the context is, as a share of the model's
+context window: the prompt tokens and the completion tokens of the latest step,
+as the provider reported them, so it follows the conversation step by step. It
+is hidden until the model has answered once, comes back with a continued or
+resumed conversation from the usage its transcript recorded, and is drawn as a
+warning from 80%. It measures against the million tokens DeepSeek gives its
+current models, `deepseek-flash` and `deepseek-v4-pro`.
 
 ## Advanced: custom endpoints
 
@@ -52,31 +52,30 @@ reported as a notice, and a run only fails when the retries do.
   emphasis, inline and fenced code, lists, quotes, rules, tables, links and
   images, with HTML reduced to its text. Questions stay literal. A one-shot
   answer on stdout is the model's Markdown as written.
-- LaTeX math in an answer is rendered as Unicode. A formula inside a line,
-  `$…$` or `\(…\)`, becomes one line of text (`$x^2 \leq \frac{a}{2}$` reads
+- LaTeX math in an answer is rendered as Unicode. A formula inside a line, `$…$`
+  or `\(…\)`, becomes one line of text (`$x^2 \leq \frac{a}{2}$` reads
   `x² ≤ a/2`). One set on lines of its own, `$$…$$` or `\[…\]`, is laid out in
   two dimensions: fractions stack, a sum takes its limits above and below, and
-  matrices, `cases` and `aligned` rows line up in columns between delimiters
-  as tall as they are. A `$` opens a formula only before a non-space and
-  closes one only after a non-space and before no digit, so `$5 and $10` stays
-  text; `\$` is a plain dollar sign, and code is left alone. A formula still
-  streaming in shows as written until its end arrives.
+  matrices, `cases` and `aligned` rows line up in columns between delimiters as
+  tall as they are. A `$` opens a formula only before a non-space and closes one
+  only after a non-space and before no digit, so `$5 and $10` stays text; `\$`
+  is a plain dollar sign, and code is left alone. A formula still streaming in
+  shows as written until its end arrives.
 - Control characters other than line feeds and tabs are dropped from what the
   model writes, tool summaries, notices and the diffs `/changes` shows, at the
   prompt and on stdout alike: an escape sequence in them, such as one picked up
   from a fetched page, would otherwise drive your terminal.
 - Text the model writes before it calls a tool is printed ahead of the final
   answer, as a paragraph of its own, so nothing it said is lost; the system
-  prompt asks it not to narrate.
-  Each tool call is added to the conversation as it starts, as its name and
-  one-line summary cut to the terminal's width; consecutive calls form one
-  block, set off from the text around it by a blank line. Their results are
-  not shown.
+  prompt asks it not to narrate. Each tool call is added to the conversation as
+  it starts, as its name and one-line summary cut to the terminal's width;
+  consecutive calls form one block, set off from the text around it by a blank
+  line. Their results are not shown.
 - `internal/agent` runs one step at a time: stream a generation, then run the
   tool calls. A run of consecutive calls that change nothing — `read`, `grep`,
   `glob`, `search` and `fetch` — executes at once, eight at a time, and their
-  results still enter the transcript in call order; `edit`, `write`, `bash`
-  and `ask` run one by one. It stops at 200 steps.
+  results still enter the transcript in call order; `edit`, `write`, `bash` and
+  `ask` run one by one. It stops at 200 steps.
 - `grep` and `glob` run ripgrep (`rg --json`, `rg --files`) with `--no-config`,
   so they honour `.gitignore` and skip hidden files. They are only offered when
   `rg` is on `PATH`. `grep` returns `path:line:col: text` rows, 100 by default
@@ -87,9 +86,9 @@ reported as a notice, and a run only fails when the retries do.
   `write` write files directly, under the launch directory or in scratch; a
   relative path is relative to the launch directory, or to scratch in a
   read-only session, where they refuse anything outside scratch. `edit` gives
-  text written with `\n` the `\r\n` endings of a file that uses them
-  throughout, and so does `write`; a file that mixes the two is written as
-  given. Neither writes a `.env*` file or anything in a `.git` directory.
+  text written with `\n` the `\r\n` endings of a file that uses them throughout,
+  and so does `write`; a file that mixes the two is written as given. Neither
+  writes a `.env*` file or anything in a `.git` directory.
 - Tool output is capped at 64 KiB, keeping the head and tail. Tool calls time
   out after 120 s; `bash` can override that per call with `timeout_ms`, clamped
   to one second up to ten minutes. A stream that goes silent for 90 s is dropped
@@ -110,14 +109,14 @@ reported as a notice, and a run only fails when the retries do.
   `/changes`. The snapshots that make that possible skip a launch directory with
   more than 20 000 files, and give up on one that takes over 30 s to record.
 - Nothing is summarized behind your back. `/compact [focus]` summarizes the
-  conversation when you ask: the model, offered no tools, writes down the
-  goal, the decisions, the files touched and the open threads, steered by the
-  focus when one is given, and that summary replaces the conversation, so the
-  next question continues from it. The screen and the changes waiting for
-  `/changes` are left as they are. A conversation too long to summarize whole
-  is offered again with its tool results cut to their head and tail, then
-  without its oldest questions, and the summary says what was left out. Typed
-  during a run, `/compact` waits for the run to end, and what is typed while
-  it compacts waits for the summary. A conversation that outgrows the model's
-  context ends its run with `the conversation is full; /compact summarizes
-  it, /new starts a fresh one`.
+  conversation when you ask: the model, offered no tools, writes down the goal,
+  the decisions, the files touched and the open threads, steered by the focus
+  when one is given, and that summary replaces the conversation, so the next
+  question continues from it. The screen and the changes waiting for `/changes`
+  are left as they are. A conversation too long to summarize whole is offered
+  again with its tool results cut to their head and tail, then without its
+  oldest questions, and the summary says what was left out. Typed during a run,
+  `/compact` waits for the run to end, and what is typed while it compacts waits
+  for the summary. A conversation that outgrows the model's context ends its run
+  with
+  `the conversation is full; /compact summarizes it, /new starts a fresh one`.

@@ -3,8 +3,8 @@
 Its tools are `bash` (run in the launch directory), `read`, `grep` and `glob`
 (through ripgrep, when it is installed), `edit` and `write`, `search` and
 `fetch` against the DeepSeek web APIs, and `ask`, which puts a clarifying
-question to you as a small form. To show it an image, give it the path of a
-PNG or JPEG and ask it to read it.
+question to you as a small form. To show it an image, give it the path of a PNG
+or JPEG and ask it to read it.
 
 ## While it works
 
@@ -40,20 +40,20 @@ one-shot transformations whose output another program parses, such as
 `printf '%s' "$code" | tau --no-tools 'add type hints; reply with one code block'`.
 
 `--web` offers only `search` and `fetch`: the model can look things up but not
-run commands or read files, and the launch directory stays read-only. Combine
-it with `--no-cwd` for a lookup that sees nothing local, as a launcher would:
+run commands or read files, and the launch directory stays read-only. Combine it
+with `--no-cwd` for a lookup that sees nothing local, as a launcher would:
 `echo 'latest go release' | tau --no-cwd --web`.
 
 `--math` writes the LaTeX in a piped answer as Unicode, as the prompt shows it,
 for a program that renders the Markdown but not the math: `$\pi r^2$` becomes
 `πr²`, escaped as Markdown, and a formula on lines of its own is laid out in two
-dimensions in a fenced block with the info string `formula`. Text goes out as
-it comes, except a line from its first `$`, `\` or backtick until it ends, and
-a display formula until it closes.
+dimensions in a fenced block with the info string `formula`. Text goes out as it
+comes, except a line from its first `$`, `\` or backtick until it ends, and a
+display formula until it closes.
 
 Options come before the question: its first word ends them, so
-`tau what does grep -c do` asks about `-c` rather than continuing a session.
-Put `--` in front of a question that starts with a dash: `tau -- -x means?`.
+`tau what does grep -c do` asks about `-c` rather than continuing a session. Put
+`--` in front of a question that starts with a dash: `tau -- -x means?`.
 
 ## Keys and commands
 

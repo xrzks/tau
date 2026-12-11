@@ -21,9 +21,9 @@ its arguments. The conversation shows what you typed, and the model gets what it
 stands for. Typing `/` opens a menu of the built-ins, commands and skills, with
 their descriptions: the names that start with what you typed, then those that
 contain it. `tab` takes the highlighted name, `enter` takes it too unless the
-prompt already reads as it, in which case it runs, and `esc` closes the menu.
-A skill is tagged `skill` in the menu, since the model may also run it on its
-own; a command is not.
+prompt already reads as it, in which case it runs, and `esc` closes the menu. A
+skill is tagged `skill` in the menu, since the model may also run it on its own;
+a command is not.
 
 When two share a name, the built-ins (`/changes`, `/compact`, `/exit`, `/new`,
 `/quit`, `/resume`) win, then commands, then skills, and a project's entry wins
@@ -75,8 +75,8 @@ Read the git log, group the commits and write the notes.
 `name` defaults to the directory's name. Every skill's name, description and
 path are added to the system prompt, and the model reads the `SKILL.md` with
 `read` when a question matches; files it names sit next to it. That costs the
-prompt a few lines per skill on every request. `/name task` skips the guess:
-the skill's instructions are sent as the turn, with the task after them.
+prompt a few lines per skill on every request. `/name task` skips the guess: the
+skill's instructions are sent as the turn, with the task after them.
 
 A directory without a readable `SKILL.md` is skipped, only the top level of
 `skills` is scanned, and a missing directory is not an error.

@@ -30,13 +30,12 @@ conversation; the diffs do not.
 | `ctrl+c`         | close and interrupt the run                         |
 
 A file tau changed over several turns reverts to how it was before the first,
-or, if you edited it between them, to how you left it.
-A revert refuses a file you edited after tau's turn, so your own change is not
-lost; a file you edit while a turn runs counts as tau's. It also refuses a file
-that was gitignored before the turn, of which tau has no copy, and a file that
-is now a directory with files in it. The model hears what
-you decided with your next question, or, when you sent a file back, as soon as
-the panel closes, and revises it then.
+or, if you edited it between them, to how you left it. A revert refuses a file
+you edited after tau's turn, so your own change is not lost; a file you edit
+while a turn runs counts as tau's. It also refuses a file that was gitignored
+before the turn, of which tau has no copy, and a file that is now a directory
+with files in it. The model hears what you decided with your next question, or,
+when you sent a file back, as soon as the panel closes, and revises it then.
 
 The snapshots belong to the session and are deleted when it ends, so `-c` starts
 with nothing to review. A launch directory with more than 20 000 files, or one

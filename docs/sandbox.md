@@ -108,17 +108,17 @@ export TAU_SANDBOX_PROFILE='(allow network-outbound (remote unix-socket (subpath
 
 ## Snapshots
 
-Before and after every turn tau records the launch directory in a git
-repository under its state directory (`snapshots/<session-id>`), with the launch
-directory as its work tree. It honours the project's `.gitignore` and
-`.git/info/exclude`, never writes the project's own `.git`, and runs with hooks,
-signing and automatic gc off. The project's `.gitattributes` do not apply to
-it, so no line-ending conversion, filter or keyword expansion changes the bytes
-a revert writes back. A launch directory that holds the state directory, such as
-`~/.local`, leaves the state out of its snapshots. A revert is a
-`git checkout` from that repository, made by tau inside the profile like any
-other write. The repository is deleted when the session ends, and a leftover
-one untouched for a day is removed at the next start.
+Before and after every turn tau records the launch directory in a git repository
+under its state directory (`snapshots/<session-id>`), with the launch directory
+as its work tree. It honours the project's `.gitignore` and `.git/info/exclude`,
+never writes the project's own `.git`, and runs with hooks, signing and
+automatic gc off. The project's `.gitattributes` do not apply to it, so no
+line-ending conversion, filter or keyword expansion changes the bytes a revert
+writes back. A launch directory that holds the state directory, such as
+`~/.local`, leaves the state out of its snapshots. A revert is a `git checkout`
+from that repository, made by tau inside the profile like any other write. The
+repository is deleted when the session ends, and a leftover one untouched for a
+day is removed at the next start.
 
 ## Environment
 
@@ -164,8 +164,8 @@ anything.
   verifies its cache, but Go trusts the extracted modules in `$GOMODCACHE` and
   the build results in `$GOCACHE` (`go mod verify` and `go clean -cache` are the
   checks), and Cargo trusts the sources it unpacked under
-  `~/.cargo/registry/src`. A command that edits one changes what the host's
-  next build of a project using it compiles, outside the sandbox.
+  `~/.cargo/registry/src`. A command that edits one changes what the host's next
+  build of a project using it compiles, outside the sandbox.
 - `.git` and `.env*` are protected by their path. A directory that holds one,
   below the launch directory, can still be moved out to `/tmp`, where its `.git`
   or `.env` is writable, and moved back, or removed there. Only the launch
@@ -196,10 +196,10 @@ The probe runs a shell under the generated profile rather than tau, and puts a
 throwaway home and launch directory under `/Users/Shared`, outside the writable
 temporary folder. It checks that the launch directory is written but its `.git`
 directories and `.env*` files at any depth are not, that a read-only session
-writes none of it, that the state directory with its scratch directories,
-`/tmp` and the shared caches are writable, that a cache cannot be moved or
-replaced by a link, and that the home directory, its programs and the rest of
-the host are not. Under `--no-cwd` it checks that the launch directory's files
-and listing cannot be read while its metadata can, and that a launch from
-`$HOME` keeps the caches usable. Update the profile
-golden with `go test ./internal/sandbox -run TestPlan$ -update`.
+writes none of it, that the state directory with its scratch directories, `/tmp`
+and the shared caches are writable, that a cache cannot be moved or replaced by
+a link, and that the home directory, its programs and the rest of the host are
+not. Under `--no-cwd` it checks that the launch directory's files and listing
+cannot be read while its metadata can, and that a launch from `$HOME` keeps the
+caches usable. Update the profile golden with
+`go test ./internal/sandbox -run TestPlan$ -update`.
